@@ -525,5 +525,73 @@ describe('Employee Commissions & Salary Protection', () => {
       expect(nextBreakdown.payableCommissionsTotal).toBe(5.0);
       expect(nextBreakdown.totalPayout).toBe(80.0); // $75 base + $5 commission from previous week!
     });
+
+    it('does NOT award $2 delivery commission to orders sold in prior weeks and delivered this week', async () => {
+      const { calculateAdvisorWeeklyBreakdown } = await import('../src/utils/commissions');
+      const emp = { id: 'user-3', name: 'Darrel Machado', weeklySalary: 75.0, role: 'Asesor de ventas' };
+
+      const weekRangeNov23 = {
+        start: new Date('2026-11-23T00:00:00'),
+        end: new Date('2026-11-29T23:59:59'),
+      };
+
+      // Order created in October (old order), delivered this week (Nov 25)
+      const oldDeliveredOrder: any = {
+        id: 50,
+        userId: 3,
+        advisor: 'Darrel Machado',
+        status: 'entregado',
+        createdAt: '2026-10-15T10:00:00Z',
+        deliveredAt: '2026-11-25T14:00:00Z',
+      };
+
+      // 5 current week orders sold this week (Nov 24), none delivered
+      const currentOrders: any[] = [1, 2, 3, 4, 5].map((i) => ({
+        id: 100 + i,
+        userId: 3,
+        advisor: 'Darrel Machado',
+        status: 'pagado',
+        createdAt: `2026-11-24T1${i}:00:00Z`,
+      }));
+
+      const breakdown = calculateAdvisorWeeklyBreakdown(emp, [oldDeliveredOrder, ...currentOrders], [], weekRangeNov23);
+
+      // Old delivered order must NOT count as delivery commission for this week!
+      expect(breakdown.currentDeliveryCount).toBe(0);
+      expect(breakdown.currentDeliveryCommission).toBe(0);
+
+      // 5 sales this week = exactly $25.00 (NOT $39!)
+      expect(breakdown.currentSalesCount).toBe(5);
+      expect(breakdown.currentSalesCommission).toBe(25.0);
+      expect(breakdown.currentAccruedCommissionsTotal).toBe(25.0);
+    });
+
+    it('awards $5 + $2 = $7 only when order is both sold and delivered in the same week', async () => {
+      const { calculateAdvisorWeeklyBreakdown } = await import('../src/utils/commissions');
+      const emp = { id: 'user-3', name: 'Darrel Machado', weeklySalary: 75.0, role: 'Asesor de ventas' };
+
+      const weekRangeNov23 = {
+        start: new Date('2026-11-23T00:00:00'),
+        end: new Date('2026-11-29T23:59:59'),
+      };
+
+      // 5 sales, 2 of them delivered in the same week
+      const currentOrders: any[] = [1, 2, 3, 4, 5].map((i) => ({
+        id: 200 + i,
+        userId: 3,
+        advisor: 'Darrel Machado',
+        status: i <= 2 ? 'entregado' : 'pagado',
+        createdAt: `2026-11-24T1${i}:00:00Z`,
+        deliveredAt: i <= 2 ? '2026-11-26T15:00:00Z' : null,
+      }));
+
+      const breakdown = calculateAdvisorWeeklyBreakdown(emp, currentOrders, [], weekRangeNov23);
+
+      expect(breakdown.currentSalesCount).toBe(5);
+      expect(breakdown.currentSalesCommission).toBe(25.0); // 5 * $5
+      expect(breakdown.currentDeliveryCount).toBe(2);
+      expect(breakdown.currentDeliveryCommission).toBe(4.0); // 2 * $2
+      expect(breakdown.currentAccruedCommissionsTotal).toBe(29.0); // $25 + $4 = $29.00
+    });
   });
 });

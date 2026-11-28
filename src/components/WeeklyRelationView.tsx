@@ -911,7 +911,7 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
                       {(item.payableCommissions ?? 0) > 0 ? (
                         <div className="text-[11px] font-mono text-emerald-400 mt-0.5 flex items-center gap-1">
                           <span aria-hidden="true" className="material-symbols-outlined text-[13px]">payments</span>
-                          <span>Base: ${item.rawEmployee?.weeklySalary.toFixed(2)} + Comisiones sem. previa: ${item.payableCommissions?.toFixed(2)} ({item.payableSalesCount} venta{(item.payableSalesCount ?? 0) > 1 ? 's' : ''} a semana vencida)</span>
+                          <span>Base: ${item.rawEmployee?.weeklySalary.toFixed(2)} + Comisiones sem. previa: ${item.payableCommissions?.toFixed(2)} ({item.payableSalesCount} venta{(item.payableSalesCount ?? 0) > 1 ? 's' : ''}{item.payableDeliveryCount ? ` + ${item.payableDeliveryCount} entrega${item.payableDeliveryCount > 1 ? 's' : ''}` : ''} a semana vencida)</span>
                         </div>
                       ) : (
                         <div className="text-[10.5px] font-mono text-slate-400 mt-0.5">
@@ -921,7 +921,7 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
                       {(item.currentAccruedCommissions ?? 0) > 0 && (
                         <div className="text-[10px] font-mono text-cyan-400 mt-0.5 flex items-center gap-1">
                           <span aria-hidden="true" className="material-symbols-outlined text-[12px]">schedule</span>
-                          <span>Acumulado esta semana (se paga próxima semana): ${item.currentAccruedCommissions?.toFixed(2)} ({item.currentSalesCount} venta{(item.currentSalesCount ?? 0) > 1 ? 's' : ''})</span>
+                          <span>Acumulado esta semana (se paga próxima semana): ${item.currentAccruedCommissions?.toFixed(2)} ({item.currentSalesCount} venta{(item.currentSalesCount ?? 0) > 1 ? 's' : ''}{item.currentDeliveryCount ? ` + ${item.currentDeliveryCount} entrega${item.currentDeliveryCount > 1 ? 's' : ''} cerrada${item.currentDeliveryCount > 1 ? 's' : ''}` : ''})</span>
                         </div>
                       )}
                     </div>
@@ -2058,7 +2058,7 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
                                 )}
                                 <span className="text-[9px] text-cyan-400 font-mono block">
                                   {emp.currentAccruedCommissions > 0
-                                    ? `Acumulado esta sem: $${emp.currentAccruedCommissions.toFixed(2)} (${emp.currentSalesCount} v.)`
+                                    ? `Acumulado esta sem: $${emp.currentAccruedCommissions.toFixed(2)} (${emp.currentSalesCount} v.${emp.currentDeliveryCount ? ` + ${emp.currentDeliveryCount} ent.` : ''})`
                                     : '+ $5/venta (semana vencida)'}
                                 </span>
                               </div>

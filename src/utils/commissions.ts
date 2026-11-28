@@ -120,8 +120,8 @@ export const isOrderSoldInWorkingPeriod = (
 };
 
 /**
- * Checks if an order was delivered within the working period.
- * Closed orders pay delivery commission ($2) strictly once.
+ * Checks if an order was sold and delivered within the same working period.
+ * Closed orders pay delivery commission ($2) strictly once, ONLY for orders sold and delivered in the same week.
  */
 export const isOrderDeliveredInWorkingPeriod = (
   order: Order,
@@ -132,6 +132,14 @@ export const isOrderDeliveredInWorkingPeriod = (
   if (!order.deliveredAt) return false;
 
   if (period.end.getTime() < COMMISSIONS_PROGRAM_START_TIMESTAMP) return false;
+
+  // The order MUST have been sold (created) in the same period to be eligible for closed delivery commission:
+  // "$2 USD por orden cerrada vendida y entregada esta misma semana"
+  const orderDate = parseOrderDate(order);
+  if (!orderDate) return false;
+  if (orderDate.getTime() < period.start.getTime() || orderDate.getTime() > period.end.getTime()) {
+    return false;
+  }
 
   const deliveredDate = new Date(order.deliveredAt);
   if (Number.isNaN(deliveredDate.getTime())) return false;
