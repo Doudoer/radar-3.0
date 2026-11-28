@@ -445,7 +445,7 @@ export const WorkflowTasksView: React.FC<{
                 )}
               </div>
 
-              {userRole === 'admin' && (
+              {(userRole === 'admin' || userRole === 'marketing') && (
                 <div className="flex items-center gap-2">
                   <span aria-hidden="true" className="material-symbols-outlined text-[var(--text-secondary)] text-[18px]">filter_alt</span>
                   <select
@@ -808,8 +808,8 @@ export const WorkflowTasksView: React.FC<{
                       </div>
                     )}
 
-                    {/* Admin Followup Assignment Control */}
-                    {userRole === 'admin' && task.order.deliveredAt && (
+                    {/* Admin/Supervisor Followup Assignment Control */}
+                    {(userRole === 'admin' || userRole === 'marketing') && task.order.deliveredAt && (
                       <FollowupAssignment
                         key={`${task.order.id}-${task.order.version}`}
                         task={task}
@@ -878,8 +878,8 @@ export const WorkflowTasksView: React.FC<{
             })}
           </div>
 
-          {/* Supervisor Metrics Table (Admin Only) */}
-          {userRole === 'admin' && (
+          {/* Supervisor Metrics Table (Admin & Marketing/Supervisor) */}
+          {(userRole === 'admin' || userRole === 'marketing') && (
             <section className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-color)] p-5 md:p-6 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[var(--border-color)] pb-3">
                 <div>

@@ -12,6 +12,10 @@ describe('order mutation access', () => {
     expect(canMutateOrder({ role: 'admin', sub: 1 }, { user_id: 99, followup_user_id: 77 })).toBe(true);
   });
 
+  it('lets marketing / supervisor mutate any order', () => {
+    expect(canMutateOrder({ role: 'marketing', sub: 5 }, { user_id: 99, followup_user_id: 77 })).toBe(true);
+  });
+
   it('lets the owner mutate the order regardless of role casing', () => {
     expect(canMutateOrder({ role: 'OPERATOR', sub: '42' }, { user_id: 42, followup_user_id: null })).toBe(true);
     expect(canMutateOrder({ role: 'vendedor_yarda', sub: 42 }, { user_id: '42' })).toBe(true);

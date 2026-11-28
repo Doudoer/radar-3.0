@@ -4,7 +4,12 @@ import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import { jwtSecret, pool } from './config';
 
-export type Claims = jwt.JwtPayload & { role?: string; sub?: string | number; scope?: string };
+export type Claims = jwt.JwtPayload & {
+  role?: string;
+  sub?: string | number;
+  scope?: string;
+  permissions?: string[] | unknown;
+};
 
 const loginAttempts = new Map<string, { count: number; resetAt: number }>();
 
@@ -55,14 +60,43 @@ export const normalizeAuthRole = (role?: string | null): string => {
   return r;
 };
 
+export const parseUserPermissions = (value: unknown): string[] => {
+  if (Array.isArray(value)) return value.filter((p): p is string => typeof p === 'string');
+  if (typeof value !== 'string' || !value.trim()) return [];
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed.filter((p): p is string => typeof p === 'string') : [];
+  } catch {
+    return [];
+  }
+};
+
+export const hasPermission = (claims: Claims | null, permission: string): boolean => {
+  if (!claims) return false;
+  const userRole = normalizeAuthRole(claims.role);
+  if (userRole === 'admin') return true;
+  const perms = parseUserPermissions(claims.permissions);
+  return perms.includes(permission);
+};
+
 export const roleIs = (claims: Claims | null, ...roles: string[]) => {
   if (!claims?.role) return false;
   const userRole = normalizeAuthRole(claims.role);
   const normalizedTargets = roles.map(normalizeAuthRole);
-  return (
+  
+  if (
     normalizedTargets.includes(userRole) ||
     roles.map((r) => r.trim().toLowerCase()).includes(String(claims.role).trim().toLowerCase())
-  );
+  ) {
+    return true;
+  }
+
+  // Marketing is the Supervisor of sales advisors (operators)
+  if (userRole === 'marketing' && normalizedTargets.includes('operator')) {
+    return true;
+  }
+
+  return false;
 };
 
 export const requireRole = (response: ServerResponse, claims: Claims | null, ...roles: string[]) => {
@@ -72,6 +106,19 @@ export const requireRole = (response: ServerResponse, claims: Claims | null, ...
     return false;
   }
   return true;
+};
+
+export const requireRoleOrPermission = (
+  response: ServerResponse,
+  claims: Claims | null,
+  roles: string[],
+  permission?: string
+): boolean => {
+  if (roleIs(claims, ...roles)) return true;
+  if (permission && hasPermission(claims, permission)) return true;
+  response.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+  response.end(JSON.stringify({ message: 'No tienes permisos para esta operación' }));
+  return false;
 };
 
 export const isLoginRateLimited = (key: string) => {
@@ -137,7 +184,7 @@ export const userIsActive = async (claims: Claims) => {
     if (claims.sessionVersion !== undefined && Number(claims.sessionVersion) !== sessionVer) return false;
     claims.sessionVersion = sessionVer;
     claims.role = user.role;
-    claims.permissions = user.permissions;
+    claims.permissions = parseUserPermissions(user.permissions);
 
     return true;
   } catch (error) {

@@ -367,6 +367,22 @@ export default function App() {
       setCurrentScreen('dashboard');
       return;
     }
+    if (
+      (screen === 'sistema' || screen === 'configuracion' || screen === 'ayuda') &&
+      userRole !== 'admin' &&
+      !authUser?.permissions?.includes('settings:manage')
+    ) {
+      setCurrentScreen('dashboard');
+      return;
+    }
+    if (
+      (screen === 'usuarios' || screen === 'directorio') &&
+      userRole !== 'admin' &&
+      !authUser?.permissions?.includes('users:manage')
+    ) {
+      setCurrentScreen('dashboard');
+      return;
+    }
     ordersInitialRangeRef.current = null;
     if (screen !== 'perfil') setProfileTargetId(null);
     setCurrentScreen(screen);
@@ -565,6 +581,7 @@ export default function App() {
         isOpen={isSidebarOpen}
         onClose={() => setIsSidebarOpen(false)}
         userRole={userRole}
+        userPermissions={authUser?.permissions}
         pbxEnabled={pbxEnabled}
       />
       {/* Main Content Column */}
@@ -734,7 +751,7 @@ export default function App() {
             )}
 
             {(currentScreen === 'sistema' || currentScreen === 'configuracion' || currentScreen === 'ayuda') && (
-              (userRole === 'admin' || userRole === 'marketing') ? (
+              (userRole === 'admin' || authUser?.permissions?.includes('settings:manage')) ? (
                 <SystemSettingsView
                   userRole={userRole}
                   onOpenChangePassword={() => setIsChangePasswordOpen(true)}
@@ -746,7 +763,7 @@ export default function App() {
                   </div>
                   <h2 className="text-lg font-bold text-[#f1f5f9]">Acceso Restringido</h2>
                   <p className="text-xs text-[#94a3b8] max-w-sm mt-1.5">
-                    El módulo Sistema está reservado para la administración y supervisión. Puedes cambiar tu contraseña desde tu perfil.
+                    El módulo Sistema está reservado para la administración y supervisión autorizada. Puedes cambiar tu contraseña desde tu perfil.
                   </p>
                   <button
                     type="button"
@@ -760,11 +777,11 @@ export default function App() {
             )}
 
             {(currentScreen === 'usuarios' || currentScreen === 'directorio') && (
-              (userRole === 'admin' || userRole === 'marketing')
+              (userRole === 'admin' || authUser?.permissions?.includes('users:manage'))
                 ? <UsersManagementView currentUserId={authUser.id} onOpenProfile={openProfileFor} />
                 : (
                   <div className="horizon-card p-8 text-center text-sm text-slate-300">
-                    Acceso restringido. Solo administración y supervisión pueden gestionar usuarios y permisos.
+                    Acceso restringido. Solo administración y supervisores autorizados pueden gestionar usuarios y permisos.
                   </div>
                 )
             )}

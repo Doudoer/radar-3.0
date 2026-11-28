@@ -16,7 +16,8 @@ export const canMutateOrder = (
   row: OrderMutationRow
 ): boolean => {
   if (!claims) return false;
-  if (String(claims.role || '').toLowerCase() === 'admin') return true;
+  const role = String(claims.role || '').toLowerCase();
+  if (role === 'admin' || role === 'marketing') return true;
   const userId = Number(claims.sub);
   if (!Number.isFinite(userId)) return false;
   if (row.user_id != null && Number(row.user_id) === userId) return true;

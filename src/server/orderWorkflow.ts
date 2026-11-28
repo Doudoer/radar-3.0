@@ -1312,12 +1312,13 @@ export async function handleWorkflowRequest(
   }
   if (request.method === 'GET') {
     const queueUrl = new URL(request.url || '/', 'http://localhost');
-    const requestedOperatorId = claims.role === 'admin' ? Number(queueUrl.searchParams.get('operatorId')) || null : null;
+    const isSupervisor = claims.role === 'admin' || claims.role === 'marketing';
+    const requestedOperatorId = isSupervisor ? Number(queueUrl.searchParams.get('operatorId')) || null : null;
     const params: (string | number)[] = [];
     let where = 'o.deleted_at IS NULL';
     if (match) { where += ' AND o.id=?'; params.push(match[1]); }
     else { where += " AND o.created_at>='2026-10-21 04:00:00'"; }
-    if (claims.role !== 'admin') {
+    if (!isSupervisor) {
       const numericSub = Number(claims.sub);
       if (!Number.isFinite(numericSub) || numericSub <= 0) {
         where += ' AND 1=0';
@@ -1360,7 +1361,7 @@ export async function handleWorkflowRequest(
           || task.task === 'incident';
         if (!isAllowedQueue) return false;
         if (requestedOperatorId) return assigneeId === requestedOperatorId;
-        if (claims.role === 'admin') return true;
+        if (isSupervisor) return true;
         return assigneeId === Number(claims.sub);
       });
       if (match) {
@@ -1393,9 +1394,9 @@ export async function handleWorkflowRequest(
     }
     const rank = { overdue: 0, today: 1, blocked: 2, waiting: 3, upcoming: 4 };
     tasks.sort((a, b) => Number(b.escalated) - Number(a.escalated) || rank[a.bucket] - rank[b.bucket] || a.dueDate.localeCompare(b.dueDate));
-    const [advisors] = claims.role === 'admin'
+    const [advisors] = isSupervisor
       ? await database.query<RowDataPacket[]>("SELECT id,name FROM users WHERE role='operator' AND active=1 AND deleted_at IS NULL ORDER BY name,id") : [[]];
-    sendJson(response, 200, { tasks, today, operators: claims.role === 'admin' ? [...operators.values()] : [],
+    sendJson(response, 200, { tasks, today, operators: isSupervisor ? [...operators.values()] : [],
       followupAdvisors: advisors.map(advisor => ({ id: Number(advisor.id), name: advisor.name })) });
     return true;
   }

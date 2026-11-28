@@ -220,7 +220,7 @@ export const ClaimDetailView: React.FC<ClaimDetailViewProps> = ({
   const liveEvidence = liveClaim?.evidence_files || claim.evidenceFiles || [];
   const isClosed = ['Resolved', 'Denied'].includes(liveStatus);
   const canAdmin = aftersales ? aftersales.canAdmin : userRole === 'admin';
-  const canManage = aftersales ? aftersales.canManage : ['admin', 'operator'].includes(userRole);
+  const canManage = aftersales ? aftersales.canManage : ['admin', 'operator', 'marketing'].includes(userRole);
 
   const stepIndex = isClosed
     ? 3

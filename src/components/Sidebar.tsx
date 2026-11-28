@@ -11,6 +11,7 @@ interface SidebarProps {
   onCloseMobile?: () => void;
   activeOrdersCount?: number;
   userRole?: string;
+  userPermissions?: string[];
   pbxEnabled?: boolean;
 }
 
@@ -22,13 +23,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
   isOpenMobile,
   onCloseMobile,
   userRole = 'operador',
+  userPermissions = [],
   pbxEnabled = true,
 }) => {
   const isDrawerOpen = isOpen || isOpenMobile || false;
   const handleClose = onClose || onCloseMobile;
   const normalizedRole = userRole.toLowerCase();
   const isSuperAdmin = normalizedRole === 'admin';
-  const isSupervisorOrAdmin = isSuperAdmin || normalizedRole === 'marketing';
+  const hasSettingsManage = isSuperAdmin || Boolean(userPermissions?.includes('settings:manage'));
+  const hasUsersManage = isSuperAdmin || Boolean(userPermissions?.includes('users:manage'));
   const ROLE_NAV_LABELS: Record<string, string> = {
     admin: 'GERENTE',
     operator: 'ASESOR DE VENTAS',
@@ -53,18 +56,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
     ...(isSuperAdmin
       ? [{ id: 'relacion_semanal' as NavScreen, label: 'Relación Semanal', icon: 'domain', aliases: ['finanzas' as NavScreen] }]
       : []),
-    ...(isSupervisorOrAdmin
-      ? [
-          { id: 'sistema' as NavScreen, label: 'Sistema', icon: 'settings', aliases: ['configuracion' as NavScreen, 'ayuda' as NavScreen] },
-          { id: 'usuarios' as NavScreen, label: 'Usuarios', icon: 'manage_accounts', aliases: ['directorio' as NavScreen] },
-        ]
+    ...(hasSettingsManage
+      ? [{ id: 'sistema' as NavScreen, label: 'Sistema', icon: 'settings', aliases: ['configuracion' as NavScreen, 'ayuda' as NavScreen] }]
+      : []),
+    ...(hasUsersManage
+      ? [{ id: 'usuarios' as NavScreen, label: 'Usuarios', icon: 'manage_accounts', aliases: ['directorio' as NavScreen] }]
       : []),
   ];
   const adminNavIds = new Set<NavScreen>(['relacion_semanal', 'sistema', 'usuarios']);
   const navGroups = [
     { label: 'Operación', items: navItems.filter((item) => !adminNavIds.has(item.id)) },
     { label: 'Administración', items: navItems.filter((item) => adminNavIds.has(item.id)) },
-  ];
+  ].filter((group) => group.items.length > 0);
 
   const handleNavClick = (screen: NavScreen) => {
     onNavigate(screen);
