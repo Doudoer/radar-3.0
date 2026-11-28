@@ -9,7 +9,7 @@ interface OperationsViewProps {
   orders: Order[];
   onSelectOrder?: (orderId: string) => void;
   onUpdateOrder?: (order: Order) => Promise<Order | void>;
-  userRole?: 'admin' | 'operador';
+  userRole?: string;
   currentUser?: { id?: number; name?: string; email?: string; role?: string } | null;
 }
 

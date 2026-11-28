@@ -473,5 +473,57 @@ describe('Employee Commissions & Salary Protection', () => {
       expect(settlement.nextCarryoverDebt).toBe(6.25); // Penalty debt carried over
       expect(settlement.netPayout).toBe(75.0); // Exact base salary paid this week
     });
+
+    it('calculateAdvisorWeeklyBreakdown ignores orders before commissions start date (Nov 23, 2026)', async () => {
+      const { calculateAdvisorWeeklyBreakdown } = await import('../src/utils/commissions');
+      const emp = { id: 'user-10', name: 'Moises Rossell', weeklySalary: 75.0, role: 'Asesor de ventas' };
+
+      // Orders from previous week (Nov 16-21) before program started:
+      const oldOrder: any = {
+        id: 99,
+        userId: 10,
+        advisor: 'Moises Rossell',
+        status: 'pagado',
+        createdAt: '2026-11-18T10:00:00Z',
+      };
+
+      // Order from current week (Nov 23-28):
+      const currentOrder: any = {
+        id: 100,
+        userId: 10,
+        advisor: 'Moises Rossell',
+        status: 'pagado',
+        createdAt: '2026-11-25T10:00:00Z',
+      };
+
+      const weekRangeNov23 = {
+        start: new Date('2026-11-23T00:00:00'),
+        end: new Date('2026-11-29T23:59:59'),
+      };
+
+      const breakdown = calculateAdvisorWeeklyBreakdown(emp, [oldOrder, currentOrder], [], weekRangeNov23);
+
+      // In week Nov 23-29, previous week (Nov 16-21) is ineligible: 0 payable commissions!
+      expect(breakdown.payableSalesCount).toBe(0);
+      expect(breakdown.payableCommissionsTotal).toBe(0);
+      expect(breakdown.totalPayout).toBe(75.0); // Only base salary paid this week
+
+      // Current week has 1 sale = $5 accrued for next week
+      expect(breakdown.currentSalesCount).toBe(1);
+      expect(breakdown.currentAccruedCommissionsTotal).toBe(5.0);
+
+      // Now for the FOLLOWING week (Nov 30 - Dec 6):
+      const weekRangeNov30 = {
+        start: new Date('2026-11-30T00:00:00'),
+        end: new Date('2026-12-06T23:59:59'),
+      };
+
+      const nextBreakdown = calculateAdvisorWeeklyBreakdown(emp, [oldOrder, currentOrder], [], weekRangeNov30);
+
+      // The sale from Nov 25 is now in previous week and IS eligible (Nov 23+):
+      expect(nextBreakdown.payableSalesCount).toBe(1);
+      expect(nextBreakdown.payableCommissionsTotal).toBe(5.0);
+      expect(nextBreakdown.totalPayout).toBe(80.0); // $75 base + $5 commission from previous week!
+    });
   });
 });

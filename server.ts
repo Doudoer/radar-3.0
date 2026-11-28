@@ -1514,10 +1514,10 @@ const server = createServer(async (request, response) => {
     }
 
     // ==========================================
-    // SYSTEM BACKUPS & DISASTER RECOVERY (SUPER ADMIN ONLY)
+    // SYSTEM BACKUPS & DISASTER RECOVERY (SUPER ADMIN & SUPERVISOR)
     // ==========================================
     if (request.method === 'GET' && pathname === '/api/system/backups') {
-      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      if (!requireRole(response, authenticatedClaims, 'admin', 'marketing')) return;
       try {
         const backups = await listBackups();
         return sendJson(response, 200, backups);
@@ -1528,7 +1528,7 @@ const server = createServer(async (request, response) => {
     }
 
     if (request.method === 'POST' && pathname === '/api/system/backup/create') {
-      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      if (!requireRole(response, authenticatedClaims, 'admin', 'marketing')) return;
       const payload = backupSnapshotCreateSchema.parse(await readBody(request));
       const result = await saveBackupSnapshot({ tag: payload.tag || 'manual' });
 
@@ -1563,7 +1563,7 @@ const server = createServer(async (request, response) => {
     }
 
     if (request.method === 'POST' && pathname === '/api/system/backup/restore') {
-      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      if (!requireRole(response, authenticatedClaims, 'admin', 'marketing')) return;
       return sendJson(response, 409, {
         code: 'RESTORE_DISABLED',
         message: 'Restauración directa deshabilitada. Valida el respaldo en una base aislada antes de planificar el reemplazo con mantenimiento y recuperación',
@@ -1571,7 +1571,7 @@ const server = createServer(async (request, response) => {
     }
 
     if (request.method === 'GET' && (pathname === '/api/system/backup' || pathname === '/api/system/backup/download')) {
-      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      if (!requireRole(response, authenticatedClaims, 'admin', 'marketing')) return;
       const url = new URL(request.url || '/', 'http://localhost');
       const targetFile = url.searchParams.get('file');
 
@@ -4089,7 +4089,7 @@ const server = createServer(async (request, response) => {
       const [rows] = await pool.query<RowDataPacket[]>(
         'SELECT id, name, email, phone, pbx_extension, avatar_url, role, permissions, theme, active, created_at, updated_at, weekly_salary, (pin_hash IS NOT NULL) AS has_pin FROM users WHERE deleted_at IS NULL ORDER BY name'
       );
-      const isAdmin = roleIs(authenticatedClaims, 'admin');
+      const isAdmin = roleIs(authenticatedClaims, 'admin') || roleIs(authenticatedClaims, 'marketing');
       return sendJson(
         response,
         200,
@@ -4119,7 +4119,7 @@ const server = createServer(async (request, response) => {
     }
 
     if (request.method === 'POST' && pathname === '/api/users') {
-      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      if (!requireRole(response, authenticatedClaims, 'admin', 'marketing')) return;
       const userData = userCreateSchema.parse(await readBody(request));
       const passwordHash = await bcrypt.hash(userData.password, 12);
       let pinHash: string | null = null;
@@ -4179,11 +4179,11 @@ const server = createServer(async (request, response) => {
 
     const userId = pathname.match(/^\/api\/users\/(\d+)$/)?.[1];
     if (request.method === 'PUT' && userId) {
-      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      if (!requireRole(response, authenticatedClaims, 'admin', 'marketing')) return;
       const user = userUpdateSchema.parse(await readBody(request));
       const currentUserId = String(authenticatedClaims?.sub || '');
-      if (currentUserId === userId && (user.role.toLowerCase() !== 'admin' || !user.active)) {
-        return sendJson(response, 400, { message: 'No puedes degradar o desactivar tu propia cuenta de administrador' });
+      if (currentUserId === userId && (!['admin', 'marketing'].includes(user.role.toLowerCase()) || !user.active)) {
+        return sendJson(response, 400, { message: 'No puedes degradar o desactivar tu propia cuenta' });
       }
 
       try {
@@ -4266,7 +4266,7 @@ const server = createServer(async (request, response) => {
     }
 
     if (request.method === 'DELETE' && userId) {
-      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      if (!requireRole(response, authenticatedClaims, 'admin', 'marketing')) return;
       const currentUserId = String(authenticatedClaims?.sub || '');
       if (currentUserId === userId) {
         return sendJson(response, 400, { message: 'No puedes eliminar tu propio usuario' });
@@ -4452,7 +4452,7 @@ const server = createServer(async (request, response) => {
     }
 
     if (request.method === 'PUT' && pathname === '/api/settings/penalties') {
-      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      if (!requireRole(response, authenticatedClaims, 'admin', 'marketing')) return;
       const payload = penaltySettingsSchema.parse(await readBody(request));
       const before = await readPenaltySettings(pool);
       const settings = await writePenaltySettings(pool, payload.enabled, Number(authenticatedClaims?.sub));
@@ -4475,7 +4475,7 @@ const server = createServer(async (request, response) => {
 
     if (request.method === 'GET' && pathname === '/api/performance/weekly') {
       const url = new URL(request.url || '/', 'http://localhost');
-      const isAdmin = roleIs(authenticatedClaims, 'admin');
+      const isAdmin = roleIs(authenticatedClaims, 'admin') || roleIs(authenticatedClaims, 'marketing');
       const requestedId = Number(url.searchParams.get('userId') || authenticatedClaims?.sub || 0);
       if (!requestedId) return sendJson(response, 400, { message: 'Usuario invalido' });
       if (!isAdmin && requestedId !== Number(authenticatedClaims?.sub)) {
@@ -4488,13 +4488,13 @@ const server = createServer(async (request, response) => {
     }
 
     if (request.method === 'GET' && pathname === '/api/settings/pbx') {
-      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      if (!requireRole(response, authenticatedClaims, 'admin', 'marketing')) return;
       const snapshot = await readPbxSettings(pool);
       return sendJson(response, 200, sanitizePbxSettingsForClient(snapshot));
     }
 
     if (request.method === 'POST' && pathname === '/api/settings/pbx/reconnect') {
-      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      if (!requireRole(response, authenticatedClaims, 'admin', 'marketing')) return;
       await pbxAmiManager.refresh(true);
       await new Promise((resolve) => setTimeout(resolve, 1500));
       const snapshot = await readPbxSettings(pool);
@@ -4502,7 +4502,7 @@ const server = createServer(async (request, response) => {
     }
 
     if (request.method === 'PUT' && pathname === '/api/settings/pbx') {
-      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      if (!requireRole(response, authenticatedClaims, 'admin', 'marketing')) return;
       const payload = z.object({
         enabled: z.boolean().optional(),
         liveAlertsEnabled: z.boolean().optional(),
@@ -4544,7 +4544,7 @@ const server = createServer(async (request, response) => {
     }
 
     if (request.method === 'GET' && pathname === '/api/settings/pbx/monitor-code') {
-      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      if (!requireRole(response, authenticatedClaims, 'admin', 'marketing')) return;
       const [rows] = await pool.query<RowDataPacket[]>(
         "SELECT setting_value FROM app_settings WHERE setting_key='pbx.monitor_code_hash' LIMIT 1",
       );
@@ -4552,7 +4552,7 @@ const server = createServer(async (request, response) => {
     }
 
     if (request.method === 'PUT' && pathname === '/api/settings/pbx/monitor-code') {
-      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      if (!requireRole(response, authenticatedClaims, 'admin', 'marketing')) return;
       const body = z.object({ code: z.string().trim().max(64) }).parse(await readBody(request));
       if (!body.code) {
         await pool.execute("DELETE FROM app_settings WHERE setting_key='pbx.monitor_code_hash'");
@@ -4572,7 +4572,7 @@ const server = createServer(async (request, response) => {
     }
 
     if (request.method === 'GET' && pathname === '/api/settings/yard/access-code') {
-      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      if (!requireRole(response, authenticatedClaims, 'admin', 'marketing')) return;
       const [rows] = await pool.query<RowDataPacket[]>(
         "SELECT setting_value FROM app_settings WHERE setting_key='yard.global_access_code_hash' LIMIT 1",
       );
@@ -4580,7 +4580,7 @@ const server = createServer(async (request, response) => {
     }
 
     if (request.method === 'PUT' && pathname === '/api/settings/yard/access-code') {
-      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      if (!requireRole(response, authenticatedClaims, 'admin', 'marketing')) return;
       const body = z.object({ code: z.string().trim().max(64) }).parse(await readBody(request));
       const updatedBy = Number(authenticatedClaims?.sub || 0) || null;
       if (!body.code) {
@@ -4613,7 +4613,7 @@ const server = createServer(async (request, response) => {
     }
 
     if (request.method === 'GET' && pathname === '/api/settings/maintenance') {
-      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      if (!requireRole(response, authenticatedClaims, 'admin', 'marketing')) return;
       const [settings, storage, vps] = await Promise.all([
         readMaintenanceSettings(pool),
         getStorageStats(),
@@ -4623,7 +4623,7 @@ const server = createServer(async (request, response) => {
     }
 
     if (request.method === 'PUT' && pathname === '/api/settings/maintenance') {
-      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      if (!requireRole(response, authenticatedClaims, 'admin', 'marketing')) return;
       const payload = z.object({
         autoEnabled: z.boolean().optional(),
         deliveredGraceDays: z.coerce.number().int().min(0).max(365).optional(),
@@ -4643,14 +4643,14 @@ const server = createServer(async (request, response) => {
     }
 
     if (request.method === 'POST' && pathname === '/api/settings/maintenance/preview') {
-      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      if (!requireRole(response, authenticatedClaims, 'admin', 'marketing')) return;
       const report = await runMaintenanceCleanup(pool, { dryRun: true });
       const [storage, vps] = await Promise.all([getStorageStats(), getVpsStats()]);
       return sendJson(response, 200, { report, storage, vps });
     }
 
     if (request.method === 'POST' && pathname === '/api/settings/maintenance/run') {
-      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      if (!requireRole(response, authenticatedClaims, 'admin', 'marketing')) return;
       const userId = Number(authenticatedClaims?.sub || 0);
       const report = await runMaintenanceCleanup(pool, {
         dryRun: false,
@@ -4674,13 +4674,13 @@ const server = createServer(async (request, response) => {
     }
 
     if (request.method === 'POST' && pathname === '/api/settings/maintenance/test-alert') {
-      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      if (!requireRole(response, authenticatedClaims, 'admin', 'marketing')) return;
       const result = await evaluateAndSendVpsAlerts(pool, wasender, { forceTest: true });
       return sendJson(response, 200, result);
     }
 
     if (request.method === 'POST' && pathname === '/api/settings/maintenance/docker-prune') {
-      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      if (!requireRole(response, authenticatedClaims, 'admin', 'marketing')) return;
       try {
         const result = await triggerRemoteDockerPrune(pool);
         const vps = await getVpsStats();
@@ -4700,7 +4700,7 @@ const server = createServer(async (request, response) => {
     }
 
     if (request.method === 'POST' && pathname === '/api/settings/pbx/test') {
-      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      if (!requireRole(response, authenticatedClaims, 'admin', 'marketing')) return;
       const settings = await readPbxSettings(pool);
       if (!settings.enabled) {
         return sendJson(response, 400, { message: 'Habilita primero el monitoreo PBX para enviar una prueba.' });
@@ -4947,7 +4947,7 @@ const server = createServer(async (request, response) => {
     }
 
     if (request.method === 'GET' && pathname === '/api/followup-evidence') {
-      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      if (!requireRole(response, authenticatedClaims, 'admin', 'marketing')) return;
       const url = new URL(request.url || '/', 'http://localhost');
       const showAll = url.searchParams.get('status') === 'all';
       const [rows] = await pool.query<RowDataPacket[]>(
@@ -4980,7 +4980,7 @@ const server = createServer(async (request, response) => {
 
     const evidenceReviewMatch = pathname.match(/^\/api\/followup-evidence\/(\d+)\/review$/);
     if (evidenceReviewMatch && request.method === 'POST') {
-      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      if (!requireRole(response, authenticatedClaims, 'admin', 'marketing')) return;
       const payload = evidenceReviewSchema.parse(await readBody(request));
       const evidenceId = Number(evidenceReviewMatch[1]);
       const [result] = await pool.execute<ResultSetHeader>(
@@ -5002,7 +5002,7 @@ const server = createServer(async (request, response) => {
     }
 
     if (pathname === '/api/faults/catalog') {
-      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      if (!requireRole(response, authenticatedClaims, 'admin', 'marketing')) return;
       if (request.method === 'GET') {
         let [rows] = await pool.query<RowDataPacket[]>(
           'SELECT id, name, description, points, amount, active, updated_at FROM fault_catalog ORDER BY active DESC, name'
@@ -5053,7 +5053,7 @@ const server = createServer(async (request, response) => {
 
     const catalogId = pathname.match(/^\/api\/faults\/catalog\/(\d+)$/)?.[1];
     if (request.method === 'PUT' && catalogId) {
-      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      if (!requireRole(response, authenticatedClaims, 'admin', 'marketing')) return;
       if (vaultBlocked('Desbloquea la boveda antes de gestionar el catalogo de faltas')) return;
       const patch = faultCatalogUpdateSchema.parse(await readBody(request));
       const fields: string[] = [];
@@ -5083,7 +5083,7 @@ const server = createServer(async (request, response) => {
     }
 
     if (request.method === 'POST' && pathname === '/api/faults') {
-      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      if (!requireRole(response, authenticatedClaims, 'admin', 'marketing')) return;
       if (vaultBlocked('Desbloquea la boveda antes de registrar faltas')) return;
       const payload = faultCreateSchema.parse(await readBody(request));
       if (payload.fault_date > isoDateInTimeZone()) {
@@ -5120,7 +5120,7 @@ const server = createServer(async (request, response) => {
 
     const annulMatch = pathname.match(/^\/api\/faults\/(\d+)\/annul$/);
     if (request.method === 'POST' && annulMatch) {
-      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      if (!requireRole(response, authenticatedClaims, 'admin', 'marketing')) return;
       if (vaultBlocked('Desbloquea la boveda antes de anular faltas')) return;
       const payload = faultAnnulSchema.parse(await readBody(request));
       const [result] = await pool.execute<ResultSetHeader>(
@@ -5184,7 +5184,7 @@ const server = createServer(async (request, response) => {
 
     const resolveMatch = pathname.match(/^\/api\/faults\/appeals\/(\d+)\/resolve$/);
     if (request.method === 'POST' && resolveMatch) {
-      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      if (!requireRole(response, authenticatedClaims, 'admin', 'marketing')) return;
       if (vaultBlocked('Desbloquea la boveda antes de resolver apelaciones')) return;
       const payload = faultAppealResolveSchema.parse(await readBody(request));
       const [rows] = await pool.query<RowDataPacket[]>(
@@ -5478,7 +5478,7 @@ const server = createServer(async (request, response) => {
     }
 
     if (request.method === 'POST' && pathname === '/api/yard-cash-receivers') {
-      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      if (!requireRole(response, authenticatedClaims, 'admin', 'marketing')) return;
       const body = z.object({
         name: z.string().trim().min(2, 'Ingresa al menos 2 caracteres').max(200),
         roleLabel: z.string().trim().max(120).optional().default('Personal de Yarda'),
@@ -5534,7 +5534,7 @@ const server = createServer(async (request, response) => {
 
     const yardReceiverId = pathname.match(/^\/api\/yard-cash-receivers\/(\d+)$/)?.[1];
     if (request.method === 'PUT' && yardReceiverId) {
-      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      if (!requireRole(response, authenticatedClaims, 'admin', 'marketing')) return;
       const body = z.object({
         name: z.string().trim().min(2).max(200).optional(),
         roleLabel: z.string().trim().max(120).optional(),
@@ -5593,7 +5593,7 @@ const server = createServer(async (request, response) => {
     }
 
     if (request.method === 'DELETE' && yardReceiverId) {
-      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      if (!requireRole(response, authenticatedClaims, 'admin', 'marketing')) return;
       const connection = await pool.getConnection();
       try {
         await connection.beginTransaction();

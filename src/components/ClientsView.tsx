@@ -10,7 +10,7 @@ interface ClientsViewProps {
   orders: Order[];
   customers: Customer[];
   onSelectOrder: (orderId: string) => void;
-  userRole?: 'admin' | 'operador';
+  userRole?: string;
   onOpenNewOrderWithCustomer?: (customer: Customer) => void;
   onRefreshCustomers?: () => void;
 }

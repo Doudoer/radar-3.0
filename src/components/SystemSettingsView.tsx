@@ -29,7 +29,7 @@ interface RestoreResult {
 export type SystemSettingsTab = 'general' | 'whatsapp' | 'pbx' | 'penalties' | 'backups' | 'maintenance';
 
 interface SystemSettingsViewProps {
-  userRole?: 'admin' | 'operador';
+  userRole?: string;
   onOpenChangePassword?: () => void;
   initialTab?: SystemSettingsTab;
 }
@@ -50,7 +50,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
   initialTab = 'general',
 }) => {
   const { theme, setTheme } = useTheme();
-  const isSuperAdmin = userRole === 'admin';
+  const isSuperAdmin = userRole === 'admin' || userRole === 'marketing';
   const [activeTab, setActiveTab] = useState<SystemSettingsTab>(() => {
     if (!isSuperAdmin && (initialTab === 'pbx' || initialTab === 'penalties' || initialTab === 'backups' || initialTab === 'maintenance')) {
       return 'general';

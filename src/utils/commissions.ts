@@ -7,6 +7,14 @@ export const DOWNPAYMENT_COMMISSION_AMOUNT = 5.0;
 export const DELIVERY_CLOSED_COMMISSION_AMOUNT = 2.0;
 export const YARD_VERIFICATION_HOURS = 12;
 
+/**
+ * Fecha oficial de inicio del programa de comisiones (Semana del lunes 23 de noviembre de 2026).
+ * Las órdenes y entregas anteriores a esta fecha jamás generan comisiones,
+ * y en la nómina de esta semana no se pagan comisiones de semanas anteriores.
+ */
+export const COMMISSIONS_PROGRAM_START_DATE = '2026-11-23T00:00:00';
+export const COMMISSIONS_PROGRAM_START_TIMESTAMP = new Date(COMMISSIONS_PROGRAM_START_DATE).getTime();
+
 export interface WorkingWeekPeriod {
   start: Date;
   end: Date;
@@ -78,7 +86,13 @@ export const isOrderSoldInWorkingPeriod = (
   const status = String(order.status || '').toLowerCase().trim();
   if (['cancelado', 'cancelada', 'cotización', 'cotizacion'].includes(status)) return false;
 
+  // Las comisiones solo aplican para ventas a partir del inicio del programa:
+  if (period.end.getTime() < COMMISSIONS_PROGRAM_START_TIMESTAMP) return false;
+
   const orderDate = parseOrderDate(order);
+  if (orderDate && orderDate.getTime() < COMMISSIONS_PROGRAM_START_TIMESTAMP) {
+    return false;
+  }
   // If order creation date exists and is strictly before this working period, it is an old order from a prior week!
   if (orderDate && orderDate.getTime() < period.start.getTime()) {
     return false;
@@ -117,8 +131,11 @@ export const isOrderDeliveredInWorkingPeriod = (
   if (order.status === 'cancelado') return false;
   if (!order.deliveredAt) return false;
 
+  if (period.end.getTime() < COMMISSIONS_PROGRAM_START_TIMESTAMP) return false;
+
   const deliveredDate = new Date(order.deliveredAt);
   if (Number.isNaN(deliveredDate.getTime())) return false;
+  if (deliveredDate.getTime() < COMMISSIONS_PROGRAM_START_TIMESTAMP) return false;
 
   return deliveredDate.getTime() >= period.start.getTime() && deliveredDate.getTime() <= period.end.getTime();
 };
@@ -175,13 +192,21 @@ export const calculateAdvisorWeeklyBreakdown = (
   }
 
   // 1. Semana vencida (Semana W-1): Comisiones a pagar en la nómina de esta semana
+  // Las comisiones solo aplican desde la semana del 23 de noviembre de 2026.
+  // Si la semana previa es anterior a la fecha de inicio del programa, NO hay comisiones por pagar.
   const prevPeriod = getPreviousWorkingWeekRange(currentWeekRange);
-  const payableSales = orders.filter(
-    (o) => orderMatchesAdvisor(o, emp.id, emp.name) && isOrderSoldInWorkingPeriod(o, movements, prevPeriod),
-  );
-  const payableDeliveries = orders.filter(
-    (o) => orderMatchesAdvisor(o, emp.id, emp.name) && isOrderDeliveredInWorkingPeriod(o, prevPeriod),
-  );
+  const isPrevPeriodEligible = prevPeriod.start.getTime() >= COMMISSIONS_PROGRAM_START_TIMESTAMP;
+
+  const payableSales = isPrevPeriodEligible
+    ? orders.filter(
+        (o) => orderMatchesAdvisor(o, emp.id, emp.name) && isOrderSoldInWorkingPeriod(o, movements, prevPeriod),
+      )
+    : [];
+  const payableDeliveries = isPrevPeriodEligible
+    ? orders.filter(
+        (o) => orderMatchesAdvisor(o, emp.id, emp.name) && isOrderDeliveredInWorkingPeriod(o, prevPeriod),
+      )
+    : [];
 
   const payableSalesCommission = payableSales.length * DOWNPAYMENT_COMMISSION_AMOUNT;
   const payableDeliveryCommission = payableDeliveries.length * DELIVERY_CLOSED_COMMISSION_AMOUNT;
@@ -189,12 +214,18 @@ export const calculateAdvisorWeeklyBreakdown = (
 
   // 2. Semana en curso (Semana W): Comisiones acumuladas esta semana (a pagar la próxima semana W+1)
   const currPeriod = getWorkingWeekRange(currentWeekRange);
-  const currentSales = orders.filter(
-    (o) => orderMatchesAdvisor(o, emp.id, emp.name) && isOrderSoldInWorkingPeriod(o, movements, currPeriod),
-  );
-  const currentDeliveries = orders.filter(
-    (o) => orderMatchesAdvisor(o, emp.id, emp.name) && isOrderDeliveredInWorkingPeriod(o, currPeriod),
-  );
+  const isCurrPeriodEligible = currPeriod.end.getTime() >= COMMISSIONS_PROGRAM_START_TIMESTAMP;
+
+  const currentSales = isCurrPeriodEligible
+    ? orders.filter(
+        (o) => orderMatchesAdvisor(o, emp.id, emp.name) && isOrderSoldInWorkingPeriod(o, movements, currPeriod),
+      )
+    : [];
+  const currentDeliveries = isCurrPeriodEligible
+    ? orders.filter(
+        (o) => orderMatchesAdvisor(o, emp.id, emp.name) && isOrderDeliveredInWorkingPeriod(o, currPeriod),
+      )
+    : [];
 
   const currentSalesCommission = currentSales.length * DOWNPAYMENT_COMMISSION_AMOUNT;
   const currentDeliveryCommission = currentDeliveries.length * DELIVERY_CLOSED_COMMISSION_AMOUNT;

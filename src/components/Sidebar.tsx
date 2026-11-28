@@ -28,12 +28,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const handleClose = onClose || onCloseMobile;
   const normalizedRole = userRole.toLowerCase();
   const isSuperAdmin = normalizedRole === 'admin';
+  const isSupervisorOrAdmin = isSuperAdmin || normalizedRole === 'marketing';
   const ROLE_NAV_LABELS: Record<string, string> = {
     admin: 'GERENTE',
     operator: 'ASESOR DE VENTAS',
     dispatcher: 'DISPATCHER',
     rct: 'RCT',
-    marketing: 'MARKETING',
+    marketing: 'MARKETING / SUPERVISOR',
     vendedor_yarda: 'VENDEDOR YARDA',
   };
   const roleLabel = ROLE_NAV_LABELS[normalizedRole] || (isSuperAdmin ? 'GERENTE' : 'ASESOR DE VENTAS');
@@ -52,7 +53,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     ...(isSuperAdmin
       ? [{ id: 'relacion_semanal' as NavScreen, label: 'Relación Semanal', icon: 'domain', aliases: ['finanzas' as NavScreen] }]
       : []),
-    ...(isSuperAdmin
+    ...(isSupervisorOrAdmin
       ? [
           { id: 'sistema' as NavScreen, label: 'Sistema', icon: 'settings', aliases: ['configuracion' as NavScreen, 'ayuda' as NavScreen] },
           { id: 'usuarios' as NavScreen, label: 'Usuarios', icon: 'manage_accounts', aliases: ['directorio' as NavScreen] },

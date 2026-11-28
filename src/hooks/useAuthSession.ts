@@ -107,7 +107,13 @@ export const useAuthSession = () => {
       ? ('admin' as const)
       : user?.role?.toLowerCase() === 'vendedor_yarda'
         ? ('vendedor_yarda' as const)
-        : ('operador' as const),
+        : user?.role?.toLowerCase() === 'marketing'
+          ? ('marketing' as const)
+          : user?.role?.toLowerCase() === 'dispatcher'
+            ? ('dispatcher' as const)
+            : user?.role?.toLowerCase() === 'rct'
+              ? ('rct' as const)
+              : ('operador' as const),
     login,
     updateUser,
     refreshUser,

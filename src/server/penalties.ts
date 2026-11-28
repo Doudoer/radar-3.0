@@ -718,11 +718,15 @@ export const getUserPenaltySnapshot = async (pool: Pool, userId: number, now = n
     carryoverDebt = await getUserCarryoverDebt(pool, userId);
 
     // Previous week commissions (Week W-1, payable in this week's settlement):
+    // Las comisiones solo aplican a partir del 23 de noviembre de 2026.
     const prevPeriod = {
       start: new Date(new Date(period.start).getTime() - 7 * 86_400_000).toISOString(),
       end: new Date(new Date(period.end).getTime() - 7 * 86_400_000).toISOString(),
     };
-    const prevCommissions = await getUserCommissionsSummary(pool, userId, prevPeriod, now);
+    const isPrevPeriodEligible = new Date(prevPeriod.start).getTime() >= new Date('2026-11-23T00:00:00Z').getTime();
+    const prevCommissions = isPrevPeriodEligible
+      ? await getUserCommissionsSummary(pool, userId, prevPeriod, now)
+      : { earnedAmount: 0, pendingAmount: 0, voidedAmount: 0, items: [] };
 
     settlement = settleEmployeeCompensation(
       salary,

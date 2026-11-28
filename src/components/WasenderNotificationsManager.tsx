@@ -10,13 +10,13 @@ import {
 import { useFeedback } from './FeedbackProvider';
 
 interface WasenderNotificationsManagerProps {
-  userRole?: 'admin' | 'operador';
+  userRole?: string;
 }
 
 export const WasenderNotificationsManager: React.FC<WasenderNotificationsManagerProps> = ({
   userRole = 'admin',
 }) => {
-  const isSuperAdmin = userRole === 'admin';
+  const isSuperAdmin = userRole === 'admin' || userRole === 'marketing';
   const { confirm } = useFeedback();
 
   // Config State

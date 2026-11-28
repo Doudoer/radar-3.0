@@ -734,7 +734,7 @@ export default function App() {
             )}
 
             {(currentScreen === 'sistema' || currentScreen === 'configuracion' || currentScreen === 'ayuda') && (
-              userRole === 'admin' ? (
+              (userRole === 'admin' || userRole === 'marketing') ? (
                 <SystemSettingsView
                   userRole={userRole}
                   onOpenChangePassword={() => setIsChangePasswordOpen(true)}
@@ -746,7 +746,7 @@ export default function App() {
                   </div>
                   <h2 className="text-lg font-bold text-[#f1f5f9]">Acceso Restringido</h2>
                   <p className="text-xs text-[#94a3b8] max-w-sm mt-1.5">
-                    El módulo Sistema está reservado para la administración. Puedes cambiar tu contraseña desde tu perfil.
+                    El módulo Sistema está reservado para la administración y supervisión. Puedes cambiar tu contraseña desde tu perfil.
                   </p>
                   <button
                     type="button"
@@ -760,11 +760,11 @@ export default function App() {
             )}
 
             {(currentScreen === 'usuarios' || currentScreen === 'directorio') && (
-              userRole === 'admin'
+              (userRole === 'admin' || userRole === 'marketing')
                 ? <UsersManagementView currentUserId={authUser.id} onOpenProfile={openProfileFor} />
                 : (
                   <div className="horizon-card p-8 text-center text-sm text-slate-300">
-                    Acceso restringido. Solo administración puede gestionar usuarios y permisos.
+                    Acceso restringido. Solo administración y supervisión pueden gestionar usuarios y permisos.
                   </div>
                 )
             )}

@@ -188,10 +188,11 @@ describe('Weekly relation financial engine', () => {
   });
 
   it('implements Monday-Saturday working cycle and week-lagged (semana vencida) commission payout', () => {
-    // Current Week 2: Nov 23 (Mon) to Nov 29 (Sun). Work period is Mon Nov 23 00:00 to Sat Nov 28 23:59:59.
+    // Current Week: Nov 30 (Mon) to Dec 06 (Sun). Work period is Mon Nov 30 to Sat Dec 05.
+    // Previous Week (when commissions started): Mon Nov 23 to Sat Nov 28.
     const currentWeekRange = {
-      start: new Date('2026-11-23T04:00:00.000Z'), // Mon Nov 23
-      end: new Date('2026-11-30T03:59:59.999Z'),   // Sun Nov 29
+      start: new Date('2026-11-30T04:00:00.000Z'), // Mon Nov 30
+      end: new Date('2026-12-07T03:59:59.999Z'),   // Sun Dec 06
     };
 
     const workRange = getWorkingWeekRange(currentWeekRange);
@@ -206,12 +207,12 @@ describe('Weekly relation financial engine', () => {
 
     const darrel = { id: 'user-3', name: 'Darrel Machado', weeklySalary: 75, role: 'Asesor de ventas' };
 
-    // Orders sold in Previous Week (Week 1: Nov 16 to Nov 21)
+    // Orders sold in Previous Week (Week 1: Nov 23 to Nov 28)
     const prevOrder1 = {
       id: 'P1',
       advisor: 'Darrel Machado',
       userId: 3,
-      createdAtIso: '2026-11-18T15:00:00Z',
+      createdAtIso: '2026-11-24T15:00:00Z',
       status: 'pagado',
       isYardSale: false,
     } as unknown as Order;
@@ -220,22 +221,22 @@ describe('Weekly relation financial engine', () => {
       id: 'P2',
       advisor: 'Darrel Machado',
       userId: 3,
-      createdAtIso: '2026-11-20T10:00:00Z',
+      createdAtIso: '2026-11-26T10:00:00Z',
       status: 'pagado',
       isYardSale: false,
     } as unknown as Order;
 
-    // Orders sold in Current Week (Week 2: Nov 23 to Nov 28)
+    // Orders sold in Current Week (Week 2: Nov 30 to Dec 05)
     const currOrder1 = {
       id: 'C1',
       advisor: 'Darrel Machado',
       userId: 3,
-      createdAtIso: '2026-11-24T12:00:00Z',
+      createdAtIso: '2026-12-01T12:00:00Z',
       status: 'pagado',
       isYardSale: false,
     } as unknown as Order;
 
-    // Old order from 2 weeks ago - MUST NEVER be counted as current week sale!
+    // Old order from before Nov 23 - MUST NEVER be counted as current week sale!
     const oldOrder = {
       id: 'OLD',
       advisor: 'Darrel Machado',
