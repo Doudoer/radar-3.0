@@ -176,6 +176,7 @@ export const calculateAdvisorWeeklyBreakdown = (
   orders: Order[],
   movements: FinanceMovement[] = [],
   currentWeekRange: { start: Date; end: Date },
+  options?: { advancePayrollMode?: boolean },
 ): AdvisorWeeklyBreakdown => {
   const isAdv = isAdvisorRole(emp.role);
   const baseSalary = Math.max(0, emp.weeklySalary || 0);
@@ -239,17 +240,36 @@ export const calculateAdvisorWeeklyBreakdown = (
   const currentDeliveryCommission = currentDeliveries.length * DELIVERY_CLOSED_COMMISSION_AMOUNT;
   const currentAccruedCommissionsTotal = currentSalesCommission + currentDeliveryCommission;
 
-  const totalPayout = roundMoney(baseSalary + payableCommissionsTotal);
+  // En nómina adelantada (ej. emitida el domingo para la transferencia del próximo sábado),
+  // se liquidan las comisiones acumuladas de la semana que recién culminó:
+  const isAdvance = options?.advancePayrollMode ?? false;
+  const effectivePayableSalesCount = isAdvance
+    ? (currentSales.length > 0 ? currentSales.length : payableSales.length)
+    : payableSales.length;
+  const effectivePayableSalesCommission = isAdvance
+    ? (currentSalesCommission > 0 ? currentSalesCommission : payableSalesCommission)
+    : payableSalesCommission;
+  const effectivePayableDeliveryCount = isAdvance
+    ? (currentDeliveries.length > 0 ? currentDeliveries.length : payableDeliveries.length)
+    : payableDeliveries.length;
+  const effectivePayableDeliveryCommission = isAdvance
+    ? (currentDeliveryCommission > 0 ? currentDeliveryCommission : payableDeliveryCommission)
+    : payableDeliveryCommission;
+  const effectivePayableCommissionsTotal = isAdvance
+    ? (currentAccruedCommissionsTotal > 0 ? currentAccruedCommissionsTotal : payableCommissionsTotal)
+    : payableCommissionsTotal;
+
+  const totalPayout = roundMoney(baseSalary + effectivePayableCommissionsTotal);
 
   return {
     employeeId: emp.id,
     isAdvisor: true,
     baseSalary,
-    payableSalesCount: payableSales.length,
-    payableSalesCommission,
-    payableDeliveryCount: payableDeliveries.length,
-    payableDeliveryCommission,
-    payableCommissionsTotal,
+    payableSalesCount: effectivePayableSalesCount,
+    payableSalesCommission: effectivePayableSalesCommission,
+    payableDeliveryCount: effectivePayableDeliveryCount,
+    payableDeliveryCommission: effectivePayableDeliveryCommission,
+    payableCommissionsTotal: effectivePayableCommissionsTotal,
     currentSalesCount: currentSales.length,
     currentSalesCommission,
     currentDeliveryCount: currentDeliveries.length,

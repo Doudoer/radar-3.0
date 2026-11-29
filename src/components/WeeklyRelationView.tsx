@@ -12,6 +12,7 @@ import {
 import {
   generateOfficialDeliveriesPdf,
   generateWeeklySalesPdf,
+  generateWeeklyPayrollPdf,
   generateGeneralRelationPdf,
   downloadPdfBytes,
 } from '../utils/weeklyRelationPdf';
@@ -20,9 +21,12 @@ import { PbxCallAnalyticsPanel } from './PbxCallAnalyticsPanel';
 import {
   DOWNPAYMENT_COMMISSION_AMOUNT,
   DELIVERY_CLOSED_COMMISSION_AMOUNT,
+  COMMISSIONS_PROGRAM_START_TIMESTAMP,
   isYardEmployee,
   isAdvisorRole,
   orderMatchesAdvisor,
+  isOrderSoldInWorkingPeriod,
+  isOrderDeliveredInWorkingPeriod,
   calculateAdvisorWeeklyBreakdown,
   AdvisorWeeklyBreakdown,
   getWorkingWeekRange,
@@ -424,7 +428,7 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
   // =========================================================================
   // 3. TABS & FINANCIAL ENGINE STATE (CURRENT RUNNING WEEK)
   // =========================================================================
-  const [activeTab, setActiveTab] = useState<'official' | 'sales' | 'deliveries' | 'general' | 'calls'>('official');
+  const [activeTab, setActiveTab] = useState<'official' | 'sales' | 'deliveries' | 'payroll' | 'general' | 'calls'>('official');
 
   // Compute Current Running Week Boundary (Monday to Sunday)
   const [weekOffset, setWeekOffset] = useState(0);
@@ -477,6 +481,15 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
   const employeesModalRef = useRef<HTMLDivElement>(null);
   const recurringModalRef = useRef<HTMLDivElement>(null);
   const expenseModalRef = useRef<HTMLDivElement>(null);
+  const advisorModalRef = useRef<HTMLDivElement>(null);
+
+  const [selectedAdvisorDetails, setSelectedAdvisorDetails] = useState<OfficeEmployeeWithCommissions | null>(null);
+
+  useDialogAccessibility({
+    open: Boolean(selectedAdvisorDetails),
+    dialogRef: advisorModalRef,
+    onEscape: () => setSelectedAdvisorDetails(null),
+  });
 
   useDialogAccessibility({
     open: isEmployeesModalOpen,
@@ -516,9 +529,11 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
   // =========================================================================
 
   // Employees enriched with week-lagged payable commissions (from W-1) and current accrued commissions (from W)
+  // Advance payroll mode is enabled: Sunday invoice requests advance funds for next Saturday,
+  // including the accumulated commissions of the Monday-Saturday week that just closed.
   const employeesWithCommissions: OfficeEmployeeWithCommissions[] = useMemo(() => {
     return employees.map((emp) => {
-      const breakdown = calculateAdvisorWeeklyBreakdown(emp, orders, income.movements, currentWeekRange);
+      const breakdown = calculateAdvisorWeeklyBreakdown(emp, orders, income.movements, currentWeekRange, { advancePayrollMode: true });
       return {
         ...emp,
         isAdvisor: breakdown.isAdvisor,
@@ -554,6 +569,26 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
   const totalCurrentAccruedCommissions = useMemo(() => {
     return sumMoney(employeesWithCommissions.map((e) => e.currentAccruedCommissions));
   }, [employeesWithCommissions]);
+
+  // Orders that generated commissions for the currently inspected advisor
+  const advisorCommissionOrders = useMemo(() => {
+    if (!selectedAdvisorDetails) return { sales: [] as Order[], deliveries: [] as Order[] };
+    const currPeriod = getWorkingWeekRange(currentWeekRange);
+    const isCurrPeriodEligible = currPeriod.end.getTime() >= COMMISSIONS_PROGRAM_START_TIMESTAMP;
+    if (!isCurrPeriodEligible) return { sales: [] as Order[], deliveries: [] as Order[] };
+
+    const sales = orders.filter(
+      (o) =>
+        orderMatchesAdvisor(o, selectedAdvisorDetails.id, selectedAdvisorDetails.name) &&
+        isOrderSoldInWorkingPeriod(o, income.movements, currPeriod)
+    );
+    const deliveries = orders.filter(
+      (o) =>
+        orderMatchesAdvisor(o, selectedAdvisorDetails.id, selectedAdvisorDetails.name) &&
+        isOrderDeliveredInWorkingPeriod(o, currPeriod)
+    );
+    return { sales, deliveries };
+  }, [selectedAdvisorDetails, orders, income.movements, currentWeekRange]);
 
   // Delivered Parts of the current running week (claims on delivered orders keep counting):
   const weeklyDeliveriesOrders = useMemo(() => {
@@ -636,9 +671,9 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
       let desc = emp.role ? `${emp.name} (${emp.role})` : emp.name;
       if (emp.isAdvisor) {
         if (emp.payableCommissions > 0) {
-          desc += ` · Base: $${emp.weeklySalary.toFixed(2)} + Comisiones sem. previa: $${emp.payableCommissions.toFixed(2)} (${emp.payableSalesCount} venta${emp.payableSalesCount > 1 ? 's' : ''} a semana vencida)`;
+          desc += ` · Base: $${emp.weeklySalary.toFixed(2)} + Comisiones acumuladas: $${emp.payableCommissions.toFixed(2)} (${emp.payableSalesCount} venta${emp.payableSalesCount > 1 ? 's' : ''} × $5${emp.payableDeliveryCount ? ` + ${emp.payableDeliveryCount} entrega${emp.payableDeliveryCount > 1 ? 's' : ''} × $2` : ''})`;
         } else {
-          desc += ` · Base: $${emp.weeklySalary.toFixed(2)} (Sin comisiones por pagar de semana previa)`;
+          desc += ` · Base: $${emp.weeklySalary.toFixed(2)} (Sin comisiones acumuladas)`;
         }
       }
 
@@ -661,7 +696,7 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
         rawEmployee: emp,
         rawRecurring: undefined,
         badge: emp.isAdvisor && emp.payableCommissions > 0
-          ? `Nómina + $${emp.payableCommissions.toFixed(0)} Com. (Sem. Previa)`
+          ? `Nómina + $${emp.payableCommissions.toFixed(0)} Com.`
           : 'Pago Recurrente Semanal',
       };
     });
@@ -761,6 +796,19 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
         });
         downloadPdfBytes(bytes, `ventas_semana_${dateStr}.pdf`);
         showToast('PDF de ventas descargado.');
+      } else if (activeTab === 'payroll') {
+        const bytes = await generateWeeklyPayrollPdf({
+          employees: sortedEmployees.filter((emp) => emp.totalPayout > 0),
+          totalBaseSalaries: sumMoney(employeesWithCommissions.map((e) => e.weeklySalary)),
+          totalCommissions: totalPayableCommissions,
+          totalPayroll: totalPayrollFixed,
+          weekLabel: `${weekRangeLabel} · Nómina semanal y comisiones acumuladas`,
+          recurringExpenses: dueRecurringExpensesThisWeek,
+          managerCommission: managerCommission,
+          totalGrandBill: totalOfficialPayout,
+        });
+        downloadPdfBytes(bytes, `nomina_y_comisiones_${dateStr}.pdf`);
+        showToast('PDF de nómina y comisiones descargado.');
       } else if (activeTab === 'general') {
         const bytes = await generateGeneralRelationPdf({
           income: totalSalesVolume,
@@ -911,11 +959,11 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
                       {(item.payableCommissions ?? 0) > 0 ? (
                         <div className="text-[11px] font-mono text-emerald-400 mt-0.5 flex items-center gap-1">
                           <span aria-hidden="true" className="material-symbols-outlined text-[13px]">payments</span>
-                          <span>Base: ${item.rawEmployee?.weeklySalary.toFixed(2)} + Comisiones sem. previa: ${item.payableCommissions?.toFixed(2)} ({item.payableSalesCount} venta{(item.payableSalesCount ?? 0) > 1 ? 's' : ''}{item.payableDeliveryCount ? ` + ${item.payableDeliveryCount} entrega${item.payableDeliveryCount > 1 ? 's' : ''}` : ''} a semana vencida)</span>
+                          <span>Base: ${item.rawEmployee?.weeklySalary.toFixed(2)} + Comisiones acumuladas: ${item.payableCommissions?.toFixed(2)} ({item.payableSalesCount} venta{(item.payableSalesCount ?? 0) > 1 ? 's' : ''} × $5{item.payableDeliveryCount ? ` + ${item.payableDeliveryCount} entrega${item.payableDeliveryCount > 1 ? 's' : ''} × $2` : ''})</span>
                         </div>
                       ) : (
                         <div className="text-[10.5px] font-mono text-slate-400 mt-0.5">
-                          Base: ${item.rawEmployee?.weeklySalary.toFixed(2)} (Sin comisiones por pagar de la semana previa)
+                          Base: ${item.rawEmployee?.weeklySalary.toFixed(2)} (Sin comisiones acumuladas en la semana)
                         </div>
                       )}
                       {(item.currentAccruedCommissions ?? 0) > 0 && (
@@ -1036,6 +1084,7 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
     { id: 'official', label: 'Formato oficial', icon: 'print', count: weeklyDeliveriesOrders.length },
     { id: 'sales', label: 'Ventas', icon: 'inbox', count: weeklySalesOrders.length },
     { id: 'deliveries', label: 'Entregas', icon: 'inventory_2', count: weeklyDeliveriesOrders.length },
+    { id: 'payroll', label: 'Nómina y Comisiones', icon: 'payments', count: employeesWithCommissions.filter((e) => e.totalPayout > 0).length },
     { id: 'general', label: 'Relación general', icon: 'description' },
     { id: 'calls', label: 'Analíticas de Llamadas', icon: 'call' },
   ];
@@ -1449,7 +1498,7 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
                       </span>
                       {person.isAdvisor && person.payableCommissions > 0 && (
                         <span className="text-[9.5px] text-emerald-400 font-mono print:text-gray-600">
-                          Base: ${person.weeklySalary.toFixed(2)} + Comisiones sem. previa: ${person.payableCommissions.toFixed(2)} ({person.payableSalesCount} venta{person.payableSalesCount > 1 ? 's' : ''} × $5)
+                          Base: ${person.weeklySalary.toFixed(2)} + Comisiones: ${person.payableCommissions.toFixed(2)} ({person.payableSalesCount} venta{person.payableSalesCount > 1 ? 's' : ''} × $5{person.payableDeliveryCount ? ` + ${person.payableDeliveryCount} entrega${person.payableDeliveryCount > 1 ? 's' : ''} × $2` : ''})
                         </span>
                       )}
                     </div>
@@ -1858,6 +1907,260 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
       )}
 
       {/* ===================================================================== */}
+      {/* SUB-TAB: NÓMINA Y COMISIONES DE LA SEMANA                             */}
+      {/* ===================================================================== */}
+      {activeTab === 'payroll' && (
+        <div className="space-y-6">
+          {/* Executive KPI Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {/* Total Nómina a Pagar */}
+            <div className="bg-[#0f172a] border border-[#38bdf8]/30 rounded-2xl p-5 shadow-lg relative overflow-hidden">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] uppercase font-bold text-[#94a3b8] tracking-wider block">
+                  Total Nómina a Pagar
+                </span>
+                <span className="p-2 rounded-xl bg-[#38bdf8]/15 text-[#38bdf8] border border-[#38bdf8]/30">
+                  <span aria-hidden="true" className="material-symbols-outlined text-[20px]">payments</span>
+                </span>
+              </div>
+              <div className="mt-3">
+                <span className="font-mono text-2xl sm:text-3xl font-black text-white block">
+                  $ {totalPayrollFixed.toFixed(2)}
+                </span>
+                <span className="text-xs text-[#94a3b8] mt-1 block">
+                  {employeesWithCommissions.filter((e) => e.totalPayout > 0).length} empleados con pago activo
+                </span>
+              </div>
+            </div>
+
+            {/* Sueldos Base Fijos */}
+            <div className="bg-[#0f172a] border border-[#334155] rounded-2xl p-5 shadow-lg relative overflow-hidden">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] uppercase font-bold text-[#94a3b8] tracking-wider block">
+                  Sueldos Base Fijos
+                </span>
+                <span className="p-2 rounded-xl bg-slate-800 text-slate-300 border border-slate-700">
+                  <span aria-hidden="true" className="material-symbols-outlined text-[20px]">account_balance_wallet</span>
+                </span>
+              </div>
+              <div className="mt-3">
+                <span className="font-mono text-2xl sm:text-3xl font-black text-[#cbd5e1] block">
+                  $ {sumMoney(employeesWithCommissions.map((e) => e.weeklySalary)).toFixed(2)}
+                </span>
+                <span className="text-xs text-[#94a3b8] mt-1 block">
+                  Nómina semanal base
+                </span>
+              </div>
+            </div>
+
+            {/* Comisiones Acumuladas */}
+            <div className="bg-[#0f172a] border border-emerald-500/30 rounded-2xl p-5 shadow-lg relative overflow-hidden">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] uppercase font-bold text-emerald-400 tracking-wider block">
+                  Comisiones Acumuladas
+                </span>
+                <span className="p-2 rounded-xl bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                  <span aria-hidden="true" className="material-symbols-outlined text-[20px]">trending_up</span>
+                </span>
+              </div>
+              <div className="mt-3">
+                <span className="font-mono text-2xl sm:text-3xl font-black text-emerald-400 block">
+                  +$ {totalPayableCommissions.toFixed(2)}
+                </span>
+                <span className="text-xs text-emerald-300/80 mt-1 block">
+                  {employeesWithCommissions.reduce((sum, e) => sum + (e.payableSalesCount || 0) + (e.payableDeliveryCount || 0), 0)} órdenes comisionables esta semana
+                </span>
+              </div>
+            </div>
+
+            {/* Total Bill Jefe */}
+            <div className="bg-[#0f172a] border border-[#f59e0b]/35 rounded-2xl p-5 shadow-lg relative overflow-hidden">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] uppercase font-bold text-[#fbbf24] tracking-wider block">
+                  Total Bill a Transferir
+                </span>
+                <span className="p-2 rounded-xl bg-[#f59e0b]/15 text-[#fbbf24] border border-[#f59e0b]/30">
+                  <span aria-hidden="true" className="material-symbols-outlined text-[20px]">receipt_long</span>
+                </span>
+              </div>
+              <div className="mt-3">
+                <span className="font-mono text-2xl sm:text-3xl font-black text-[#fbbf24] block">
+                  $ {totalOfficialPayout.toFixed(2)}
+                </span>
+                <span className="text-xs text-[#94a3b8] mt-1 block">
+                  Nómina + Alquiler (${totalDueRecurringExpenses.toFixed(2)}) + 2% (${managerCommission.toFixed(2)})
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Table Card */}
+          <div className="bg-[#0f172a] border border-[#1e293b] rounded-2xl overflow-hidden shadow-xl">
+            <div className="p-4 sm:p-5 bg-[#111827] border-b border-[#1e293b] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="font-bold text-sm sm:text-base text-white flex items-center gap-2">
+                  <span aria-hidden="true" className="material-symbols-outlined text-[#38bdf8] text-lg">badge</span>
+                  <span>Liquidación Semanal de Nómina y Comisiones</span>
+                </h3>
+                <p className="text-xs text-[#94a3b8] mt-0.5">
+                  Sueldos base adelantados y comisiones acumuladas de ventas y entregas cerradas en la semana.
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setIsEmployeesModalOpen(true)}
+                  className="bg-[#1e293b] hover:bg-[#334155] text-[#38bdf8] border border-[#334155] font-bold text-xs py-2 px-3.5 rounded-xl transition-all cursor-pointer flex items-center gap-1.5 shadow-sm"
+                  title="Gestionar lista de empleados y salarios"
+                >
+                  <span aria-hidden="true" className="material-symbols-outlined text-[17px]">settings</span>
+                  <span>Gestionar Empleados</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleExportPdf}
+                  disabled={isGeneratingPdf}
+                  className="bg-[#38bdf8]/15 hover:bg-[#38bdf8]/25 text-[#38bdf8] border border-[#38bdf8]/35 font-bold text-xs py-2 px-3.5 rounded-xl transition-all cursor-pointer flex items-center gap-1.5 shadow-sm disabled:opacity-50"
+                  title="Descargar PDF de liquidación de nómina"
+                >
+                  <span aria-hidden="true" className="material-symbols-outlined text-[17px]">
+                    {isGeneratingPdf ? 'hourglass_top' : 'picture_as_pdf'}
+                  </span>
+                  <span>{isGeneratingPdf ? 'Generando...' : 'Descargar PDF Nómina'}</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="table-responsive-wrapper custom-scrollbar">
+              <table className="w-full text-left text-xs min-w-[780px]">
+                <thead className="bg-[#0b1329] text-[#94a3b8] uppercase text-[10px] tracking-wider border-b border-[#1e293b]">
+                  <tr>
+                    <th className="py-3.5 px-4">EMPLEADO</th>
+                    <th className="py-3.5 px-4">CARGO</th>
+                    <th className="py-3.5 px-4 text-right">SUELDO BASE</th>
+                    <th className="py-3.5 px-4 text-center">VENTAS (DOWNPAYMENT)</th>
+                    <th className="py-3.5 px-4 text-center">ENTREGAS CERRADAS</th>
+                    <th className="py-3.5 px-4 text-right">COMISIONES</th>
+                    <th className="py-3.5 px-4 text-right font-black">TOTAL A PAGAR</th>
+                    <th className="py-3.5 px-4 text-center">ACCIONES</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#1e293b] text-[#cbd5e1]">
+                  {sortedEmployees.filter((emp) => emp.totalPayout > 0).map((emp) => {
+                    const hasComms = emp.payableCommissions > 0;
+                    return (
+                      <tr key={emp.id} className="hover:bg-[#1e293b]/40 transition-colors">
+                        <td className="py-3.5 px-4">
+                          <div className="flex items-center gap-2.5">
+                            <div className="w-7 h-7 rounded-full bg-[#1e293b] border border-[#334155] flex items-center justify-center font-bold text-xs text-[#38bdf8]">
+                              {emp.name.charAt(0).toUpperCase()}
+                            </div>
+                            <span className="font-bold text-white text-xs">{emp.name}</span>
+                          </div>
+                        </td>
+                        <td className="py-3.5 px-4">
+                          <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-[#1e293b] border border-[#334155] text-slate-300">
+                            {emp.role || 'Oficina / Personal'}
+                          </span>
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono text-slate-200">
+                          $ {emp.weeklySalary.toFixed(2)}
+                        </td>
+                        <td className="py-3.5 px-4 text-center font-mono">
+                          {emp.isAdvisor ? (
+                            emp.payableSalesCount > 0 ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/25 font-bold">
+                                {emp.payableSalesCount} ({`$${(emp.payableSalesCount * 5).toFixed(0)}`})
+                              </span>
+                            ) : (
+                              <span className="text-slate-500">0</span>
+                            )
+                          ) : (
+                            <span className="text-slate-600">—</span>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 text-center font-mono">
+                          {emp.isAdvisor ? (
+                            emp.payableDeliveryCount > 0 ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-cyan-500/10 text-cyan-400 border border-cyan-500/25 font-bold">
+                                {emp.payableDeliveryCount} ({`$${(emp.payableDeliveryCount * 2).toFixed(0)}`})
+                              </span>
+                            ) : (
+                              <span className="text-slate-500">0</span>
+                            )
+                          ) : (
+                            <span className="text-slate-600">—</span>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono font-bold">
+                          {hasComms ? (
+                            <span className="text-emerald-400">+$ {emp.payableCommissions.toFixed(2)}</span>
+                          ) : (
+                            <span className="text-slate-500">$ 0.00</span>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono font-black text-sm text-white">
+                          $ {emp.totalPayout.toFixed(2)}
+                        </td>
+                        <td className="py-3.5 px-4 text-center">
+                          <div className="flex items-center justify-center gap-1">
+                            {emp.isAdvisor && (emp.payableSalesCount > 0 || emp.payableDeliveryCount > 0) && (
+                              <button
+                                type="button"
+                                onClick={() => setSelectedAdvisorDetails(emp)}
+                                className="px-2 py-1 rounded bg-[#38bdf8]/15 hover:bg-[#38bdf8]/25 text-[#38bdf8] border border-[#38bdf8]/30 font-semibold text-[11px] transition-colors cursor-pointer flex items-center gap-1"
+                                title="Ver órdenes comisionables de la semana"
+                              >
+                                <span aria-hidden="true" className="material-symbols-outlined text-[13px]">visibility</span>
+                                <span>Órdenes</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIsEmployeesModalOpen(true);
+                                handleEditEmployee(emp);
+                              }}
+                              className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
+                              title="Editar salario"
+                            >
+                              <span aria-hidden="true" className="material-symbols-outlined text-[15px]">edit</span>
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+                <tfoot className="bg-[#0b1329] border-t-2 border-[#1e293b]">
+                  <tr className="font-bold text-white">
+                    <td colSpan={2} className="py-3.5 px-4 text-xs font-black uppercase tracking-wider text-slate-300">
+                      TOTAL NÓMINA DE LA SEMANA
+                    </td>
+                    <td className="py-3.5 px-4 text-right font-mono text-xs text-slate-300">
+                      $ {sumMoney(employeesWithCommissions.map((e) => e.weeklySalary)).toFixed(2)}
+                    </td>
+                    <td colSpan={2} className="py-3.5 px-4 text-center font-mono text-xs text-slate-400">
+                      {employeesWithCommissions.reduce((sum, e) => sum + (e.payableSalesCount || 0), 0)} ventas · {employeesWithCommissions.reduce((sum, e) => sum + (e.payableDeliveryCount || 0), 0)} entregas
+                    </td>
+                    <td className="py-3.5 px-4 text-right font-mono text-xs text-emerald-400">
+                      +$ {totalPayableCommissions.toFixed(2)}
+                    </td>
+                    <td className="py-3.5 px-4 text-right font-mono text-base font-black text-white">
+                      $ {totalPayrollFixed.toFixed(2)}
+                    </td>
+                    <td className="py-3.5 px-4" />
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
       {/* SUB-TAB 4: RELACIÓN GENERAL DE ENTREGAS Y GASTOS (IMAGE 4)            */}
       {/* ===================================================================== */}
       {activeTab === 'general' && (
@@ -2053,7 +2356,7 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
                               <div className="space-y-0.5">
                                 {emp.payableCommissions > 0 && (
                                   <span className="text-[9.5px] text-emerald-400 font-mono block">
-                                    + ${emp.payableCommissions.toFixed(2)} comisiones sem. previa
+                                    + ${emp.payableCommissions.toFixed(2)} comisiones acumuladas
                                   </span>
                                 )}
                                 <span className="text-[9px] text-cyan-400 font-mono block">
@@ -2673,6 +2976,114 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
                   });
                 }}
                 className="py-1.5 px-4 rounded-xl bg-[#1e293b] hover:bg-[#334155] text-white font-bold text-xs cursor-pointer transition-colors"
+              >
+                Cerrar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Inspector: Detalle de Órdenes Comisionables del Asesor */}
+      {selectedAdvisorDetails && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-fade-in">
+          <div
+            ref={advisorModalRef}
+            className="bg-[#0f172a] border border-[#1e293b] rounded-2xl w-full max-w-2xl max-h-[85vh] flex flex-col shadow-2xl overflow-hidden"
+          >
+            <div className="p-5 bg-[#111827] border-b border-[#1e293b] flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 font-bold text-base">
+                  {selectedAdvisorDetails.name.charAt(0).toUpperCase()}
+                </div>
+                <div>
+                  <h3 className="font-bold text-base text-white">
+                    Órdenes Comisionables: {selectedAdvisorDetails.name}
+                  </h3>
+                  <p className="text-xs text-[#94a3b8] mt-0.5">
+                    Comisiones ganadas en la semana: <strong className="text-emerald-400 font-mono">${selectedAdvisorDetails.payableCommissions.toFixed(2)}</strong> (Base: ${selectedAdvisorDetails.weeklySalary.toFixed(2)})
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedAdvisorDetails(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                <span aria-hidden="true" className="material-symbols-outlined text-[20px]">close</span>
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 overflow-y-auto custom-scrollbar flex-1">
+              {/* Sales (Downpayments) */}
+              <div>
+                <h4 className="text-xs font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5 mb-2.5">
+                  <span aria-hidden="true" className="material-symbols-outlined text-[16px]">point_of_sale</span>
+                  <span>Ventas Cerradas con Downpayment ($5.00 c/u) · {advisorCommissionOrders.sales.length} órdenes</span>
+                </h4>
+                {advisorCommissionOrders.sales.length === 0 ? (
+                  <p className="text-xs text-slate-500 italic p-3 bg-slate-900/50 rounded-xl">No hay ventas registradas en esta semana para este asesor.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {advisorCommissionOrders.sales.map((order) => (
+                      <div key={order.id} className="p-3 rounded-xl bg-[#1e293b]/50 border border-[#334155]/60 flex items-center justify-between text-xs">
+                        <div className="min-w-0 pr-3">
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono font-bold text-white">{order.code}</span>
+                            <span className="text-[#94a3b8]">· {order.customer?.name}</span>
+                          </div>
+                          <p className="text-[11px] text-slate-400 mt-0.5 truncate">
+                            {order.vehicle?.year} {order.vehicle?.make} {order.vehicle?.model} · {order.mainPart} (${order.financials?.total || order.financials?.partPrice})
+                          </p>
+                        </div>
+                        <span className="font-mono font-bold text-emerald-400 bg-emerald-500/10 border border-emerald-500/25 px-2 py-1 rounded-lg shrink-0">
+                          +$5.00 USD
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Deliveries */}
+              <div className="pt-2 border-t border-[#1e293b]">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-cyan-400 flex items-center gap-1.5 mb-2.5">
+                  <span aria-hidden="true" className="material-symbols-outlined text-[16px]">local_shipping</span>
+                  <span>Entregas Cerradas en la Misma Semana ($2.00 c/u) · {advisorCommissionOrders.deliveries.length} órdenes</span>
+                </h4>
+                {advisorCommissionOrders.deliveries.length === 0 ? (
+                  <p className="text-xs text-slate-500 italic p-3 bg-slate-900/50 rounded-xl">No hay órdenes vendidas y entregadas en la misma semana para este asesor.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {advisorCommissionOrders.deliveries.map((order) => (
+                      <div key={order.id} className="p-3 rounded-xl bg-[#1e293b]/50 border border-[#334155]/60 flex items-center justify-between text-xs">
+                        <div className="min-w-0 pr-3">
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono font-bold text-white">{order.code}</span>
+                            <span className="text-[#94a3b8]">· {order.customer?.name}</span>
+                          </div>
+                          <p className="text-[11px] text-slate-400 mt-0.5 truncate">
+                            Entregado: {order.deliveredAt ? new Date(order.deliveredAt).toLocaleDateString('es-ES') : '—'} · {order.mainPart}
+                          </p>
+                        </div>
+                        <span className="font-mono font-bold text-cyan-400 bg-cyan-500/10 border border-cyan-500/25 px-2 py-1 rounded-lg shrink-0">
+                          +$2.00 USD
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="p-4 bg-[#111827] border-t border-[#1e293b] flex items-center justify-between">
+              <div className="text-xs text-slate-400">
+                Total a transferir: <strong className="text-white font-mono text-sm">${selectedAdvisorDetails.totalPayout.toFixed(2)}</strong> (Base ${selectedAdvisorDetails.weeklySalary.toFixed(2)} + Comisiones ${selectedAdvisorDetails.payableCommissions.toFixed(2)})
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedAdvisorDetails(null)}
+                className="px-4 py-2 rounded-xl bg-[#1e293b] hover:bg-[#334155] text-white font-bold text-xs transition-colors cursor-pointer"
               >
                 Cerrar
               </button>

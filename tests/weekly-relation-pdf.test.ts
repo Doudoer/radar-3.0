@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   generateOfficialDeliveriesPdf,
   generateWeeklySalesPdf,
+  generateWeeklyPayrollPdf,
   generateGeneralRelationPdf,
 } from '../src/utils/weeklyRelationPdf';
 import { Order } from '../src/types';
@@ -136,6 +137,38 @@ describe('Weekly Relation PDF Generator (pdf-lib standalone)', () => {
         { date: '2026-10-08', category: 'Nómina', description: 'Douglas (Supervisor)', method: 'Transferencia', amount: 150 },
       ],
       weekLabel: 'Relación General Semana 41',
+    });
+
+    expect(pdfBytes).toBeInstanceOf(Uint8Array);
+    expect(pdfBytes.length).toBeGreaterThan(1000);
+    const header = String.fromCharCode(...pdfBytes.slice(0, 5));
+    expect(header).toBe('%PDF-');
+  });
+
+  it('generates a valid Liquidación de Nómina y Comisiones PDF binary', async () => {
+    const pdfBytes = await generateWeeklyPayrollPdf({
+      employees: [
+        { name: 'Douglas Villalobos', role: 'Gerente', weeklySalary: 150, payableSalesCount: 0, payableDeliveryCount: 0, payableCommissions: 0, totalPayout: 150, isAdvisor: false },
+        { name: 'Darrel Machado', role: 'Asesor de ventas', weeklySalary: 75, payableSalesCount: 5, payableDeliveryCount: 1, payableCommissions: 27, totalPayout: 102, isAdvisor: true },
+        { name: 'Moises Rossell', role: 'Asesor de ventas', weeklySalary: 75, payableSalesCount: 1, payableDeliveryCount: 0, payableCommissions: 5, totalPayout: 80, isAdvisor: true },
+      ],
+      totalBaseSalaries: 300,
+      totalCommissions: 32,
+      totalPayroll: 332,
+      managerCommission: 208,
+      totalGrandBill: 760,
+      recurringExpenses: [
+        {
+          id: 'REC-1',
+          name: 'Alquiler Oficina',
+          category: 'Alquiler de Oficina / Patio',
+          amount: 220,
+          frequency: 'monthly',
+          active: true,
+          paymentMethod: 'Transferencia',
+        },
+      ],
+      weekLabel: 'Semana Actual (23 nov - 29 nov 2026)',
     });
 
     expect(pdfBytes).toBeInstanceOf(Uint8Array);

@@ -263,6 +263,49 @@ describe('Weekly relation financial engine', () => {
     // Total payout in Week 2 is Base ($75) + Prev Week Commissions ($10) = $85 (NOT including current week's $5)
     expect(breakdown.totalPayout).toBe(85);
   });
+
+  it('calculates payout in advance payroll mode: includes current week accrued commissions in Sunday invoice', () => {
+    // Current Week: Nov 23 (Mon) to Nov 29 (Sun). Work period: Mon Nov 23 to Sat Nov 28.
+    const currentWeekRange = {
+      start: new Date('2026-11-23T04:00:00.000Z'),
+      end: new Date('2026-11-30T03:59:59.999Z'),
+    };
+
+    const darrel = { id: 'user-3', name: 'Darrel Machado', weeklySalary: 75, role: 'Asesor de ventas' };
+
+    // Orders sold during this week (Nov 23 - Nov 28)
+    const order1 = {
+      id: 'A1',
+      advisor: 'Darrel Machado',
+      userId: 3,
+      createdAtIso: '2026-11-24T12:00:00Z',
+      status: 'pagado',
+      isYardSale: false,
+    } as unknown as Order;
+
+    const order2 = {
+      id: 'A2',
+      advisor: 'Darrel Machado',
+      userId: 3,
+      createdAtIso: '2026-11-26T15:00:00Z',
+      status: 'pagado',
+      isYardSale: false,
+    } as unknown as Order;
+
+    const breakdownAdvance = calculateAdvisorWeeklyBreakdown(
+      darrel,
+      [order1, order2],
+      [],
+      currentWeekRange,
+      { advancePayrollMode: true },
+    );
+
+    // In advance payroll mode, the 2 sales from this week are payable in this invoice:
+    expect(breakdownAdvance.payableSalesCount).toBe(2);
+    expect(breakdownAdvance.payableCommissionsTotal).toBe(10); // 2 * $5 = $10
+    // Total payout includes Base ($75) + Current Week Accrued Commissions ($10) = $85
+    expect(breakdownAdvance.totalPayout).toBe(85);
+  });
 });
 
 describe('Recurring expenses use New York calendar weeks', () => {

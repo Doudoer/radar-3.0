@@ -39,6 +39,28 @@ export interface WeeklyDeliveriesDetailPdfData {
   weekLabel?: string;
 }
 
+export interface WeeklyPayrollPdfItem {
+  name: string;
+  role?: string;
+  weeklySalary: number;
+  payableSalesCount?: number;
+  payableDeliveryCount?: number;
+  payableCommissions?: number;
+  totalPayout: number;
+  isAdvisor?: boolean;
+}
+
+export interface WeeklyPayrollPdfData {
+  employees: WeeklyPayrollPdfItem[];
+  totalBaseSalaries: number;
+  totalCommissions: number;
+  totalPayroll: number;
+  weekLabel?: string;
+  recurringExpenses?: RecurringExpense[];
+  managerCommission?: number;
+  totalGrandBill?: number;
+}
+
 export interface GeneralRelationPdfData {
   income: number;
   operationalCosts: number;
@@ -358,9 +380,9 @@ export const generateOfficialDeliveriesPdf = async (
     const commVal = emp.payableCommissions ?? emp.commissionTotal ?? 0;
     const hasCommissions = commVal > 0;
     const label = hasCommissions
-      ? `${emp.name} (Base $${emp.weeklySalary.toFixed(0)} + Com. prev. $${commVal.toFixed(0)})`
+      ? `${emp.name} (Base $${emp.weeklySalary.toFixed(0)} + Com. $${commVal.toFixed(0)})`
       : emp.name;
-    page.drawText(cleanPdfText(label, 32), {
+    page.drawText(cleanPdfText(label, 36), {
       x: boxX,
       y: lineY,
       size: 8.5,
@@ -918,6 +940,248 @@ export const generateGeneralRelationPdf = async (
     font: bold,
     color: rgb(0.85, 0.15, 0.15),
   });
+
+  return pdf.save();
+};
+
+// ============================================================================
+// 4. GENERATE WEEKLY PAYROLL & COMMISSIONS PDF
+// ============================================================================
+
+export const generateWeeklyPayrollPdf = async (
+  data: WeeklyPayrollPdfData
+): Promise<Uint8Array> => {
+  const pdf = await PDFDocument.create();
+  const regular = await pdf.embedFont(StandardFonts.Helvetica);
+  const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
+
+  const pageWidth = 612;
+  const pageHeight = 792;
+  const margin = 36;
+  const contentWidth = pageWidth - margin * 2; // 540 pt
+
+  const darkNavy = rgb(0.06, 0.09, 0.16);
+  const tableHeaderBg = rgb(0.08, 0.44, 0.82); // #1470d2
+  const borderGray = rgb(0.80, 0.84, 0.90);
+  const zebraBg = rgb(0.97, 0.98, 1.0);
+  const subtotalBg = rgb(0.94, 0.96, 0.99);
+  const textMuted = rgb(0.35, 0.40, 0.50);
+  const textDark = rgb(0.05, 0.08, 0.15);
+  const successGreen = rgb(0.02, 0.55, 0.35);
+
+  const cols = [
+    { header: 'EMPLEADO', width: 130, align: 'left' as const },
+    { header: 'CARGO', width: 90, align: 'left' as const },
+    { header: 'BASE SEM.', width: 65, align: 'right' as const },
+    { header: 'VENTAS', width: 55, align: 'center' as const },
+    { header: 'ENTREGAS', width: 55, align: 'center' as const },
+    { header: 'COMISIONES', width: 65, align: 'right' as const },
+    { header: 'TOTAL PAGO', width: 80, align: 'right' as const },
+  ];
+
+  let page = pdf.addPage([pageWidth, pageHeight]);
+  let y = pageHeight - margin;
+
+  const drawHeader = (isFirstPage = true) => {
+    if (isFirstPage) {
+      const title = 'LIQUIDACIÓN SEMANAL DE NÓMINA Y COMISIONES';
+      const titleSize = 15;
+      const titleWidth = bold.widthOfTextAtSize(title, titleSize);
+      page.drawText(title, {
+        x: (pageWidth - titleWidth) / 2,
+        y: y - 10,
+        size: titleSize,
+        font: bold,
+        color: darkNavy,
+      });
+
+      const sub = data.weekLabel || 'Semana Actual · Liquidación Adelantada';
+      const subSize = 8.5;
+      const subWidth = regular.widthOfTextAtSize(sub, subSize);
+      page.drawText(sub, {
+        x: (pageWidth - subWidth) / 2,
+        y: y - 24,
+        size: subSize,
+        font: regular,
+        color: textMuted,
+      });
+      y -= 40;
+    } else {
+      y -= 10;
+    }
+
+    const headerHeight = 22;
+    page.drawRectangle({
+      x: margin,
+      y: y - headerHeight,
+      width: contentWidth,
+      height: headerHeight,
+      color: tableHeaderBg,
+    });
+
+    let currentX = margin;
+    cols.forEach((col) => {
+      const text = col.header;
+      const size = 7.5;
+      const textWidth = bold.widthOfTextAtSize(text, size);
+      const textX = col.align === 'right'
+        ? currentX + col.width - textWidth - 6
+        : col.align === 'center'
+        ? currentX + (col.width - textWidth) / 2
+        : currentX + 6;
+
+      page.drawText(text, {
+        x: textX,
+        y: y - 14.5,
+        size,
+        font: bold,
+        color: rgb(1, 1, 1),
+      });
+
+      currentX += col.width;
+    });
+
+    y -= headerHeight;
+  };
+
+  drawHeader(true);
+
+  const rowHeight = 20;
+  const sorted = [...data.employees].sort((a, b) => b.totalPayout - a.totalPayout);
+
+  sorted.forEach((emp, index) => {
+    if (y - rowHeight < margin + 120) {
+      page = pdf.addPage([pageWidth, pageHeight]);
+      y = pageHeight - margin;
+      drawHeader(false);
+    }
+
+    const rowBg = index % 2 === 1 ? zebraBg : rgb(1, 1, 1);
+    page.drawRectangle({
+      x: margin,
+      y: y - rowHeight,
+      width: contentWidth,
+      height: rowHeight,
+      color: rowBg,
+      borderColor: borderGray,
+      borderWidth: 0.5,
+    });
+
+    const commVal = emp.payableCommissions || 0;
+    const salesText = emp.isAdvisor && emp.payableSalesCount
+      ? `${emp.payableSalesCount} ($${(emp.payableSalesCount * 5).toFixed(0)})`
+      : '—';
+    const delivText = emp.isAdvisor && emp.payableDeliveryCount
+      ? `${emp.payableDeliveryCount} ($${(emp.payableDeliveryCount * 2).toFixed(0)})`
+      : '—';
+
+    const cellValues = [
+      { text: fitText(emp.name, bold, 7.5, cols[0].width - 12), font: bold, size: 7.5, color: textDark },
+      { text: fitText(emp.role || 'Oficina', regular, 7, cols[1].width - 12), font: regular, size: 7, color: textMuted },
+      { text: formatMoney(emp.weeklySalary), font: regular, size: 7.5, color: textDark },
+      { text: salesText, font: regular, size: 7, color: emp.payableSalesCount ? successGreen : textMuted },
+      { text: delivText, font: regular, size: 7, color: emp.payableDeliveryCount ? successGreen : textMuted },
+      { text: commVal > 0 ? formatMoney(commVal) : '$ 0.00', font: commVal > 0 ? bold : regular, size: 7.5, color: commVal > 0 ? successGreen : textMuted },
+      { text: formatMoney(emp.totalPayout), font: bold, size: 8, color: textDark },
+    ];
+
+    let cellX = margin;
+    cellValues.forEach((cell, colIdx) => {
+      const col = cols[colIdx];
+      const textWidth = cell.font.widthOfTextAtSize(cell.text, cell.size);
+      const textX = col.align === 'right'
+        ? cellX + col.width - textWidth - 6
+        : col.align === 'center'
+        ? cellX + (col.width - textWidth) / 2
+        : cellX + 6;
+
+      page.drawText(cell.text, {
+        x: textX,
+        y: y - 13.5,
+        size: cell.size,
+        font: cell.font,
+        color: cell.color,
+      });
+
+      cellX += col.width;
+    });
+
+    y -= rowHeight;
+  });
+
+  // Subtotal Nómina Row
+  const subtotalHeight = 22;
+  page.drawRectangle({
+    x: margin,
+    y: y - subtotalHeight,
+    width: contentWidth,
+    height: subtotalHeight,
+    color: subtotalBg,
+    borderColor: darkNavy,
+    borderWidth: 1,
+  });
+
+  page.drawText('SUBTOTAL NÓMINA (SUELDOS BASE + COMISIONES):', {
+    x: margin + 10,
+    y: y - 15,
+    size: 8,
+    font: bold,
+    color: darkNavy,
+  });
+
+  const totalPayrollVal = formatMoney(data.totalPayroll);
+  const totalPayrollValWidth = bold.widthOfTextAtSize(totalPayrollVal, 9.5);
+  page.drawText(totalPayrollVal, {
+    x: margin + contentWidth - totalPayrollValWidth - 6,
+    y: y - 15,
+    size: 9.5,
+    font: bold,
+    color: darkNavy,
+  });
+
+  y -= subtotalHeight + 16;
+
+  // Bottom Grand Summary (Nómina + Gastos + Comisión Gerencia = Total a Transferir)
+  if (data.totalGrandBill) {
+    const boxWidth = 240;
+    const boxX = margin + contentWidth - boxWidth;
+    let lineY = y;
+
+    page.drawText('Nómina de Empleados', { x: boxX, y: lineY, size: 8.5, font: regular, color: textDark });
+    const pVal = formatMoney(data.totalPayroll);
+    page.drawText(pVal, { x: boxX + boxWidth - bold.widthOfTextAtSize(pVal, 8.5), y: lineY, size: 8.5, font: bold, color: textDark });
+    lineY -= 14;
+
+    if (data.managerCommission) {
+      page.drawText('Comisión Gerente (2%)', { x: boxX, y: lineY, size: 8.5, font: regular, color: textDark });
+      const mVal = formatMoney(data.managerCommission);
+      page.drawText(mVal, { x: boxX + boxWidth - bold.widthOfTextAtSize(mVal, 8.5), y: lineY, size: 8.5, font: bold, color: textDark });
+      lineY -= 14;
+    }
+
+    if (data.recurringExpenses && data.recurringExpenses.length > 0) {
+      data.recurringExpenses.forEach((rec) => {
+        page.drawText(cleanPdfText(rec.name, 28), { x: boxX, y: lineY, size: 8.5, font: regular, color: textDark });
+        const rVal = formatMoney(rec.amount);
+        page.drawText(rVal, { x: boxX + boxWidth - bold.widthOfTextAtSize(rVal, 8.5), y: lineY, size: 8.5, font: bold, color: textDark });
+        lineY -= 14;
+      });
+    }
+
+    lineY += 2;
+    page.drawLine({
+      start: { x: boxX, y: lineY },
+      end: { x: boxX + boxWidth, y: lineY },
+      thickness: 1.5,
+      color: darkNavy,
+    });
+    lineY -= 14;
+
+    const gLabel = 'TOTAL A TRANSFERIR';
+    page.drawText(gLabel, { x: boxX, y: lineY, size: 10, font: bold, color: darkNavy });
+    const gVal = formatMoney(data.totalGrandBill);
+    page.drawText(gVal, { x: boxX + boxWidth - bold.widthOfTextAtSize(gVal, 11), y: lineY, size: 11, font: bold, color: darkNavy });
+  }
 
   return pdf.save();
 };
