@@ -168,6 +168,29 @@ describe('Weekly Relation PDF Generator (pdf-lib standalone)', () => {
           paymentMethod: 'Transferencia',
         },
       ],
+      advisorSalesOrders: [
+        {
+          code: 'ORD-101',
+          customerName: 'Carlos Mendoza',
+          vehicleSpecs: '2015 Ford F-150',
+          partName: 'Motor 5.0L',
+          advisorName: 'Darrel Machado',
+          amount: 1500,
+          commission: 5,
+        },
+      ],
+      deliveredOrders: [
+        {
+          customerName: 'Jose Sauceda',
+          vehicleYear: 2004,
+          vehicleMake: 'Ford',
+          vehicleModel: 'F-150',
+          partName: 'Engine',
+          specs: '5.4L 3V',
+          price: 1400,
+          isYard: false,
+        },
+      ],
       weekLabel: 'Semana Actual (23 nov - 29 nov 2026)',
     });
 

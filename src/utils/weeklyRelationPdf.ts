@@ -50,6 +50,28 @@ export interface WeeklyPayrollPdfItem {
   isAdvisor?: boolean;
 }
 
+export interface WeeklyPayrollAdvisorSaleItem {
+  code: string;
+  customerName: string;
+  vehicleSpecs: string;
+  partName: string;
+  advisorName: string;
+  amount: number;
+  commission: number;
+}
+
+export interface WeeklyPayrollDeliveredItem {
+  code?: string;
+  customerName: string;
+  vehicleYear?: number | string;
+  vehicleMake?: string;
+  vehicleModel?: string;
+  partName: string;
+  specs?: string;
+  price: number;
+  isYard?: boolean;
+}
+
 export interface WeeklyPayrollPdfData {
   employees: WeeklyPayrollPdfItem[];
   totalBaseSalaries: number;
@@ -59,6 +81,8 @@ export interface WeeklyPayrollPdfData {
   recurringExpenses?: RecurringExpense[];
   managerCommission?: number;
   totalGrandBill?: number;
+  advisorSalesOrders?: WeeklyPayrollAdvisorSaleItem[];
+  deliveredOrders?: WeeklyPayrollDeliveredItem[];
 }
 
 export interface GeneralRelationPdfData {
@@ -1176,6 +1200,343 @@ export const generateWeeklyPayrollPdf = async (
     page.drawText(gLabel, { x: boxX, y: lineY, size: 10, font: bold, color: darkNavy });
     const gVal = formatMoney(data.totalGrandBill);
     page.drawText(gVal, { x: boxX + boxWidth - bold.widthOfTextAtSize(gVal, 11), y: lineY, size: 11, font: bold, color: darkNavy });
+  }
+
+  // ==========================================================================
+  // SECTION 2: VENTAS REALIZADAS EN LA SEMANA (COMISIONES ASESORES)
+  // ==========================================================================
+  if (data.advisorSalesOrders && data.advisorSalesOrders.length > 0) {
+    page = pdf.addPage([pageWidth, pageHeight]);
+    y = pageHeight - margin;
+
+    const salesCols = [
+      { header: 'ORDEN', width: 65, align: 'left' as const },
+      { header: 'CLIENTE', width: 110, align: 'left' as const },
+      { header: 'VEHÍCULO', width: 110, align: 'left' as const },
+      { header: 'PIEZA', width: 95, align: 'left' as const },
+      { header: 'ASESOR', width: 80, align: 'left' as const },
+      { header: 'MONTO', width: 45, align: 'right' as const },
+      { header: 'COMISIÓN', width: 35, align: 'right' as const },
+    ];
+
+    const drawSalesHeader = (isFirst = true) => {
+      if (isFirst) {
+        const title = 'VENTAS REALIZADAS EN LA SEMANA (COMISIONES ASESORES)';
+        const titleSize = 13;
+        page.drawText(title, {
+          x: margin,
+          y: y - 10,
+          size: titleSize,
+          font: bold,
+          color: darkNavy,
+        });
+
+        const sub = `${data.weekLabel || 'Semana Actual'} · ${data.advisorSalesOrders!.length} ventas que generaron comisiones ($5.00 c/u)`;
+        page.drawText(sub, {
+          x: margin,
+          y: y - 23,
+          size: 8,
+          font: regular,
+          color: textMuted,
+        });
+        y -= 38;
+      } else {
+        y -= 10;
+      }
+
+      const headerHeight = 20;
+      page.drawRectangle({
+        x: margin,
+        y: y - headerHeight,
+        width: contentWidth,
+        height: headerHeight,
+        color: tableHeaderBg,
+      });
+
+      let currentX = margin;
+      salesCols.forEach((col) => {
+        const text = col.header;
+        const size = 7;
+        const textWidth = bold.widthOfTextAtSize(text, size);
+        const textX = col.align === 'right'
+          ? currentX + col.width - textWidth - 5
+          : currentX + 5;
+
+        page.drawText(text, {
+          x: textX,
+          y: y - 13.5,
+          size,
+          font: bold,
+          color: rgb(1, 1, 1),
+        });
+
+        currentX += col.width;
+      });
+
+      y -= headerHeight;
+    };
+
+    drawSalesHeader(true);
+
+    const sRowHeight = 18;
+    let sumSalesCommissions = 0;
+
+    data.advisorSalesOrders.forEach((sale, sIdx) => {
+      if (y - sRowHeight < margin + 60) {
+        page = pdf.addPage([pageWidth, pageHeight]);
+        y = pageHeight - margin;
+        drawSalesHeader(false);
+      }
+
+      const rowBg = sIdx % 2 === 1 ? zebraBg : rgb(1, 1, 1);
+      page.drawRectangle({
+        x: margin,
+        y: y - sRowHeight,
+        width: contentWidth,
+        height: sRowHeight,
+        color: rowBg,
+        borderColor: borderGray,
+        borderWidth: 0.5,
+      });
+
+      sumSalesCommissions += sale.commission;
+
+      const cellVals = [
+        { text: fitText(sale.code, bold, 7, salesCols[0].width - 10), font: bold, size: 7, color: textDark },
+        { text: fitText(sale.customerName, regular, 7, salesCols[1].width - 10), font: regular, size: 7, color: textDark },
+        { text: fitText(sale.vehicleSpecs, regular, 6.5, salesCols[2].width - 10), font: regular, size: 6.5, color: textMuted },
+        { text: fitText(sale.partName, regular, 7, salesCols[3].width - 10), font: regular, size: 7, color: textDark },
+        { text: fitText(sale.advisorName, bold, 7, salesCols[4].width - 10), font: bold, size: 7, color: darkNavy },
+        { text: sale.amount > 0 ? formatMoney(sale.amount) : '—', font: regular, size: 7, color: textDark },
+        { text: formatMoney(sale.commission), font: bold, size: 7, color: successGreen },
+      ];
+
+      let cellX = margin;
+      cellVals.forEach((c, idx) => {
+        const col = salesCols[idx];
+        const textWidth = c.font.widthOfTextAtSize(c.text, c.size);
+        const textX = col.align === 'right'
+          ? cellX + col.width - textWidth - 5
+          : cellX + 5;
+
+        page.drawText(c.text, {
+          x: textX,
+          y: y - 12.5,
+          size: c.size,
+          font: c.font,
+          color: c.color,
+        });
+
+        cellX += col.width;
+      });
+
+      y -= sRowHeight;
+    });
+
+    // Subtotal Ventas Asesores Row
+    const sSubtotalHeight = 20;
+    page.drawRectangle({
+      x: margin,
+      y: y - sSubtotalHeight,
+      width: contentWidth,
+      height: sSubtotalHeight,
+      color: subtotalBg,
+      borderColor: darkNavy,
+      borderWidth: 1,
+    });
+
+    page.drawText(`TOTAL COMISIONES DE VENTAS (${data.advisorSalesOrders.length} ventas a $5.00 c/u):`, {
+      x: margin + 8,
+      y: y - 13.5,
+      size: 7.5,
+      font: bold,
+      color: darkNavy,
+    });
+
+    const totalCommsText = `+$ ${sumSalesCommissions.toFixed(2)}`;
+    const totalCommsTextWidth = bold.widthOfTextAtSize(totalCommsText, 8.5);
+    page.drawText(totalCommsText, {
+      x: margin + contentWidth - totalCommsTextWidth - 5,
+      y: y - 13.5,
+      size: 8.5,
+      font: bold,
+      color: successGreen,
+    });
+
+    y -= sSubtotalHeight + 20;
+  }
+
+  // ==========================================================================
+  // SECTION 3: ENTREGAS COMPLETADAS EN LA SEMANA (BASE COMISIÓN GERENCIA 2%)
+  // ==========================================================================
+  if (data.deliveredOrders && data.deliveredOrders.length > 0) {
+    if (y - 120 < margin) {
+      page = pdf.addPage([pageWidth, pageHeight]);
+      y = pageHeight - margin;
+    }
+
+    const delivCols = [
+      { header: 'CLIENTE', width: 115, align: 'left' as const },
+      { header: 'AÑO', width: 35, align: 'left' as const },
+      { header: 'MARCA', width: 65, align: 'left' as const },
+      { header: 'MODELO', width: 75, align: 'left' as const },
+      { header: 'PIEZA', width: 75, align: 'left' as const },
+      { header: 'SPECS', width: 105, align: 'left' as const },
+      { header: 'PRECIO', width: 70, align: 'right' as const },
+    ];
+
+    const drawDelivHeader = (isFirst = true) => {
+      if (isFirst) {
+        const title = 'ENTREGAS COMPLETADAS EN LA SEMANA';
+        const titleSize = 13;
+        page.drawText(title, {
+          x: margin,
+          y: y - 10,
+          size: titleSize,
+          font: bold,
+          color: darkNavy,
+        });
+
+        const sub = `${data.weekLabel || 'Semana Actual'} · ${data.deliveredOrders!.length} entregas realizadas (Base comisión 2% gerencia)`;
+        page.drawText(sub, {
+          x: margin,
+          y: y - 23,
+          size: 8,
+          font: regular,
+          color: textMuted,
+        });
+        y -= 38;
+      } else {
+        y -= 10;
+      }
+
+      const headerHeight = 20;
+      page.drawRectangle({
+        x: margin,
+        y: y - headerHeight,
+        width: contentWidth,
+        height: headerHeight,
+        color: tableHeaderBg,
+      });
+
+      let currentX = margin;
+      delivCols.forEach((col) => {
+        const text = col.header;
+        const size = 7;
+        const textWidth = bold.widthOfTextAtSize(text, size);
+        const textX = col.align === 'right'
+          ? currentX + col.width - textWidth - 5
+          : currentX + 5;
+
+        page.drawText(text, {
+          x: textX,
+          y: y - 13.5,
+          size,
+          font: bold,
+          color: rgb(1, 1, 1),
+        });
+
+        currentX += col.width;
+      });
+
+      y -= headerHeight;
+    };
+
+    drawDelivHeader(true);
+
+    const dRowHeight = 18;
+    let sumDelivTotal = 0;
+    let sumOfficeDeliv = 0;
+
+    data.deliveredOrders.forEach((dOrder, dIdx) => {
+      if (y - dRowHeight < margin + 60) {
+        page = pdf.addPage([pageWidth, pageHeight]);
+        y = pageHeight - margin;
+        drawDelivHeader(false);
+      }
+
+      const rowBg = dIdx % 2 === 1 ? zebraBg : rgb(1, 1, 1);
+      page.drawRectangle({
+        x: margin,
+        y: y - dRowHeight,
+        width: contentWidth,
+        height: dRowHeight,
+        color: rowBg,
+        borderColor: borderGray,
+        borderWidth: 0.5,
+      });
+
+      sumDelivTotal += dOrder.price;
+      if (!dOrder.isYard) {
+        sumOfficeDeliv += dOrder.price;
+      }
+
+      const customerLabel = dOrder.isYard ? `${dOrder.customerName} (Yarda)` : dOrder.customerName;
+
+      const cellVals = [
+        { text: fitText(customerLabel, bold, 7, delivCols[0].width - 10), font: bold, size: 7, color: textDark },
+        { text: fitText(String(dOrder.vehicleYear || '—'), regular, 7, delivCols[1].width - 10), font: regular, size: 7, color: textDark },
+        { text: fitText(dOrder.vehicleMake || '—', regular, 7, delivCols[2].width - 10), font: regular, size: 7, color: textDark },
+        { text: fitText(dOrder.vehicleModel || '—', regular, 7, delivCols[3].width - 10), font: regular, size: 7, color: textDark },
+        { text: fitText(dOrder.partName, bold, 7, delivCols[4].width - 10), font: bold, size: 7, color: textDark },
+        { text: fitText(dOrder.specs || '—', regular, 6.5, delivCols[5].width - 10), font: regular, size: 6.5, color: textMuted },
+        { text: formatMoney(dOrder.price), font: bold, size: 7.5, color: textDark },
+      ];
+
+      let cellX = margin;
+      cellVals.forEach((c, idx) => {
+        const col = delivCols[idx];
+        const textWidth = c.font.widthOfTextAtSize(c.text, c.size);
+        const textX = col.align === 'right'
+          ? cellX + col.width - textWidth - 5
+          : cellX + 5;
+
+        page.drawText(c.text, {
+          x: textX,
+          y: y - 12.5,
+          size: c.size,
+          font: c.font,
+          color: c.color,
+        });
+
+        cellX += col.width;
+      });
+
+      y -= dRowHeight;
+    });
+
+    // Subtotal Entregas Row
+    const dSubtotalHeight = 22;
+    page.drawRectangle({
+      x: margin,
+      y: y - dSubtotalHeight,
+      width: contentWidth,
+      height: dSubtotalHeight,
+      color: subtotalBg,
+      borderColor: darkNavy,
+      borderWidth: 1,
+    });
+
+    const mComm = data.managerCommission ?? (sumOfficeDeliv * 0.02);
+    page.drawText(`TOTAL ENTREGAS: ${data.deliveredOrders.length} órdenes (Base oficina: ${formatMoney(sumOfficeDeliv)} · Comisión 2%: ${formatMoney(mComm)}):`, {
+      x: margin + 8,
+      y: y - 14.5,
+      size: 7,
+      font: bold,
+      color: darkNavy,
+    });
+
+    const totalDelivVal = formatMoney(sumDelivTotal);
+    const totalDelivValWidth = bold.widthOfTextAtSize(totalDelivVal, 8.5);
+    page.drawText(totalDelivVal, {
+      x: margin + contentWidth - totalDelivValWidth - 5,
+      y: y - 14.5,
+      size: 8.5,
+      font: bold,
+      color: darkNavy,
+    });
+
+    y -= dSubtotalHeight + 10;
   }
 
   return pdf.save();

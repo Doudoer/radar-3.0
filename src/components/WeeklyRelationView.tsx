@@ -590,6 +590,48 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
     return { sales, deliveries };
   }, [selectedAdvisorDetails, orders, income.movements, currentWeekRange]);
 
+  // All sales orders that generated sales commissions for advisors during the working week
+  const allAdvisorWeeklySales = useMemo(() => {
+    const currPeriod = getWorkingWeekRange(currentWeekRange);
+    if (currPeriod.end.getTime() < COMMISSIONS_PROGRAM_START_TIMESTAMP) return [];
+
+    const advisorEmployees = employees.filter((e) => e.isAdvisor || e.role === 'Asesor de ventas');
+    const result: Array<{
+      orderId: string;
+      code: string;
+      customerName: string;
+      vehicleSpecs: string;
+      partName: string;
+      advisorName: string;
+      amount: number;
+      commission: number;
+    }> = [];
+
+    orders.forEach((o) => {
+      for (const adv of advisorEmployees) {
+        if (orderMatchesAdvisor(o, adv.id, adv.name) && isOrderSoldInWorkingPeriod(o, income.movements, currPeriod)) {
+          const matchingMovements = movementsInPeriod(income.movements, currentWeekRange).filter(
+            (m) => String(m.orderId) === String(o.id) || String(m.orderId) === o.code
+          );
+          const paymentAmount = movementIncome(matchingMovements) || o.financials?.partPrice || o.financials?.total || 0;
+          result.push({
+            orderId: String(o.id),
+            code: o.code || `#${o.id}`,
+            customerName: o.customer?.name || 'Cliente',
+            vehicleSpecs: `${o.vehicle?.year || ''} ${o.vehicle?.make || ''} ${o.vehicle?.model || ''}`.trim() || '—',
+            partName: o.mainPart || 'Repuesto',
+            advisorName: adv.name,
+            amount: paymentAmount,
+            commission: 5,
+          });
+          break;
+        }
+      }
+    });
+
+    return result;
+  }, [employees, orders, income.movements, currentWeekRange]);
+
   // Delivered Parts of the current running week (claims on delivered orders keep counting):
   const weeklyDeliveriesOrders = useMemo(() => {
     return orders.filter((o) => {
@@ -806,6 +848,18 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
           recurringExpenses: dueRecurringExpensesThisWeek,
           managerCommission: managerCommission,
           totalGrandBill: totalOfficialPayout,
+          advisorSalesOrders: allAdvisorWeeklySales,
+          deliveredOrders: weeklyDeliveriesOrders.map((o) => ({
+            code: o.code,
+            customerName: o.customer?.name || 'Cliente',
+            vehicleYear: o.vehicle?.year,
+            vehicleMake: o.vehicle?.make,
+            vehicleModel: o.vehicle?.model,
+            partName: o.mainPart || 'Repuesto',
+            specs: o.productSpecs || `${o.vehicle?.trim || ''} ${o.vehicle?.transmission || ''}`.trim() || '—',
+            price: o.financials?.partPrice ?? o.financials?.total ?? 0,
+            isYard: Boolean(o.isYardSale || o.advisorRole === 'vendedor_yarda'),
+          })),
         });
         downloadPdfBytes(bytes, `nomina_y_comisiones_${dateStr}.pdf`);
         showToast('PDF de nómina y comisiones descargado.');
@@ -2138,6 +2192,185 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
                       $ {totalPayrollFixed.toFixed(2)}
                     </td>
                     <td className="py-3.5 px-4" />
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          </div>
+
+          {/* Table Card 2: Ventas Realizadas de la Semana (Comisiones Asesores) */}
+          <div className="bg-[#0f172a] border border-[#1e293b] rounded-2xl overflow-hidden shadow-xl">
+            <div className="p-4 sm:p-5 bg-[#111827] border-b border-[#1e293b] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="font-bold text-sm sm:text-base text-white flex items-center gap-2">
+                  <span aria-hidden="true" className="material-symbols-outlined text-emerald-400 text-lg">point_of_sale</span>
+                  <span>Ventas Realizadas en la Semana (Comisiones Asesores)</span>
+                </h3>
+                <p className="text-xs text-[#94a3b8] mt-0.5">
+                  Ventas cerradas con downpayment en la semana. Cada orden genera $5.00 de comisión a su asesor correspondiente.
+                </p>
+              </div>
+              <span className="px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 font-mono text-xs font-bold w-fit">
+                {allAdvisorWeeklySales.length} ventas · +${(allAdvisorWeeklySales.length * 5).toFixed(2)}
+              </span>
+            </div>
+
+            <div className="table-responsive-wrapper custom-scrollbar">
+              <table className="w-full text-left text-xs min-w-[780px]">
+                <thead className="bg-[#0b1329] text-[#94a3b8] uppercase text-[10px] tracking-wider border-b border-[#1e293b]">
+                  <tr>
+                    <th className="py-3 px-4">ORDEN</th>
+                    <th className="py-3 px-4">CLIENTE</th>
+                    <th className="py-3 px-4">VEHÍCULO</th>
+                    <th className="py-3 px-4">PIEZA</th>
+                    <th className="py-3 px-4">ASESOR</th>
+                    <th className="py-3 px-4 text-right">MONTO COBRADO</th>
+                    <th className="py-3 px-4 text-right">COMISIÓN ($5)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#1e293b] text-[#cbd5e1]">
+                  {allAdvisorWeeklySales.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-8 text-center text-xs text-[#94a3b8] italic">
+                        No se registraron ventas comisionables para los asesores en esta semana.
+                      </td>
+                    </tr>
+                  ) : (
+                    allAdvisorWeeklySales.map((sale) => (
+                      <tr key={sale.orderId} className="hover:bg-[#1e293b]/40 transition-colors">
+                        <td className="py-3 px-4 font-mono font-bold text-[#38bdf8]">
+                          {sale.code}
+                        </td>
+                        <td className="py-3 px-4 font-bold text-white">
+                          {sale.customerName}
+                        </td>
+                        <td className="py-3 px-4 text-slate-300">
+                          {sale.vehicleSpecs}
+                        </td>
+                        <td className="py-3 px-4 text-slate-200">
+                          {sale.partName}
+                        </td>
+                        <td className="py-3 px-4 font-medium text-slate-300">
+                          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[#1e293b] border border-[#334155] text-white">
+                            <span aria-hidden="true" className="material-symbols-outlined text-[13px] text-[#38bdf8]">person</span>
+                            <span>{sale.advisorName}</span>
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono text-slate-200">
+                          {sale.amount > 0 ? `$ ${sale.amount.toFixed(2)}` : '—'}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono font-bold text-emerald-400">
+                          +$ {sale.commission.toFixed(2)}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+                <tfoot className="bg-[#0b1329] border-t-2 border-[#1e293b]">
+                  <tr className="font-bold text-white">
+                    <td colSpan={5} className="py-3 px-4 text-xs font-black uppercase tracking-wider text-slate-300">
+                      TOTAL COMISIONES DE VENTAS DE LA SEMANA
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono text-xs text-slate-400">
+                      {allAdvisorWeeklySales.length} ventas ($5.00 c/u)
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono text-sm text-emerald-400">
+                      +$ {(allAdvisorWeeklySales.length * 5).toFixed(2)}
+                    </td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          </div>
+
+          {/* Table Card 3: Entregas Completadas en la Semana */}
+          <div className="bg-[#0f172a] border border-[#1e293b] rounded-2xl overflow-hidden shadow-xl">
+            <div className="p-4 sm:p-5 bg-[#111827] border-b border-[#1e293b] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="font-bold text-sm sm:text-base text-white flex items-center gap-2">
+                  <span aria-hidden="true" className="material-symbols-outlined text-cyan-400 text-lg">local_shipping</span>
+                  <span>Entregas Completadas en la Semana</span>
+                </h3>
+                <p className="text-xs text-[#94a3b8] mt-0.5">
+                  Órdenes entregadas en esta semana. Base de cálculo para la comisión del 2% de gerencia (entregas de oficina).
+                </p>
+              </div>
+              <span className="px-3 py-1 rounded-full bg-cyan-500/15 border border-cyan-500/30 text-cyan-400 font-mono text-xs font-bold w-fit">
+                {weeklyDeliveriesOrders.length} entregas · ${sumMoney(weeklyDeliveriesOrders.map((o) => o.financials?.partPrice ?? 0)).toFixed(2)}
+              </span>
+            </div>
+
+            <div className="table-responsive-wrapper custom-scrollbar">
+              <table className="w-full text-left text-xs min-w-[780px]">
+                <thead className="bg-[#0b1329] text-[#94a3b8] uppercase text-[10px] tracking-wider border-b border-[#1e293b]">
+                  <tr>
+                    <th className="py-3 px-4">CLIENTE</th>
+                    <th className="py-3 px-4">AÑO</th>
+                    <th className="py-3 px-4">MARCA</th>
+                    <th className="py-3 px-4">MODELO</th>
+                    <th className="py-3 px-4">TIPO PIEZA</th>
+                    <th className="py-3 px-4">SPECS</th>
+                    <th className="py-3 px-4 text-right">PRECIO</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#1e293b] text-[#cbd5e1]">
+                  {weeklyDeliveriesOrders.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-8 text-center text-xs text-[#94a3b8] italic">
+                        No se registraron entregas en esta semana.
+                      </td>
+                    </tr>
+                  ) : (
+                    weeklyDeliveriesOrders.map((order) => {
+                      const isYard = Boolean(order.isYardSale || order.advisorRole === 'vendedor_yarda');
+                      const specs = order.productSpecs || `${order.vehicle?.trim || ''} ${order.vehicle?.transmission || ''}`.trim() || '—';
+                      const price = order.financials?.partPrice ?? order.financials?.total ?? 0;
+                      return (
+                        <tr key={order.id} className="hover:bg-[#1e293b]/40 transition-colors">
+                          <td className="py-3 px-4 font-bold text-white">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span>{order.customer?.name || 'Cliente'}</span>
+                              {isYard && (
+                                <span className="text-[10px] bg-amber-500/15 text-amber-300 border border-amber-500/30 px-1.5 py-0.2 rounded font-medium">
+                                  Yarda
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 font-mono text-slate-300">
+                            {order.vehicle?.year || '—'}
+                          </td>
+                          <td className="py-3 px-4 text-slate-200">
+                            {order.vehicle?.make || '—'}
+                          </td>
+                          <td className="py-3 px-4 text-slate-200">
+                            {order.vehicle?.model || '—'}
+                          </td>
+                          <td className="py-3 px-4 font-bold text-slate-100">
+                            {order.mainPart || '—'}
+                          </td>
+                          <td className="py-3 px-4 text-slate-400 text-[11px]">
+                            {specs}
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono font-bold text-white">
+                            $ {price.toFixed(2)}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+                <tfoot className="bg-[#0b1329] border-t-2 border-[#1e293b]">
+                  <tr className="font-bold text-white">
+                    <td colSpan={4} className="py-3 px-4 text-xs font-black uppercase tracking-wider text-slate-300">
+                      TOTAL ENTREGAS DE LA SEMANA
+                    </td>
+                    <td colSpan={2} className="py-3 px-4 text-right font-mono text-xs text-slate-400">
+                      Base oficina: ${sumMoney(weeklyDeliveriesOrders.filter((o) => !o.isYardSale && o.advisorRole !== 'vendedor_yarda').map((o) => o.financials?.partPrice ?? 0)).toFixed(2)} · Comisión 2%: ${managerCommission.toFixed(2)}
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono text-sm text-cyan-400">
+                      $ {sumMoney(weeklyDeliveriesOrders.map((o) => o.financials?.partPrice ?? 0)).toFixed(2)}
+                    </td>
                   </tr>
                 </tfoot>
               </table>
