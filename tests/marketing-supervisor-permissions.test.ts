@@ -4,7 +4,7 @@ import type { ServerResponse } from 'node:http';
 
 describe('Marketing / Supervisor role and permissions', () => {
   it('treats marketing as supervisor with operator privileges', () => {
-    const claims = { role: 'marketing', sub: 5 };
+    const claims = { role: 'marketing', sub: '5' };
 
     // Supervisor inherits operator access on routes that accept operator
     expect(roleIs(claims, 'operator')).toBe(true);
@@ -18,7 +18,7 @@ describe('Marketing / Supervisor role and permissions', () => {
   it('correctly evaluates granular permissions for marketing user', () => {
     const pucheClaims = {
       role: 'marketing',
-      sub: 5,
+      sub: '5',
       permissions: [
         'orders:view',
         'orders:edit',
@@ -42,7 +42,7 @@ describe('Marketing / Supervisor role and permissions', () => {
   });
 
   it('admin has all permissions implicitly', () => {
-    const adminClaims = { role: 'admin', sub: 1, permissions: [] };
+    const adminClaims = { role: 'admin', sub: '1', permissions: [] };
     expect(hasPermission(adminClaims, 'users:manage')).toBe(true);
     expect(hasPermission(adminClaims, 'settings:manage')).toBe(true);
     expect(hasPermission(adminClaims, 'orders:view')).toBe(true);
@@ -70,7 +70,7 @@ describe('Marketing / Supervisor role and permissions', () => {
 
     const pucheWithoutUsers = {
       role: 'marketing',
-      sub: 5,
+      sub: '5',
       permissions: ['orders:view'],
     };
 
@@ -81,7 +81,7 @@ describe('Marketing / Supervisor role and permissions', () => {
 
     const userWithUsers = {
       role: 'marketing',
-      sub: 5,
+      sub: '5',
       permissions: ['users:manage'],
     };
 
@@ -89,7 +89,7 @@ describe('Marketing / Supervisor role and permissions', () => {
     const allowedUser = requireRoleOrPermission(res2, userWithUsers, ['admin'], 'users:manage');
     expect(allowedUser).toBe(true);
 
-    const adminUser = { role: 'admin', sub: 1 };
+    const adminUser = { role: 'admin', sub: '1' };
     const res3 = mockRes();
     const allowedAdmin = requireRoleOrPermission(res3, adminUser, ['admin'], 'users:manage');
     expect(allowedAdmin).toBe(true);

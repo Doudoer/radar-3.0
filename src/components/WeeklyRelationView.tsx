@@ -2972,7 +2972,7 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
 
       {/* Modal Inspector: Detalle de Órdenes Comisionables del Asesor */}
       {selectedAdvisorDetails && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-fade-in">
+        <div className="horizon-modal fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-fade-in">
           <div
             ref={advisorModalRef}
             className="bg-[#0f172a] border border-[#1e293b] rounded-2xl w-full max-w-2xl max-h-[85vh] flex flex-col shadow-2xl overflow-hidden"
