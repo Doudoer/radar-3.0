@@ -83,6 +83,7 @@ export interface WeeklyPayrollPdfData {
   totalGrandBill?: number;
   advisorSalesOrders?: WeeklyPayrollAdvisorSaleItem[];
   deliveredOrders?: WeeklyPayrollDeliveredItem[];
+  adHocExpenses?: Array<{ description: string; amount: number }>;
 }
 
 export interface GeneralRelationPdfData {
@@ -1183,6 +1184,15 @@ export const generateWeeklyPayrollPdf = async (
         page.drawText(cleanPdfText(rec.name, 28), { x: boxX, y: lineY, size: 8.5, font: regular, color: textDark });
         const rVal = formatMoney(rec.amount);
         page.drawText(rVal, { x: boxX + boxWidth - bold.widthOfTextAtSize(rVal, 8.5), y: lineY, size: 8.5, font: bold, color: textDark });
+        lineY -= 14;
+      });
+    }
+
+    if (data.adHocExpenses && data.adHocExpenses.length > 0) {
+      data.adHocExpenses.forEach((adHoc) => {
+        page.drawText(cleanPdfText(adHoc.description, 28), { x: boxX, y: lineY, size: 8.5, font: regular, color: textDark });
+        const aVal = formatMoney(adHoc.amount);
+        page.drawText(aVal, { x: boxX + boxWidth - bold.widthOfTextAtSize(aVal, 8.5), y: lineY, size: 8.5, font: bold, color: textDark });
         lineY -= 14;
       });
     }

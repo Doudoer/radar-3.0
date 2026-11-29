@@ -168,6 +168,12 @@ describe('Weekly Relation PDF Generator (pdf-lib standalone)', () => {
           paymentMethod: 'Transferencia',
         },
       ],
+      adHocExpenses: [
+        {
+          description: 'Reparación Aires',
+          amount: 80,
+        },
+      ],
       advisorSalesOrders: [
         {
           code: 'ORD-101',

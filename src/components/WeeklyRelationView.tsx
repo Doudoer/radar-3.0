@@ -848,6 +848,10 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
           recurringExpenses: dueRecurringExpensesThisWeek,
           managerCommission: managerCommission,
           totalGrandBill: totalOfficialPayout,
+          adHocExpenses: weeklyOtherExpenses.map((exp) => ({
+            description: exp.description,
+            amount: exp.amount,
+          })),
           advisorSalesOrders: allAdvisorWeeklySales,
           deliveredOrders: weeklyDeliveriesOrders.map((o) => ({
             code: o.code,
@@ -2043,6 +2047,7 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
                 </span>
                 <span className="text-xs text-[#94a3b8] mt-1 block">
                   Nómina + Alquiler (${totalDueRecurringExpenses.toFixed(2)}) + 2% (${managerCommission.toFixed(2)})
+                  {totalOtherExpenses > 0 ? ` + Imprevistos ($${totalOtherExpenses.toFixed(2)})` : ''}
                 </span>
               </div>
             </div>
@@ -2062,6 +2067,27 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNewExpenseForm({
+                      description: '',
+                      category: 'Gastos Administrativos',
+                      amount: '',
+                      date: financeDateKey(new Date()),
+                      paymentMethod: 'Transferencia',
+                      receiptNr: '',
+                    });
+                    setIsNewExpenseModalOpen(true);
+                  }}
+                  disabled={!finance.state || finance.saving}
+                  className="bg-amber-500/15 hover:bg-amber-500/25 text-amber-400 border border-amber-500/35 font-bold text-xs py-2 px-3.5 rounded-xl transition-all cursor-pointer flex items-center gap-1.5 shadow-sm disabled:opacity-50"
+                  title="Registrar gasto imprevisto de la semana para sumar a la liquidación"
+                >
+                  <span aria-hidden="true" className="material-symbols-outlined text-[17px]">bolt</span>
+                  <span>+ Imprevisto</span>
+                </button>
+
                 <button
                   type="button"
                   onClick={() => setIsEmployeesModalOpen(true)}
@@ -2197,6 +2223,52 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
               </table>
             </div>
           </div>
+
+          {/* Card: Gastos Imprevistos Sumados al Bill */}
+          {weeklyOtherExpenses.length > 0 && (
+            <div className="bg-[#0f172a] border border-amber-500/35 rounded-2xl overflow-hidden shadow-xl">
+              <div className="p-4 bg-[#111827] border-b border-[#1e293b] flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <span className="p-1.5 rounded-lg bg-amber-500/15 text-amber-400 border border-amber-500/30">
+                    <span aria-hidden="true" className="material-symbols-outlined text-[18px]">bolt</span>
+                  </span>
+                  <div>
+                    <h3 className="font-bold text-sm text-white">Gastos Imprevistos Sumados al Bill</h3>
+                    <p className="text-xs text-[#94a3b8]">Gastos eventuales anexados que se cobran a administración en este bill.</p>
+                  </div>
+                </div>
+                <span className="font-mono font-bold text-amber-300 text-sm bg-amber-500/10 border border-amber-500/25 px-2.5 py-1 rounded-xl">
+                  +${totalOtherExpenses.toFixed(2)} USD
+                </span>
+              </div>
+              <div className="divide-y divide-[#1e293b] text-xs">
+                {weeklyOtherExpenses.map((exp) => (
+                  <div key={exp.id} className="p-3.5 px-5 flex items-center justify-between hover:bg-[#1e293b]/30 transition-colors">
+                    <div className="flex items-center gap-3">
+                      <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-amber-500/15 text-amber-300 border border-amber-500/30 font-bold">
+                        {exp.category}
+                      </span>
+                      <span className="font-bold text-white text-xs">{exp.description}</span>
+                      <span className="text-slate-400 text-[11px]">({exp.paymentMethod} · {exp.date})</span>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <span className="font-mono font-bold text-amber-300 text-sm">
+                        $ {exp.amount.toFixed(2)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteOtherExpense(exp.id)}
+                        className="p-1 rounded text-slate-400 hover:text-red-400 hover:bg-red-500/10 transition-colors cursor-pointer"
+                        title="Eliminar este gasto imprevisto"
+                      >
+                        <span aria-hidden="true" className="material-symbols-outlined text-[16px]">delete</span>
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Table Card 2: Ventas Realizadas de la Semana */}
           <div className="bg-[#0f172a] border border-[#1e293b] rounded-2xl overflow-hidden shadow-xl">
