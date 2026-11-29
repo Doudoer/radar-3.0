@@ -2198,20 +2198,20 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
             </div>
           </div>
 
-          {/* Table Card 2: Ventas Realizadas de la Semana (Comisiones Asesores) */}
+          {/* Table Card 2: Ventas Realizadas de la Semana */}
           <div className="bg-[#0f172a] border border-[#1e293b] rounded-2xl overflow-hidden shadow-xl">
             <div className="p-4 sm:p-5 bg-[#111827] border-b border-[#1e293b] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h3 className="font-bold text-sm sm:text-base text-white flex items-center gap-2">
                   <span aria-hidden="true" className="material-symbols-outlined text-emerald-400 text-lg">point_of_sale</span>
-                  <span>Ventas Realizadas en la Semana (Comisiones Asesores)</span>
+                  <span>Ventas Realizadas en la Semana</span>
                 </h3>
                 <p className="text-xs text-[#94a3b8] mt-0.5">
-                  Ventas cerradas con downpayment en la semana. Cada orden genera $5.00 de comisión a su asesor correspondiente.
+                  Ventas cerradas con downpayment en la semana atribuibles a los asesores.
                 </p>
               </div>
               <span className="px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 font-mono text-xs font-bold w-fit">
-                {allAdvisorWeeklySales.length} ventas · +${(allAdvisorWeeklySales.length * 5).toFixed(2)}
+                {allAdvisorWeeklySales.length} ventas
               </span>
             </div>
 
@@ -2224,15 +2224,13 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
                     <th className="py-3 px-4">VEHÍCULO</th>
                     <th className="py-3 px-4">PIEZA</th>
                     <th className="py-3 px-4">ASESOR</th>
-                    <th className="py-3 px-4 text-right">MONTO COBRADO</th>
-                    <th className="py-3 px-4 text-right">COMISIÓN ($5)</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#1e293b] text-[#cbd5e1]">
                   {allAdvisorWeeklySales.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="py-8 text-center text-xs text-[#94a3b8] italic">
-                        No se registraron ventas comisionables para los asesores en esta semana.
+                      <td colSpan={5} className="py-8 text-center text-xs text-[#94a3b8] italic">
+                        No se registraron ventas para los asesores en esta semana.
                       </td>
                     </tr>
                   ) : (
@@ -2256,26 +2254,17 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
                             <span>{sale.advisorName}</span>
                           </span>
                         </td>
-                        <td className="py-3 px-4 text-right font-mono text-slate-200">
-                          {sale.amount > 0 ? `$ ${sale.amount.toFixed(2)}` : '—'}
-                        </td>
-                        <td className="py-3 px-4 text-right font-mono font-bold text-emerald-400">
-                          +$ {sale.commission.toFixed(2)}
-                        </td>
                       </tr>
                     ))
                   )}
                 </tbody>
                 <tfoot className="bg-[#0b1329] border-t-2 border-[#1e293b]">
                   <tr className="font-bold text-white">
-                    <td colSpan={5} className="py-3 px-4 text-xs font-black uppercase tracking-wider text-slate-300">
-                      TOTAL COMISIONES DE VENTAS DE LA SEMANA
+                    <td colSpan={4} className="py-3 px-4 text-xs font-black uppercase tracking-wider text-slate-300">
+                      TOTAL VENTAS REALIZADAS EN LA SEMANA
                     </td>
-                    <td className="py-3 px-4 text-right font-mono text-xs text-slate-400">
-                      {allAdvisorWeeklySales.length} ventas ($5.00 c/u)
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono text-sm text-emerald-400">
-                      +$ {(allAdvisorWeeklySales.length * 5).toFixed(2)}
+                    <td className="py-3 px-4 text-right font-mono text-xs font-bold text-emerald-400">
+                      {allAdvisorWeeklySales.length} ventas
                     </td>
                   </tr>
                 </tfoot>

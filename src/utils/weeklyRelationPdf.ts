@@ -56,8 +56,8 @@ export interface WeeklyPayrollAdvisorSaleItem {
   vehicleSpecs: string;
   partName: string;
   advisorName: string;
-  amount: number;
-  commission: number;
+  amount?: number;
+  commission?: number;
 }
 
 export interface WeeklyPayrollDeliveredItem {
@@ -1210,18 +1210,16 @@ export const generateWeeklyPayrollPdf = async (
     y = pageHeight - margin;
 
     const salesCols = [
-      { header: 'ORDEN', width: 65, align: 'left' as const },
-      { header: 'CLIENTE', width: 110, align: 'left' as const },
-      { header: 'VEHÍCULO', width: 110, align: 'left' as const },
-      { header: 'PIEZA', width: 95, align: 'left' as const },
-      { header: 'ASESOR', width: 80, align: 'left' as const },
-      { header: 'MONTO', width: 45, align: 'right' as const },
-      { header: 'COMISIÓN', width: 35, align: 'right' as const },
+      { header: 'ORDEN', width: 90, align: 'left' as const },
+      { header: 'CLIENTE', width: 125, align: 'left' as const },
+      { header: 'VEHÍCULO', width: 135, align: 'left' as const },
+      { header: 'PIEZA', width: 100, align: 'left' as const },
+      { header: 'ASESOR', width: 90, align: 'left' as const },
     ];
 
     const drawSalesHeader = (isFirst = true) => {
       if (isFirst) {
-        const title = 'VENTAS REALIZADAS EN LA SEMANA (COMISIONES ASESORES)';
+        const title = 'VENTAS REALIZADAS EN LA SEMANA';
         const titleSize = 13;
         page.drawText(title, {
           x: margin,
@@ -1231,7 +1229,7 @@ export const generateWeeklyPayrollPdf = async (
           color: darkNavy,
         });
 
-        const sub = `${data.weekLabel || 'Semana Actual'} · ${data.advisorSalesOrders!.length} ventas que generaron comisiones ($5.00 c/u)`;
+        const sub = `${data.weekLabel || 'Semana Actual'} · ${data.advisorSalesOrders!.length} ventas realizadas por los asesores`;
         page.drawText(sub, {
           x: margin,
           y: y - 23,
@@ -1257,10 +1255,7 @@ export const generateWeeklyPayrollPdf = async (
       salesCols.forEach((col) => {
         const text = col.header;
         const size = 7;
-        const textWidth = bold.widthOfTextAtSize(text, size);
-        const textX = col.align === 'right'
-          ? currentX + col.width - textWidth - 5
-          : currentX + 5;
+        const textX = currentX + 6;
 
         page.drawText(text, {
           x: textX,
@@ -1279,7 +1274,6 @@ export const generateWeeklyPayrollPdf = async (
     drawSalesHeader(true);
 
     const sRowHeight = 18;
-    let sumSalesCommissions = 0;
 
     data.advisorSalesOrders.forEach((sale, sIdx) => {
       if (y - sRowHeight < margin + 60) {
@@ -1299,25 +1293,18 @@ export const generateWeeklyPayrollPdf = async (
         borderWidth: 0.5,
       });
 
-      sumSalesCommissions += sale.commission;
-
       const cellVals = [
-        { text: fitText(sale.code, bold, 7, salesCols[0].width - 10), font: bold, size: 7, color: textDark },
-        { text: fitText(sale.customerName, regular, 7, salesCols[1].width - 10), font: regular, size: 7, color: textDark },
-        { text: fitText(sale.vehicleSpecs, regular, 6.5, salesCols[2].width - 10), font: regular, size: 6.5, color: textMuted },
-        { text: fitText(sale.partName, regular, 7, salesCols[3].width - 10), font: regular, size: 7, color: textDark },
-        { text: fitText(sale.advisorName, bold, 7, salesCols[4].width - 10), font: bold, size: 7, color: darkNavy },
-        { text: sale.amount > 0 ? formatMoney(sale.amount) : '—', font: regular, size: 7, color: textDark },
-        { text: formatMoney(sale.commission), font: bold, size: 7, color: successGreen },
+        { text: fitText(sale.code, bold, 7.5, salesCols[0].width - 10), font: bold, size: 7.5, color: textDark },
+        { text: fitText(sale.customerName, regular, 7.5, salesCols[1].width - 10), font: regular, size: 7.5, color: textDark },
+        { text: fitText(sale.vehicleSpecs, regular, 7, salesCols[2].width - 10), font: regular, size: 7, color: textMuted },
+        { text: fitText(sale.partName, regular, 7.5, salesCols[3].width - 10), font: regular, size: 7.5, color: textDark },
+        { text: fitText(sale.advisorName, bold, 7.5, salesCols[4].width - 10), font: bold, size: 7.5, color: darkNavy },
       ];
 
       let cellX = margin;
       cellVals.forEach((c, idx) => {
         const col = salesCols[idx];
-        const textWidth = c.font.widthOfTextAtSize(c.text, c.size);
-        const textX = col.align === 'right'
-          ? cellX + col.width - textWidth - 5
-          : cellX + 5;
+        const textX = cellX + 6;
 
         page.drawText(c.text, {
           x: textX,
@@ -1345,7 +1332,7 @@ export const generateWeeklyPayrollPdf = async (
       borderWidth: 1,
     });
 
-    page.drawText(`TOTAL COMISIONES DE VENTAS (${data.advisorSalesOrders.length} ventas a $5.00 c/u):`, {
+    page.drawText(`TOTAL VENTAS REALIZADAS:`, {
       x: margin + 8,
       y: y - 13.5,
       size: 7.5,
@@ -1353,14 +1340,14 @@ export const generateWeeklyPayrollPdf = async (
       color: darkNavy,
     });
 
-    const totalCommsText = `+$ ${sumSalesCommissions.toFixed(2)}`;
-    const totalCommsTextWidth = bold.widthOfTextAtSize(totalCommsText, 8.5);
-    page.drawText(totalCommsText, {
-      x: margin + contentWidth - totalCommsTextWidth - 5,
+    const totalSalesText = `${data.advisorSalesOrders.length} ventas`;
+    const totalSalesTextWidth = bold.widthOfTextAtSize(totalSalesText, 8.5);
+    page.drawText(totalSalesText, {
+      x: margin + contentWidth - totalSalesTextWidth - 8,
       y: y - 13.5,
       size: 8.5,
       font: bold,
-      color: successGreen,
+      color: darkNavy,
     });
 
     y -= sSubtotalHeight + 20;
