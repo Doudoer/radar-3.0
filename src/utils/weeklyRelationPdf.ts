@@ -970,13 +970,12 @@ export const generateWeeklyPayrollPdf = async (
   const successGreen = rgb(0.02, 0.55, 0.35);
 
   const cols = [
-    { header: 'EMPLEADO', width: 130, align: 'left' as const },
-    { header: 'CARGO', width: 90, align: 'left' as const },
-    { header: 'BASE SEM.', width: 65, align: 'right' as const },
-    { header: 'VENTAS', width: 55, align: 'center' as const },
-    { header: 'ENTREGAS', width: 55, align: 'center' as const },
-    { header: 'COMISIONES', width: 65, align: 'right' as const },
-    { header: 'TOTAL PAGO', width: 80, align: 'right' as const },
+    { header: 'EMPLEADO', width: 155, align: 'left' as const },
+    { header: 'CARGO', width: 105, align: 'left' as const },
+    { header: 'BASE SEM.', width: 70, align: 'right' as const },
+    { header: 'VENTAS ($5)', width: 65, align: 'center' as const },
+    { header: 'COMISIONES', width: 70, align: 'right' as const },
+    { header: 'TOTAL PAGO', width: 75, align: 'right' as const },
   ];
 
   let page = pdf.addPage([pageWidth, pageHeight]);
@@ -1071,16 +1070,12 @@ export const generateWeeklyPayrollPdf = async (
     const salesText = emp.isAdvisor && emp.payableSalesCount
       ? `${emp.payableSalesCount} ($${(emp.payableSalesCount * 5).toFixed(0)})`
       : '—';
-    const delivText = emp.isAdvisor && emp.payableDeliveryCount
-      ? `${emp.payableDeliveryCount} ($${(emp.payableDeliveryCount * 2).toFixed(0)})`
-      : '—';
 
     const cellValues = [
       { text: fitText(emp.name, bold, 7.5, cols[0].width - 12), font: bold, size: 7.5, color: textDark },
       { text: fitText(emp.role || 'Oficina', regular, 7, cols[1].width - 12), font: regular, size: 7, color: textMuted },
       { text: formatMoney(emp.weeklySalary), font: regular, size: 7.5, color: textDark },
       { text: salesText, font: regular, size: 7, color: emp.payableSalesCount ? successGreen : textMuted },
-      { text: delivText, font: regular, size: 7, color: emp.payableDeliveryCount ? successGreen : textMuted },
       { text: commVal > 0 ? formatMoney(commVal) : '$ 0.00', font: commVal > 0 ? bold : regular, size: 7.5, color: commVal > 0 ? successGreen : textMuted },
       { text: formatMoney(emp.totalPayout), font: bold, size: 8, color: textDark },
     ];
@@ -1121,7 +1116,7 @@ export const generateWeeklyPayrollPdf = async (
     borderWidth: 1,
   });
 
-  page.drawText('SUBTOTAL NÓMINA (SUELDOS BASE + COMISIONES):', {
+  page.drawText('SUBTOTAL NÓMINA (SUELDOS BASE + COMISIONES DE VENTAS):', {
     x: margin + 10,
     y: y - 15,
     size: 8,

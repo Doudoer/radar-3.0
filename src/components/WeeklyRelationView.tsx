@@ -1957,7 +1957,7 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
             <div className="bg-[#0f172a] border border-emerald-500/30 rounded-2xl p-5 shadow-lg relative overflow-hidden">
               <div className="flex items-center justify-between">
                 <span className="text-[10px] uppercase font-bold text-emerald-400 tracking-wider block">
-                  Comisiones Acumuladas
+                  Comisiones de Ventas ($5)
                 </span>
                 <span className="p-2 rounded-xl bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
                   <span aria-hidden="true" className="material-symbols-outlined text-[20px]">trending_up</span>
@@ -1968,7 +1968,7 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
                   +$ {totalPayableCommissions.toFixed(2)}
                 </span>
                 <span className="text-xs text-emerald-300/80 mt-1 block">
-                  {employeesWithCommissions.reduce((sum, e) => sum + (e.payableSalesCount || 0) + (e.payableDeliveryCount || 0), 0)} órdenes comisionables esta semana
+                  {employeesWithCommissions.reduce((sum, e) => sum + (e.payableSalesCount || 0), 0)} ventas facturadas a administración
                 </span>
               </div>
             </div>
@@ -2003,7 +2003,7 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
                   <span>Liquidación Semanal de Nómina y Comisiones</span>
                 </h3>
                 <p className="text-xs text-[#94a3b8] mt-0.5">
-                  Sueldos base adelantados y comisiones acumuladas de ventas y entregas cerradas en la semana.
+                  Sueldos base adelantados y comisiones acumuladas de ventas ($5 c/u). Las comisiones de entregas las paga el supervisor y no se cobran a administración.
                 </p>
               </div>
 
@@ -2040,8 +2040,7 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
                     <th className="py-3.5 px-4">EMPLEADO</th>
                     <th className="py-3.5 px-4">CARGO</th>
                     <th className="py-3.5 px-4 text-right">SUELDO BASE</th>
-                    <th className="py-3.5 px-4 text-center">VENTAS (DOWNPAYMENT)</th>
-                    <th className="py-3.5 px-4 text-center">ENTREGAS CERRADAS</th>
+                    <th className="py-3.5 px-4 text-center">VENTAS ($5)</th>
                     <th className="py-3.5 px-4 text-right">COMISIONES</th>
                     <th className="py-3.5 px-4 text-right font-black">TOTAL A PAGAR</th>
                     <th className="py-3.5 px-4 text-center">ACCIONES</th>
@@ -2081,19 +2080,6 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
                             <span className="text-slate-600">—</span>
                           )}
                         </td>
-                        <td className="py-3.5 px-4 text-center font-mono">
-                          {emp.isAdvisor ? (
-                            emp.payableDeliveryCount > 0 ? (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-cyan-500/10 text-cyan-400 border border-cyan-500/25 font-bold">
-                                {emp.payableDeliveryCount} ({`$${(emp.payableDeliveryCount * 2).toFixed(0)}`})
-                              </span>
-                            ) : (
-                              <span className="text-slate-500">0</span>
-                            )
-                          ) : (
-                            <span className="text-slate-600">—</span>
-                          )}
-                        </td>
                         <td className="py-3.5 px-4 text-right font-mono font-bold">
                           {hasComms ? (
                             <span className="text-emerald-400">+$ {emp.payableCommissions.toFixed(2)}</span>
@@ -2106,7 +2092,7 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
                         </td>
                         <td className="py-3.5 px-4 text-center">
                           <div className="flex items-center justify-center gap-1">
-                            {emp.isAdvisor && (emp.payableSalesCount > 0 || emp.payableDeliveryCount > 0) && (
+                            {emp.isAdvisor && emp.payableSalesCount > 0 && (
                               <button
                                 type="button"
                                 onClick={() => setSelectedAdvisorDetails(emp)}
@@ -2142,8 +2128,8 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
                     <td className="py-3.5 px-4 text-right font-mono text-xs text-slate-300">
                       $ {sumMoney(employeesWithCommissions.map((e) => e.weeklySalary)).toFixed(2)}
                     </td>
-                    <td colSpan={2} className="py-3.5 px-4 text-center font-mono text-xs text-slate-400">
-                      {employeesWithCommissions.reduce((sum, e) => sum + (e.payableSalesCount || 0), 0)} ventas · {employeesWithCommissions.reduce((sum, e) => sum + (e.payableDeliveryCount || 0), 0)} entregas
+                    <td className="py-3.5 px-4 text-center font-mono text-xs text-slate-400">
+                      {employeesWithCommissions.reduce((sum, e) => sum + (e.payableSalesCount || 0), 0)} ventas ($5 c/u)
                     </td>
                     <td className="py-3.5 px-4 text-right font-mono text-xs text-emerald-400">
                       +$ {totalPayableCommissions.toFixed(2)}
@@ -3047,10 +3033,15 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
 
               {/* Deliveries */}
               <div className="pt-2 border-t border-[#1e293b]">
-                <h4 className="text-xs font-bold uppercase tracking-wider text-cyan-400 flex items-center gap-1.5 mb-2.5">
-                  <span aria-hidden="true" className="material-symbols-outlined text-[16px]">local_shipping</span>
-                  <span>Entregas Cerradas en la Misma Semana ($2.00 c/u) · {advisorCommissionOrders.deliveries.length} órdenes</span>
-                </h4>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 mb-2.5">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-cyan-400 flex items-center gap-1.5">
+                    <span aria-hidden="true" className="material-symbols-outlined text-[16px]">local_shipping</span>
+                    <span>Entregas de la Semana ($2.00 c/u) · {advisorCommissionOrders.deliveries.length} órdenes</span>
+                  </h4>
+                  <span className="text-[10px] text-amber-300 bg-amber-500/10 border border-amber-500/20 px-2 py-0.5 rounded-full font-medium inline-block w-fit">
+                    Paga el Supervisor (no facturado a administración)
+                  </span>
+                </div>
                 {advisorCommissionOrders.deliveries.length === 0 ? (
                   <p className="text-xs text-slate-500 italic p-3 bg-slate-900/50 rounded-xl">No hay órdenes vendidas y entregadas en la misma semana para este asesor.</p>
                 ) : (
@@ -3067,7 +3058,7 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
                           </p>
                         </div>
                         <span className="font-mono font-bold text-cyan-400 bg-cyan-500/10 border border-cyan-500/25 px-2 py-1 rounded-lg shrink-0">
-                          +$2.00 USD
+                          +$2.00 (Supervisor)
                         </span>
                       </div>
                     ))}

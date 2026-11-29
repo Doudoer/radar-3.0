@@ -288,7 +288,8 @@ describe('Weekly relation financial engine', () => {
       advisor: 'Darrel Machado',
       userId: 3,
       createdAtIso: '2026-11-26T15:00:00Z',
-      status: 'pagado',
+      deliveredAt: '2026-11-27T10:00:00Z',
+      status: 'entregado',
       isYardSale: false,
     } as unknown as Order;
 
@@ -300,10 +301,13 @@ describe('Weekly relation financial engine', () => {
       { advancePayrollMode: true },
     );
 
-    // In advance payroll mode, the 2 sales from this week are payable in this invoice:
+    // In advance payroll mode, only sales ($5 c/u) are billed to administration.
+    // Deliveries ($2 c/u) are paid directly by the supervisor out of pocket and excluded from administration bill.
     expect(breakdownAdvance.payableSalesCount).toBe(2);
+    expect(breakdownAdvance.payableDeliveryCount).toBe(0);
+    expect(breakdownAdvance.payableDeliveryCommission).toBe(0);
     expect(breakdownAdvance.payableCommissionsTotal).toBe(10); // 2 * $5 = $10
-    // Total payout includes Base ($75) + Current Week Accrued Commissions ($10) = $85
+    // Total payout includes Base ($75) + Current Week Sales Commissions ($10) = $85
     expect(breakdownAdvance.totalPayout).toBe(85);
   });
 });

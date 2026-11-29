@@ -149,14 +149,14 @@ describe('Weekly Relation PDF Generator (pdf-lib standalone)', () => {
     const pdfBytes = await generateWeeklyPayrollPdf({
       employees: [
         { name: 'Douglas Villalobos', role: 'Gerente', weeklySalary: 150, payableSalesCount: 0, payableDeliveryCount: 0, payableCommissions: 0, totalPayout: 150, isAdvisor: false },
-        { name: 'Darrel Machado', role: 'Asesor de ventas', weeklySalary: 75, payableSalesCount: 5, payableDeliveryCount: 1, payableCommissions: 27, totalPayout: 102, isAdvisor: true },
+        { name: 'Darrel Machado', role: 'Asesor de ventas', weeklySalary: 75, payableSalesCount: 5, payableDeliveryCount: 0, payableCommissions: 25, totalPayout: 100, isAdvisor: true },
         { name: 'Moises Rossell', role: 'Asesor de ventas', weeklySalary: 75, payableSalesCount: 1, payableDeliveryCount: 0, payableCommissions: 5, totalPayout: 80, isAdvisor: true },
       ],
       totalBaseSalaries: 300,
-      totalCommissions: 32,
-      totalPayroll: 332,
+      totalCommissions: 30,
+      totalPayroll: 330,
       managerCommission: 208,
-      totalGrandBill: 760,
+      totalGrandBill: 758,
       recurringExpenses: [
         {
           id: 'REC-1',
