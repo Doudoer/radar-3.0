@@ -3,6 +3,7 @@ import { ActivityItem, Order } from '../types';
 import { useFinanceMovements } from '../hooks/useFinanceState';
 import { financeDateKey, FINANCE_TIME_ZONE, movementIncome, movementsInPeriod, parseFinanceDate, shiftDateKey, sumMoney } from '../utils/finance';
 import { getMonthRange, getWeekRange, getYearRange, operationalDistribution, orderBalance, orderSaleTotal, parseOrderDate, quoteStatuses, saleStatuses, scaleNetBars, workshopStatuses } from '../utils/orderAnalytics';
+import { PrinterAgentAdminPanel } from './PrintLabelButton';
 export { getMonthRange, getWeekRange, getYearRange, parseOrderDate } from '../utils/orderAnalytics';
 
 interface DashboardViewProps {
@@ -28,6 +29,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onRefresh,
 }) => {
   const canViewFinance = !userRole || userRole === 'admin';
+  const isSuperAdmin = userRole === 'admin';
   const income = useFinanceMovements(canViewFinance, 'dashboard');
   // Period filter states: 'semana' (default), 'mes', 'ano'
   const [periodType, setPeriodType] = useState<PeriodType>('semana');
@@ -1107,6 +1109,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Super Admin: Agente de Impresión Remota Brother QL-800 */}
+      {isSuperAdmin && <PrinterAgentAdminPanel />}
     </div>
   );
 };

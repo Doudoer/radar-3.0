@@ -8,6 +8,8 @@ import { YardCustomerBlock } from './YardCustomerBlock';
 import { expandYearRangesInText } from '../utils/compatibilityFormat';
 import { yardQueueCountsFromOrders, type YardQueueCounts, type YardQueueTab } from '../utils/yardQueue';
 import { downloadYardPendingPdf } from '../utils/yardPendingPdf';
+import { PrintLabelButton } from './PrintLabelButton';
+import { buildOrderPrintPayload } from '../services/printJobsApi';
 
 const YardProfileSheet = React.lazy(() => import('./UserProfileView').then((m) => ({ default: m.UserProfileView })));
 
@@ -1396,6 +1398,13 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
                 <span aria-hidden="true" className="material-symbols-outlined text-[18px]">arrow_back</span>
                 <span>Volver</span>
               </button>
+
+              <PrintLabelButton
+                payload={buildOrderPrintPayload(selectedOrder)}
+                label="Etiqueta"
+                variant="yard"
+                className="flex-1 sm:flex-none"
+              />
 
               {selectedOrder.status === 'pagado' && !selectedOrder.yardPieceReady && (
                 selectedOrder.yardPieceUnavailable ? (

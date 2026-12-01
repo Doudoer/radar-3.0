@@ -47,11 +47,14 @@ services:
       WASENDER_ENABLED: "false"
       LOCAL_OTP_DEVCODE: "true"
       PBX_WEBHOOK_SECRET: radar-desktop-pbx-test-secret
+      PRINTER_TOKEN: ${PRINTER_TOKEN:-radar-desktop-printer-token}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
     volumes:
       - uploads:/app/uploads
       - app_backups:/app/backups
       - ./dist:/app/dist:ro
+      - ./migrations:/app/migrations:ro
+      - ./printer-agent:/app/printer-agent:ro
     networks:
       - isolated
       - ingress
@@ -66,6 +69,9 @@ services:
       <<: *local_app_environment
       DB_USER: root
       DB_PASSWORD: radar_desktop_root_only
+    volumes:
+      - ./dist:/app/dist:ro
+      - ./migrations:/app/migrations:ro
     entrypoint: ["node", "dist/migrate.js"]
     command: []
     networks:

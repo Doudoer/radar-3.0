@@ -30,6 +30,7 @@ import { listCustomerConversations, getCustomerTimeline, addCustomerConversation
 import { getPbxCallRecordingDiskInfo, runPbxCallQaByUniqueId, savePbxCallRecordingAndAnalyze } from './src/server/pbxAudioQa';
 import { evaluateAndSendVpsAlerts, getStorageStats, getVpsStats, purgeOrderFiles, readMaintenanceSettings, runMaintenanceCleanup, startMaintenanceScheduler, triggerRemoteDockerPrune, writeMaintenanceSettings } from './src/server/maintenance';
 import { createPbxAmiManager } from './src/server/pbxAmiClient';
+import { handlePrinterAgentRequest, handlePrintJobsUserRequest, isPrinterAgentCompletePath } from './src/server/printJobs';
 import { startNotificationOutbox } from './src/server/outbox';
 import { clearSessionCookie, isLoginRateLimited, isPinInUse, recordLoginFailure, resetLoginAttempts, requireRole, roleIs, userIsActive, verifyToken, setSessionCookie, Claims, hasPermission, parseUserPermissions, requireRoleOrPermission } from './src/server/auth';
 import QRCode from 'qrcode';
@@ -420,7 +421,7 @@ const server = createServer(async (request, response) => {
         return sendJson(response, 403, { code: 'ORIGIN_REJECTED', message: 'Origen no autorizado' });
       }
       if (request.method === 'OPTIONS') return response.writeHead(204).end();
-      if (isUnsafeMethod(request.method) && pathname !== '/api/pbx/events' && pathname !== '/api/pbx/heartbeat' && pathname !== '/api/pbx/monitor-auth' && pathname !== '/api/pbx/monitor-logout' && !validCsrfToken(request)) {
+      if (isUnsafeMethod(request.method) && pathname !== '/api/pbx/events' && pathname !== '/api/pbx/heartbeat' && pathname !== '/api/pbx/monitor-auth' && pathname !== '/api/pbx/monitor-logout' && !(request.method === 'PATCH' && isPrinterAgentCompletePath(pathname)) && !validCsrfToken(request)) {
         if (rateLimit(`csrf-alert:${ipAddress}`, 1, 60_000) === 0) {
           void recordAuditLog(pool, { action: 'SECURITY_ALERT_TRIGGERED', resourceType: 'http', details: { reason: 'CSRF_REJECTED' }, ipAddress });
         }
@@ -808,6 +809,8 @@ const server = createServer(async (request, response) => {
       return sendJson(response, 200, { ok: true, call, activeCount: active.length });
     }
 
+    if (await handlePrinterAgentRequest(request, response, pathname, pool, broadcastRealtimeEvent)) return;
+
     const verifyPbxMonitorToken = (req: IncomingMessage): boolean => {
       if (!jwtSecret) return false;
       const authHeader = String(req.headers.authorization || '');
@@ -908,6 +911,7 @@ const server = createServer(async (request, response) => {
     if (authenticatedClaims && await handleWorkflowRequest(request, response, pathname, authenticatedClaims, pool, broadcastRealtimeEvent)) return;
     if (authenticatedClaims && await handlePaymentRequest(request, response, pathname, authenticatedClaims, pool, broadcastRealtimeEvent)) return;
     if (authenticatedClaims && await handleAftersalesRequest(request, response, pathname, authenticatedClaims, pool, broadcastRealtimeEvent)) return;
+    if (authenticatedClaims && await handlePrintJobsUserRequest(request, response, pathname, authenticatedClaims, pool, broadcastRealtimeEvent)) return;
     if (['POST', 'PUT', 'DELETE'].includes(request.method || '') && /^\/api\/(?:claims|refunds)(?:\/(?:REC-|REF-)?\d+)?$/.test(pathname)) {
       return sendJson(response, 409, { message: 'Gestiona la incidencia desde Garantía, reclamos y devoluciones de la orden. Actualiza la aplicación para usar el flujo verificable.' });
     }

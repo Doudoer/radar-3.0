@@ -5,6 +5,8 @@ import { MAKE_MODEL_MAP } from '../data/vehicleData';
 import { InventoryPrintModal } from './InventoryPrintModal';
 import { filterInventory } from '../utils/inventoryExport';
 import { useFeedback } from './FeedbackProvider';
+import { PrintLabelButton } from './PrintLabelButton';
+import { buildInventoryPrintPayload } from '../services/printJobsApi';
 
 interface InventoryViewProps {
   onOpenNewOrderWithPart?: (prefill: PrefillOrderData) => void;
@@ -965,6 +967,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 {/* Footer Action Buttons */}
                 <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2" onClick={(e) => e.stopPropagation()}>
                   <div className="flex items-center gap-1">
+                    <PrintLabelButton
+                      payload={buildInventoryPrintPayload(item)}
+                      variant="compact"
+                    />
                     <button
                       type="button"
                       onClick={() => handleOpenEdit(item)}
@@ -1202,6 +1208,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       {/* Actions */}
                       <td className="py-3 px-2 text-center">
                         <div className="flex items-center justify-center gap-1" onClick={(e) => e.stopPropagation()}>
+                          <PrintLabelButton
+                            payload={buildInventoryPrintPayload(item)}
+                            variant="compact"
+                          />
                           {item.status !== 'vendido' ? (
                             <>
                               <button
@@ -2053,15 +2063,21 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
             {/* Modal Footer Actions */}
             <div className="p-4 sm:p-5 border-t border-slate-200 dark:border-cyan-500/20 bg-slate-50 dark:bg-[#070c18] flex items-center justify-between gap-2.5 flex-wrap">
-              <button
-                type="button"
-                onClick={() => handleCopyFullItemSummary(selectedDetailItem)}
-                className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white border border-slate-300 dark:border-slate-700 text-xs font-bold font-mono flex items-center gap-1.5 cursor-pointer transition-colors shadow-xs"
-                title="Copiar resumen para mensaje o correo"
-              >
-                <span aria-hidden="true" className="material-symbols-outlined text-[16px]">content_copy</span>
-                <span>Copiar Ficha</span>
-              </button>
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => handleCopyFullItemSummary(selectedDetailItem)}
+                  className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white border border-slate-300 dark:border-slate-700 text-xs font-bold font-mono flex items-center gap-1.5 cursor-pointer transition-colors shadow-xs"
+                  title="Copiar resumen para mensaje o correo"
+                >
+                  <span aria-hidden="true" className="material-symbols-outlined text-[16px]">content_copy</span>
+                  <span>Copiar Ficha</span>
+                </button>
+                <PrintLabelButton
+                  payload={buildInventoryPrintPayload(selectedDetailItem)}
+                  label="Etiqueta QL-800"
+                />
+              </div>
 
               <div className="flex items-center gap-2">
                 {selectedDetailItem.status !== 'vendido' ? (

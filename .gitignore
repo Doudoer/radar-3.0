@@ -7,6 +7,11 @@ coverage/
 cookies.txt
 .env*
 !.env.example
+!printer-agent/.env.example
+printer-agent/.venv/
+printer-agent/__pycache__/
+printer-agent/preview/
+*.pyc
 backups/
 uploads/
 *.sql

@@ -82,3 +82,4 @@ if (process.env.NODE_ENV === 'production') {
 }
 
 export const jwtSecret = process.env.JWT_SECRET || '';
+export const printerToken = (process.env.PRINTER_TOKEN || '').trim();

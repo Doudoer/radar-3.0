@@ -17,6 +17,8 @@ import { OrderAftersalesPanel } from './OrderAftersales';
 import { CancelOrderModal } from './CancelOrderModal';
 import { VaultUnlockModal } from './VaultUnlockModal';
 import { useFeedback } from './FeedbackProvider';
+import { PrintLabelButton } from './PrintLabelButton';
+import { buildOrderPrintPayload } from '../services/printJobsApi';
 
 interface OrderDetailViewProps {
   order: Order;
@@ -999,6 +1001,12 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
                 <span>No Disponible en Patio</span>
               </span>
             )}
+
+            {/* Impresión remota de etiqueta térmica Brother QL-800 */}
+            <PrintLabelButton
+              payload={buildOrderPrintPayload(order)}
+              label="Etiqueta QL-800"
+            />
 
             {/* 4. MENÚ DESPLEGABLE: MÁS ACCIONES (Contingencias, Asignaciones y Peligro) */}
             <div className="relative" ref={moreActionsRef}>

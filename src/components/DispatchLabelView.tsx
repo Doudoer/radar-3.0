@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Order } from '../types';
 import QRCode from 'qrcode';
+import { PrintLabelButton } from './PrintLabelButton';
+import { buildOrderPrintPayload } from '../services/printJobsApi';
 
 export const OrderQr: React.FC<{ order: Order }> = ({ order }) => {
   const [image, setImage] = useState('');
@@ -64,7 +66,11 @@ export const DispatchLabelView: React.FC<DispatchLabelViewProps> = ({ order, onB
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 pl-12 sm:pl-0">
+          <div className="flex flex-wrap items-center gap-2.5 pl-12 sm:pl-0">
+            <PrintLabelButton
+              payload={buildOrderPrintPayload(order)}
+              label="Imprimir QL-800"
+            />
             <button
               type="button"
               onClick={handlePrint}

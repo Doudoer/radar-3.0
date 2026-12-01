@@ -8,3 +8,7 @@ backups/
 uploads/
 *.log
 storage/
+printer-agent/.venv/
+printer-agent/.env
+printer-agent/__pycache__/
+printer-agent/preview/
