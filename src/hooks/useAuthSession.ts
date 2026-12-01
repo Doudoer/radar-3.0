@@ -13,11 +13,12 @@ export interface AuthUser {
   theme?: string;
 }
 
-export const useAuthSession = () => {
+export const useAuthSession = (options: { skip?: boolean } = {}) => {
+  const { skip = false } = options;
   const { toast } = useFeedback();
-  const [authenticated, setAuthenticated] = useState(() => sessionStorage.getItem('radar_authenticated') === 'true');
+  const [authenticated, setAuthenticated] = useState(() => !skip && sessionStorage.getItem('radar_authenticated') === 'true');
   const [user, setUser] = useState<AuthUser | null>(null);
-  const [checking, setChecking] = useState(true);
+  const [checking, setChecking] = useState(!skip);
 
   const handleUnauthorized = useCallback(() => {
     sessionStorage.removeItem('radar_authenticated');
@@ -48,6 +49,10 @@ export const useAuthSession = () => {
   }, [handleUnauthorized]);
 
   useEffect(() => {
+    if (skip) {
+      setChecking(false);
+      return;
+    }
     let cancelled = false;
 
     const restoreRememberedSession = async () => {
@@ -73,7 +78,7 @@ export const useAuthSession = () => {
 
     void bootstrap();
     return () => { cancelled = true; };
-  }, [authenticated, refreshUser]);
+  }, [authenticated, refreshUser, skip]);
 
   const login = useCallback((authenticatedUser: AuthUser) => {
     sessionStorage.setItem('radar_authenticated', 'true');

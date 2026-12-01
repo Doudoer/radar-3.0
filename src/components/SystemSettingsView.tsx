@@ -149,6 +149,10 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
   const [yardCodeSaving, setYardCodeSaving] = useState(false);
   const [yardCodeMessage, setYardCodeMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [callsCodeMessage, setCallsCodeMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [invGlobalCode, setInvGlobalCode] = useState('');
+  const [hasInvGlobalCode, setHasInvGlobalCode] = useState(false);
+  const [invCodeSaving, setInvCodeSaving] = useState(false);
+  const [invCodeMessage, setInvCodeMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [maintenanceStorage, setMaintenanceStorage] = useState<{
     orderFilesCount: number;
     orderBytes: number;
@@ -556,15 +560,18 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
   const fetchPbxSettings = useCallback(async () => {
     if (!isSuperAdmin) return;
     try {
-      const [response, codeRes, yardCodeRes] = await Promise.all([
+      const [response, codeRes, yardCodeRes, invCodeRes] = await Promise.all([
         apiFetch('/settings/pbx'),
         apiFetch('/settings/pbx/monitor-code'),
         apiFetch('/settings/yard/access-code'),
+        apiFetch('/settings/inventory/access-code'),
       ]);
       const codePayload = await codeRes.json().catch(() => ({}));
       if (codeRes.ok) setHasMonitorCode(Boolean(codePayload.hasMonitorCode));
       const yardCodePayload = await yardCodeRes.json().catch(() => ({}));
       if (yardCodeRes.ok) setHasYardGlobalCode(Boolean(yardCodePayload.hasGlobalCode));
+      const invCodePayload = await invCodeRes.json().catch(() => ({}));
+      if (invCodeRes.ok) setHasInvGlobalCode(Boolean(invCodePayload.hasGlobalCode));
       const payload = await response.json().catch(() => ({}));
       if (response.ok) {
         setPbxSettings(payload);
@@ -759,6 +766,38 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
       setYardCodeMessage({ type: 'error', text: error instanceof Error ? error.message : 'Error al guardar el código.' });
     } finally {
       setYardCodeSaving(false);
+    }
+  };
+
+  const saveInvGlobalCode = async (event: React.FormEvent, clear = false) => {
+    event.preventDefault();
+    if (invCodeSaving) return;
+    const cleaned = clear ? '' : invGlobalCode.trim();
+    if (!clear && cleaned.length < 4) {
+      setInvCodeMessage({ type: 'error', text: 'El código global de Inventario debe tener al menos 4 caracteres.' });
+      return;
+    }
+    setInvCodeSaving(true);
+    setInvCodeMessage(null);
+    try {
+      const response = await apiFetch('/settings/inventory/access-code', {
+        method: 'PUT',
+        body: JSON.stringify({ code: cleaned }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.message || 'No se pudo actualizar el código de Inventario.');
+      setHasInvGlobalCode(Boolean(payload.hasGlobalCode));
+      setInvGlobalCode('');
+      setInvCodeMessage({
+        type: 'success',
+        text: payload.hasGlobalCode
+          ? 'Código global de acceso a Inventario (inv.radar-rsy.store / /inv) guardado.'
+          : 'Código global de Inventario desactivado.',
+      });
+    } catch (error) {
+      setInvCodeMessage({ type: 'error', text: error instanceof Error ? error.message : 'Error al guardar el código.' });
+    } finally {
+      setInvCodeSaving(false);
     }
   };
 
@@ -2705,6 +2744,56 @@ MAINTENANCE_SECRET=&lt;SECRETO&gt; HOST=172.18.0.1 PORT=9898 python3 scripts/vps
                 {callsCodeMessage && (
                   <p className={`text-[11px] font-mono ${callsCodeMessage.type === 'success' ? 'text-emerald-300' : 'text-rose-300'}`}>
                     {callsCodeMessage.text}
+                  </p>
+                )}
+              </form>
+            )}
+            {isSuperAdmin && (
+              <form onSubmit={(e) => { void saveInvGlobalCode(e, false); }} className="pt-3 space-y-2 border-t border-cyan-500/15">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono font-bold text-slate-200">
+                    Código Global · Acceso a Inventario
+                  </span>
+                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                    hasInvGlobalCode
+                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                      : 'border-slate-500/35 bg-slate-500/10 text-slate-300'
+                  }`}>
+                    {hasInvGlobalCode ? 'Activo (Global)' : 'Sin código global'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-400">
+                  Permite entrar al portal dedicado de Inventario (<code className="font-mono text-cyan-300">inv.radar-rsy.store</code> / <code className="font-mono text-cyan-300">/inv</code>) con un código global único sin asignar usuario.
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="password"
+                    value={invGlobalCode}
+                    onChange={(e) => setInvGlobalCode(e.target.value)}
+                    placeholder={hasInvGlobalCode ? 'Nuevo código global (deja vacío para conservar)' : 'Ej. 2026 o clave de 4+ dígitos'}
+                    className="flex-1 min-w-[180px] rounded-xl border border-cyan-500/25 bg-[var(--bg-surface)] px-3 py-2 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-cyan-400"
+                  />
+                  <button
+                    type="submit"
+                    disabled={invCodeSaving || !invGlobalCode.trim()}
+                    className="rounded-xl bg-[var(--brand-solid)] px-3.5 py-2 font-mono text-[11px] font-bold text-white hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                  >
+                    {invCodeSaving ? 'Guardando…' : 'Guardar código'}
+                  </button>
+                  {hasInvGlobalCode && (
+                    <button
+                      type="button"
+                      disabled={invCodeSaving}
+                      onClick={(e) => { void saveInvGlobalCode(e, true); }}
+                      className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-2 font-mono text-[11px] font-bold text-rose-300 hover:bg-rose-500/20 disabled:opacity-50 cursor-pointer"
+                    >
+                      Desactivar
+                    </button>
+                  )}
+                </div>
+                {invCodeMessage && (
+                  <p className={`text-[11px] font-mono ${invCodeMessage.type === 'success' ? 'text-emerald-300' : 'text-rose-300'}`}>
+                    {invCodeMessage.text}
                   </p>
                 )}
               </form>

@@ -21,6 +21,8 @@ import { YardAccessNotice } from './components/YardAccessNotice';
 import { canAccessYardPortal, stripYardPortalFromUrl } from './utils/yardPortal';
 import { CallsMonitorPortalView } from './components/CallsMonitorPortalView';
 import { isCallsPortalUrl } from './utils/callsPortal';
+import { InventoryPortalView } from './components/InventoryPortalView';
+import { isInventoryPortalUrl } from './utils/inventoryPortal';
 import { useAuthSession } from './hooks/useAuthSession';
 import { ordersApi } from './services/ordersApi';
 
@@ -85,10 +87,16 @@ export default function App() {
     if (typeof window === 'undefined') return false;
     return isCallsPortalUrl(window.location.href);
   });
+  const [invPortalActive] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return isInventoryPortalUrl(window.location.href);
+  });
   const [currentScreen, setCurrentScreen] = useState<NavScreen>('dashboard');
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [claimsFocusOrderId, setClaimsFocusOrderId] = useState<string | null>(null);
-  const { authenticated, checking: authChecking, user: authUser, role: userRole, login, updateUser, logout } = useAuthSession();
+  const { authenticated, checking: authChecking, user: authUser, role: userRole, login, updateUser, logout } = useAuthSession({
+    skip: callsPortalActive || invPortalActive,
+  });
   const {
     orders,
     setOrders,
@@ -111,7 +119,7 @@ export default function App() {
     isSearchingYard,
     loadMoreYardOrders,
     searchYardOrders,
-  } = useRadarData(authenticated && !authChecking && !callsPortalActive, authUser?.role);
+  } = useRadarData(authenticated && !authChecking && !callsPortalActive && !invPortalActive, authUser?.role);
   const isYardRole = userRole === 'vendedor_yarda';
   const canUseYardPortal = canAccessYardPortal(userRole);
   const { createOrder, updateOrder, updateOrderStatus, createOrderClaim } = useOrderActions({
@@ -163,7 +171,7 @@ export default function App() {
   }, [authenticated]);
 
   const fetchPendingFollowups = useCallback(async (autoOpenOnLogin = false) => {
-    if (!authenticated || userRole === 'vendedor_yarda' || callsPortalActive) return;
+    if (!authenticated || userRole === 'vendedor_yarda' || callsPortalActive || invPortalActive) return;
     try {
       const [response, workflow] = await Promise.all([
         apiFetch(`/orders/followups/pending?all=true&_t=${Date.now()}`),
@@ -189,10 +197,10 @@ export default function App() {
       console.error('Error fetching pending followups:', err);
       setDatabaseMessage(err instanceof Error ? err.message : 'No se pudo actualizar la bandeja de trabajo.');
     }
-  }, [authenticated, userRole, callsPortalActive, setDatabaseMessage]);
+  }, [authenticated, userRole, callsPortalActive, invPortalActive, setDatabaseMessage]);
 
   useEffect(() => {
-    if (authenticated && authUser && userRole !== 'vendedor_yarda' && !callsPortalActive && !authChecking) {
+    if (authenticated && authUser && userRole !== 'vendedor_yarda' && !callsPortalActive && !invPortalActive && !authChecking) {
       if (lastCheckedAuthUserIdRef.current !== authUser.id) {
         lastCheckedAuthUserIdRef.current = authUser.id;
         void fetchPendingFollowups(true);
@@ -205,7 +213,7 @@ export default function App() {
 
   // 1. Server-Sent Events (SSE) for Real-Time Multi-Operator Sync
   useEffect(() => {
-    if (!authenticated || !authUser || authChecking) return;
+    if (!authenticated || !authUser || authChecking || callsPortalActive || invPortalActive) return;
 
     let eventSource: EventSource | null = null;
     let reconnectTimeout: any = null;
@@ -521,6 +529,10 @@ export default function App() {
 
   if (callsPortalActive) {
     return <CallsMonitorPortalView />;
+  }
+
+  if (invPortalActive) {
+    return <InventoryPortalView />;
   }
 
   if (authChecking) return <LoadingOverlay visible label="Validando sesión" />;

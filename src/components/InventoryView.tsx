@@ -979,14 +979,16 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                     >
                       <span aria-hidden="true" className="material-symbols-outlined text-[18px]">edit</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setDeleteConfirmItem(item)}
-                      className="p-1.5 rounded-xl text-[var(--text-secondary)] hover:text-[var(--state-urgency-text)] hover:bg-[var(--state-urgency-tint)] transition-colors"
-                      title="Eliminar pieza"
-                    >
-                      <span aria-hidden="true" className="material-symbols-outlined text-[18px]">delete</span>
-                    </button>
+                    {userRole.toLowerCase() !== 'inventory_portal' && (
+                      <button
+                        type="button"
+                        onClick={() => setDeleteConfirmItem(item)}
+                        className="p-1.5 rounded-xl text-[var(--text-secondary)] hover:text-[var(--state-urgency-text)] hover:bg-[var(--state-urgency-tint)] transition-colors"
+                        title="Eliminar pieza"
+                      >
+                        <span aria-hidden="true" className="material-symbols-outlined text-[18px]">delete</span>
+                      </button>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-1.5">
@@ -1256,15 +1258,17 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                             <span aria-hidden="true" className="material-symbols-outlined text-[16px] block">edit</span>
                           </button>
 
-                          <button
-                            type="button"
-                            onClick={() => setDeleteConfirmItem(item)}
-                            aria-label="Eliminar pieza"
-                            className="p-1.5 rounded-lg bg-[var(--state-urgency-tint)] hover:brightness-95 text-[var(--state-urgency-text)] border border-[var(--state-urgency-border)] transition-colors cursor-pointer"
-                            title="Eliminar pieza"
-                          >
-                            <span aria-hidden="true" className="material-symbols-outlined text-[16px] block">delete</span>
-                          </button>
+                          {userRole.toLowerCase() !== 'inventory_portal' && (
+                            <button
+                              type="button"
+                              onClick={() => setDeleteConfirmItem(item)}
+                              aria-label="Eliminar pieza"
+                              className="p-1.5 rounded-lg bg-[var(--state-urgency-tint)] hover:brightness-95 text-[var(--state-urgency-text)] border border-[var(--state-urgency-border)] transition-colors cursor-pointer"
+                              title="Eliminar pieza"
+                            >
+                              <span aria-hidden="true" className="material-symbols-outlined text-[16px] block">delete</span>
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>

@@ -421,7 +421,7 @@ const server = createServer(async (request, response) => {
         return sendJson(response, 403, { code: 'ORIGIN_REJECTED', message: 'Origen no autorizado' });
       }
       if (request.method === 'OPTIONS') return response.writeHead(204).end();
-      if (isUnsafeMethod(request.method) && pathname !== '/api/pbx/events' && pathname !== '/api/pbx/heartbeat' && pathname !== '/api/pbx/monitor-auth' && pathname !== '/api/pbx/monitor-logout' && !(request.method === 'PATCH' && isPrinterAgentCompletePath(pathname)) && !validCsrfToken(request)) {
+      if (isUnsafeMethod(request.method) && pathname !== '/api/pbx/events' && pathname !== '/api/pbx/heartbeat' && pathname !== '/api/pbx/monitor-auth' && pathname !== '/api/pbx/monitor-logout' && pathname !== '/api/inventory/portal-auth' && pathname !== '/api/inventory/portal-logout' && !(request.method === 'PATCH' && isPrinterAgentCompletePath(pathname)) && !validCsrfToken(request)) {
         if (rateLimit(`csrf-alert:${ipAddress}`, 1, 60_000) === 0) {
           void recordAuditLog(pool, { action: 'SECURITY_ALERT_TRIGGERED', resourceType: 'http', details: { reason: 'CSRF_REJECTED' }, ipAddress });
         }
@@ -860,6 +860,83 @@ const server = createServer(async (request, response) => {
       return sendJson(response, 200, { ok: true, token });
     }
 
+    const verifyInventoryPortalToken = async (req: IncomingMessage): Promise<boolean> => {
+      if (!jwtSecret) return false;
+      const authHeader = String(req.headers.authorization || '');
+      const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      const cookieToken = (req.headers.cookie || '')
+        .split(';')
+        .map(part => part.trim())
+        .find(part => part.startsWith('radar_inv_token='))
+        ?.slice('radar_inv_token='.length) || '';
+      const token = bearer || cookieToken;
+      if (!token) return false;
+      try {
+        const decoded = jwt.verify(token, jwtSecret, { algorithms: ['HS256'] }) as { scope?: string; sessionVersion?: number };
+        if (decoded?.scope !== 'inventory_portal') return false;
+        const [settingRows] = await pool.query<RowDataPacket[]>(
+          "SELECT setting_key, setting_value FROM app_settings WHERE setting_key IN ('inventory.global_access_code_hash', 'inventory.global_code_version')",
+        );
+        const map = new Map(settingRows.map((r) => [String(r.setting_key), String(r.setting_value ?? '')]));
+        const hash = (map.get('inventory.global_access_code_hash') || '').trim();
+        if (!hash) return false;
+        const version = Number(map.get('inventory.global_code_version') || 1) || 1;
+        if (decoded.sessionVersion !== undefined && Number(decoded.sessionVersion) !== version) return false;
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    if (request.method === 'GET' && pathname === '/api/inventory/portal-session') {
+      return sendJson(response, 200, { authenticated: await verifyInventoryPortalToken(request) });
+    }
+
+    if (request.method === 'POST' && pathname === '/api/inventory/portal-logout') {
+      const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+      response.setHeader('Set-Cookie', `radar_inv_token=; Path=/api; HttpOnly; SameSite=Lax; Max-Age=0${secure}`);
+      return sendJson(response, 200, { ok: true });
+    }
+
+    if (request.method === 'POST' && pathname === '/api/inventory/portal-auth') {
+      if (!jwtSecret) return sendJson(response, 503, { message: 'Autenticacion no configurada' });
+      const rateKey = `inv-portal:${ipAddress}`;
+      if (isLoginRateLimited(rateKey)) {
+        return sendJson(response, 429, { message: 'Demasiados intentos fallidos. Espera 15 minutos antes de volver a intentar.' });
+      }
+      const body = z.object({ code: z.string().trim().min(1).max(64) }).parse(await readBody(request));
+      const [settingRows] = await pool.query<RowDataPacket[]>(
+        "SELECT setting_key, setting_value FROM app_settings WHERE setting_key IN ('inventory.global_access_code_hash', 'inventory.global_code_version')",
+      );
+      const invMap = new Map(settingRows.map((r) => [String(r.setting_key), String(r.setting_value ?? '')]));
+      const hash = (invMap.get('inventory.global_access_code_hash') || '').trim();
+      const version = Number(invMap.get('inventory.global_code_version') || 1) || 1;
+      if (!hash) {
+        return sendJson(response, 403, { message: 'El código global de Inventario no ha sido configurado en Configuración del Sistema.' });
+      }
+      const valid = await bcrypt.compare(body.code, hash);
+      if (!valid) {
+        recordLoginFailure(rateKey);
+        return sendJson(response, 401, { message: 'Código de acceso incorrecto.' });
+      }
+      resetLoginAttempts(rateKey);
+      const token = jwt.sign(
+        { sub: 'inventory-portal', role: 'inventory_portal', scope: 'inventory_portal', sessionVersion: version },
+        jwtSecret,
+        { expiresIn: '24h' },
+      );
+      const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+      response.setHeader('Set-Cookie', `radar_inv_token=${token}; Path=/api; HttpOnly; SameSite=Lax; Max-Age=86400${secure}`);
+      void recordAuditLog(pool, {
+        action: 'LOGIN_SUCCESS',
+        resourceType: 'auth',
+        details: { role: 'inventory_portal', method: 'inventory_global_code' },
+        ipAddress,
+        userAgent: request.headers['user-agent'] || null,
+      });
+      return sendJson(response, 200, { ok: true, token });
+    }
+
     const PBX_MONITOR_READ_PATHS = new Set([
       '/api/pbx/calls/active',
       '/api/pbx/calls',
@@ -879,7 +956,19 @@ const server = createServer(async (request, response) => {
       !authenticatedClaims &&
       ((request.method === 'GET' && PBX_MONITOR_READ_PATHS.has(pathname)) || isMonitorCallAudioRoute) &&
       verifyPbxMonitorToken(request);
-    if (protectedPath && !authenticatedClaims && !hasMonitorAccess) {
+    const isInventoryPortalRoute =
+      (pathname === '/api/inventory' && (request.method === 'GET' || request.method === 'POST')) ||
+      (pathname === '/api/inventory/export.csv' && request.method === 'GET') ||
+      (/^\/api\/inventory\/\d+$/.test(pathname) && (request.method === 'GET' || request.method === 'PUT')) ||
+      (pathname === '/api/print-jobs' && (request.method === 'GET' || request.method === 'POST'));
+    const hasInventoryPortalAccess =
+      !authenticatedClaims &&
+      isInventoryPortalRoute &&
+      await verifyInventoryPortalToken(request);
+    const effectiveInventoryClaims: Claims | null = authenticatedClaims || (hasInventoryPortalAccess
+      ? { sub: 'inventory-portal', role: 'inventory_portal', email: 'inv@radar.local', scope: 'inventory_portal' }
+      : null);
+    if (protectedPath && !authenticatedClaims && !hasMonitorAccess && !hasInventoryPortalAccess) {
       return sendJson(response, 401, {
         message: rawClaimsRevoked ? 'Sesión no válida o revocada' : 'Autenticación requerida',
       });
@@ -898,9 +987,10 @@ const server = createServer(async (request, response) => {
         return sendJson(response, 403, { code: 'FINANCE_LOCKED', message: 'Desbloquea la boveda antes de acceder a respaldos, auditoria o administrar usuarios' });
       }
     }
-    if (authenticatedClaims?.sub && isUnsafeMethod(request.method)) {
+    const writeRateSub = authenticatedClaims?.sub || (hasInventoryPortalAccess ? `inv-portal:${ipAddress}` : null);
+    if (writeRateSub && isUnsafeMethod(request.method)) {
       const sensitive = pathname.startsWith('/api/auth/') || pathname.includes('/backup') || pathname === '/api/upload' || pathname.startsWith('/api/wasender/');
-      const retryAfter = rateLimit(`writes:${sensitive ? 'sensitive' : 'general'}:${authenticatedClaims.sub}`, sensitive ? 30 : 120, 60_000);
+      const retryAfter = rateLimit(`writes:${sensitive ? 'sensitive' : 'general'}:${writeRateSub}`, sensitive ? 30 : 120, 60_000);
       if (retryAfter) {
         response.setHeader('Retry-After', retryAfter);
         return sendJson(response, 429, { message: 'Demasiadas operaciones. Espera un minuto antes de continuar.' });
@@ -911,7 +1001,7 @@ const server = createServer(async (request, response) => {
     if (authenticatedClaims && await handleWorkflowRequest(request, response, pathname, authenticatedClaims, pool, broadcastRealtimeEvent)) return;
     if (authenticatedClaims && await handlePaymentRequest(request, response, pathname, authenticatedClaims, pool, broadcastRealtimeEvent)) return;
     if (authenticatedClaims && await handleAftersalesRequest(request, response, pathname, authenticatedClaims, pool, broadcastRealtimeEvent)) return;
-    if (authenticatedClaims && await handlePrintJobsUserRequest(request, response, pathname, authenticatedClaims, pool, broadcastRealtimeEvent)) return;
+    if (effectiveInventoryClaims && await handlePrintJobsUserRequest(request, response, pathname, effectiveInventoryClaims, pool, broadcastRealtimeEvent)) return;
     if (['POST', 'PUT', 'DELETE'].includes(request.method || '') && /^\/api\/(?:claims|refunds)(?:\/(?:REC-|REF-)?\d+)?$/.test(pathname)) {
       return sendJson(response, 409, { message: 'Gestiona la incidencia desde Garantía, reclamos y devoluciones de la orden. Actualiza la aplicación para usar el flujo verificable.' });
     }
@@ -4616,6 +4706,47 @@ const server = createServer(async (request, response) => {
       return sendJson(response, 200, { ok: true, hasGlobalCode: true });
     }
 
+    if (request.method === 'GET' && pathname === '/api/settings/inventory/access-code') {
+      if (!requireRoleOrPermission(response, authenticatedClaims, ['admin'], 'settings:manage')) return;
+      const [rows] = await pool.query<RowDataPacket[]>(
+        "SELECT setting_value FROM app_settings WHERE setting_key='inventory.global_access_code_hash' LIMIT 1",
+      );
+      return sendJson(response, 200, { hasGlobalCode: Boolean(rows[0]?.setting_value) });
+    }
+
+    if (request.method === 'PUT' && pathname === '/api/settings/inventory/access-code') {
+      if (!requireRoleOrPermission(response, authenticatedClaims, ['admin'], 'settings:manage')) return;
+      const body = z.object({ code: z.string().trim().max(64) }).parse(await readBody(request));
+      const updatedBy = Number(authenticatedClaims?.sub || 0) || null;
+      if (!body.code) {
+        await pool.execute("DELETE FROM app_settings WHERE setting_key='inventory.global_access_code_hash'");
+        await pool.execute(
+          `INSERT INTO app_settings (setting_key, setting_value, updated_by)
+           VALUES ('inventory.global_code_version', '2', ?)
+           ON DUPLICATE KEY UPDATE setting_value=CAST(CAST(setting_value AS UNSIGNED)+1 AS CHAR), updated_by=VALUES(updated_by)`,
+          [updatedBy],
+        );
+        return sendJson(response, 200, { ok: true, hasGlobalCode: false });
+      }
+      if (body.code.length < 4) {
+        return sendJson(response, 400, { message: 'El código global de Inventario debe tener al menos 4 caracteres.' });
+      }
+      const hash = await bcrypt.hash(body.code, 12);
+      await pool.execute(
+        `INSERT INTO app_settings (setting_key, setting_value, updated_by)
+         VALUES ('inventory.global_access_code_hash', ?, ?)
+         ON DUPLICATE KEY UPDATE setting_value=VALUES(setting_value), updated_by=VALUES(updated_by)`,
+        [hash, updatedBy],
+      );
+      await pool.execute(
+        `INSERT INTO app_settings (setting_key, setting_value, updated_by)
+         VALUES ('inventory.global_code_version', '2', ?)
+         ON DUPLICATE KEY UPDATE setting_value=CAST(CAST(setting_value AS UNSIGNED)+1 AS CHAR), updated_by=VALUES(updated_by)`,
+        [updatedBy],
+      );
+      return sendJson(response, 200, { ok: true, hasGlobalCode: true });
+    }
+
     if (request.method === 'GET' && pathname === '/api/settings/maintenance') {
       if (!requireRoleOrPermission(response, authenticatedClaims, ['admin'], 'settings:manage')) return;
       const [settings, storage, vps] = await Promise.all([
@@ -5640,7 +5771,7 @@ const server = createServer(async (request, response) => {
     // INVENTORY (HOLD & STOCK PARTS)
     // ==========================================
     if (request.method === 'GET' && pathname === '/api/inventory/export.csv') {
-      if (!requireRole(response, authenticatedClaims, 'admin', 'operator')) return;
+      if (!requireRole(response, effectiveInventoryClaims, 'admin', 'operator', 'inventory_portal')) return;
       const url = new URL(request.url || '/', 'http://localhost');
       const filters = z.object({
         query: z.string().max(500),
@@ -5658,23 +5789,23 @@ const server = createServer(async (request, response) => {
         'Content-Disposition': `attachment; filename="inventario-${new Date().toISOString().slice(0, 10)}.csv"`,
         'Cache-Control': 'no-store',
       });
-      response.end(inventoryCsv(parts, authenticatedClaims?.role === 'admin'));
+      response.end(inventoryCsv(parts, effectiveInventoryClaims?.role === 'admin'));
       return;
     }
     if (request.method === 'GET' && pathname === '/api/inventory') {
-      if (!requireRole(response, authenticatedClaims, ...INVENTORY_READ_ROLES)) return;
+      if (!requireRole(response, effectiveInventoryClaims, ...INVENTORY_READ_ROLES)) return;
       const [rows] = await pool.query<RowDataPacket[]>(`
         SELECT * FROM inventory_parts
         WHERE deleted_at IS NULL
         ORDER BY created_at DESC
       `);
-      return sendJson(response, 200, rows.map(row => inventoryForRole(row, authenticatedClaims?.role)));
+      return sendJson(response, 200, rows.map(row => inventoryForRole(row, effectiveInventoryClaims?.role)));
     }
 
     if (request.method === 'POST' && pathname === '/api/inventory') {
-      if (!requireRole(response, authenticatedClaims, 'admin', 'operator', 'vendedor_yarda')) return;
+      if (!requireRole(response, effectiveInventoryClaims, 'admin', 'operator', 'vendedor_yarda', 'inventory_portal')) return;
       const payload = inventoryPartSchema.parse(await readBody(request));
-      if (payload.cost !== undefined && !requireRole(response, authenticatedClaims, 'admin')) return;
+      if (payload.cost !== undefined && !requireRole(response, effectiveInventoryClaims, 'admin')) return;
       const isSold = (payload.status || 'disponible').toLowerCase() === 'vendido';
       const soldAtValue = payload.soldAt !== undefined
         ? (payload.soldAt ? new Date(payload.soldAt) : null)
@@ -5704,23 +5835,23 @@ const server = createServer(async (request, response) => {
 
       const [createdRows] = await pool.query<RowDataPacket[]>('SELECT * FROM inventory_parts WHERE id = ?', [result.insertId]);
       broadcastRealtimeEvent('inventory:updated', { partId: result.insertId });
-      return sendJson(response, 201, inventoryForRole(createdRows[0], authenticatedClaims?.role));
+      return sendJson(response, 201, inventoryForRole(createdRows[0], effectiveInventoryClaims?.role));
     }
 
     const inventoryIdMatch = pathname.match(/^\/api\/inventory\/(\d+)$/);
     if (inventoryIdMatch && request.method === 'GET') {
-      if (!requireRole(response, authenticatedClaims, ...INVENTORY_READ_ROLES)) return;
+      if (!requireRole(response, effectiveInventoryClaims, ...INVENTORY_READ_ROLES)) return;
       const partId = Number(inventoryIdMatch[1]);
       const [rows] = await pool.query<RowDataPacket[]>('SELECT * FROM inventory_parts WHERE id = ? AND deleted_at IS NULL', [partId]);
       if (rows.length === 0) return sendJson(response, 404, { message: 'Pieza de inventario no encontrada' });
-      return sendJson(response, 200, inventoryForRole(rows[0], authenticatedClaims?.role));
+      return sendJson(response, 200, inventoryForRole(rows[0], effectiveInventoryClaims?.role));
     }
 
     if (inventoryIdMatch && request.method === 'PUT') {
-      if (!requireRole(response, authenticatedClaims, 'admin', 'operator', 'vendedor_yarda')) return;
+      if (!requireRole(response, effectiveInventoryClaims, 'admin', 'operator', 'vendedor_yarda', 'inventory_portal')) return;
       const partId = Number(inventoryIdMatch[1]);
       const payload = inventoryPartUpdateSchema.parse(await readBody(request));
-      if (payload.cost !== undefined && !requireRole(response, authenticatedClaims, 'admin')) return;
+      if (payload.cost !== undefined && !requireRole(response, effectiveInventoryClaims, 'admin')) return;
       const [linked] = await pool.query<RowDataPacket[]>(
         "SELECT id FROM orders WHERE inventory_part_id=? AND deleted_at IS NULL AND status NOT IN ('Cancelado','Reembolsado') LIMIT 1", [partId],
       );
@@ -5766,7 +5897,7 @@ const server = createServer(async (request, response) => {
 
       const [updatedRows] = await pool.query<RowDataPacket[]>('SELECT * FROM inventory_parts WHERE id = ?', [partId]);
       broadcastRealtimeEvent('inventory:updated', { partId });
-      return sendJson(response, 200, inventoryForRole(updatedRows[0], authenticatedClaims?.role));
+      return sendJson(response, 200, inventoryForRole(updatedRows[0], effectiveInventoryClaims?.role));
     }
 
     if (inventoryIdMatch && request.method === 'DELETE') {

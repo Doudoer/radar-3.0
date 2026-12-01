@@ -41,7 +41,13 @@ export const apiFetch = async (path: string, options: RequestInit = {}) => {
     throw new Error('El servidor se está actualizando o no respondió a tiempo. Por favor espera unos segundos y vuelve a intentar.');
   }
 
-  if (response.status === 401 && !cleanPath.startsWith('/auth/login') && cleanPath !== '/auth/pin-login') {
+  if (
+    response.status === 401
+    && !cleanPath.startsWith('/auth/login')
+    && cleanPath !== '/auth/pin-login'
+    && cleanPath !== '/pbx/monitor-auth'
+    && cleanPath !== '/inventory/portal-auth'
+  ) {
     sessionStorage.removeItem('radar_authenticated');
     window.dispatchEvent(new CustomEvent('radar:unauthorized'));
   }
