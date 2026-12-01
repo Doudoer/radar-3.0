@@ -1,16 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import QRCode from 'qrcode';
 import { Icon } from './Icon';
 import { useFeedback } from './FeedbackProvider';
 import { useDialogAccessibility } from '../hooks/useDialogAccessibility';
 import {
+  parseThermalLabelSpec,
   printJobsApi,
+  serializeThermalLabelSpec,
   type CreatePrintJobPayload,
   type PrinterConfigStatus,
   type PrintJob,
   type PrintJobCounts,
   type PrintJobStatus,
+  type ThermalLabelSpec,
 } from '../services/printJobsApi';
 
 export interface PrintLabelButtonProps {
@@ -70,119 +72,96 @@ export interface ThermalLabelData {
   job_id?: number | null;
 }
 
-const resolveLabelQrContent = (data: ThermalLabelData): string => {
-  const raw = String(data.qr_data || '').trim();
-  if (raw) return raw;
-  return JSON.stringify({
-    jobId: data.job_id ?? undefined,
-    orderId: data.order_id ?? null,
-    pieza: data.pieza,
-    vin: data.vin || null,
-    ubicacion: data.ubicacion || null,
-  });
+const getSpecMeta = (spec: ThermalLabelSpec) => {
+  const isTransmission = spec.partType.toLowerCase().includes('transm');
+  const isMotor = spec.partType.toLowerCase().includes('motor') || spec.partType.toLowerCase().includes('engine');
+  const detailLabel = isMotor ? 'TAMAÑO MOTOR' : isTransmission ? 'TRANSMISIÓN' : 'ESPECIFICACIÓN';
+  const detailValue = isMotor
+    ? (spec.engineSize || 'N/A')
+    : isTransmission
+      ? (spec.transmissionType || 'AT / MT')
+      : (spec.engineSize || spec.transmissionType || 'N/A');
+  return { isTransmission, isMotor, detailLabel, detailValue };
 };
 
-const resolveLabelHeader = (data: ThermalLabelData): string => {
-  const directCode = String(data.order_code || '').trim();
-  if (directCode) return `RADAR  ·  ${directCode}`;
-  const raw = String(data.qr_data || '').trim();
-  if (raw) {
-    try {
-      const parsed = JSON.parse(raw) as { code?: string; inventoryPartId?: string };
-      if (parsed.code) return `RADAR  ·  ${parsed.code}`;
-      if (parsed.inventoryPartId) return `RADAR  ·  INV-${parsed.inventoryPartId}`;
-    } catch {
-      // ignore non-JSON qr_data
-    }
-  }
-  if (data.job_id) return `RADAR  ·  ETQ #${data.job_id}`;
-  return 'RADAR  ·  ETQ #PREVIEW';
-};
-
-export const ThermalLabelPreview: React.FC<{ data: ThermalLabelData }> = ({ data }) => {
-  const [qrUrl, setQrUrl] = useState<string>('');
-  const [qrFailed, setQrFailed] = useState(false);
-
-  const qrContent = useMemo(() => resolveLabelQrContent(data), [data]);
-  const headerText = useMemo(() => resolveLabelHeader(data), [data]);
-  const piezaText = String(data.pieza || 'Sin descripción').trim();
-  const vinText = String(data.vin || '').trim() || 'N/A';
-  const ubicText = String(data.ubicacion || '').trim()
-    ? `UBIC: ${String(data.ubicacion).trim()}`
-    : 'UBIC: SIN ASIGNAR';
-
-  useEffect(() => {
-    let active = true;
-    setQrFailed(false);
-    QRCode.toDataURL(qrContent, {
-      errorCorrectionLevel: 'M',
-      width: 230,
-      margin: 2,
-      color: { dark: '#000000', light: '#ffffff' },
-    })
-      .then((url) => {
-        if (active) setQrUrl(url);
-      })
-      .catch(() => {
-        if (active) setQrFailed(true);
-      });
-    return () => {
-      active = false;
-    };
-  }, [qrContent]);
+export const ThermalLabelPreview: React.FC<{ data: ThermalLabelData; specOverride?: ThermalLabelSpec }> = ({
+  data,
+  specOverride,
+}) => {
+  const spec = useMemo(() => specOverride || parseThermalLabelSpec(data), [data, specOverride]);
+  const { detailLabel, detailValue } = getSpecMeta(spec);
+  const vehicleTitle = (spec.vehicle || data.pieza || 'Sin descripción').toUpperCase();
+  const partTypeDisplay = (spec.partType || 'Motor').toUpperCase();
+  const vinDisplay = spec.vin || 'N/A';
+  const ubicDisplay = spec.ubicacion || 'SIN ASIGNAR';
+  const notesDisplay = spec.notes || '—';
 
   return (
     <div
       data-testid="thermal-label-preview"
-      className="mx-auto w-full max-w-[540px] rounded-lg border-2 border-dashed border-slate-300 bg-white p-3 sm:p-4 text-black shadow-[0_12px_32px_rgba(0,0,0,0.28)] select-text"
-      style={{ fontFamily: 'Arial, Helvetica, sans-serif' }}
+      className="mx-auto w-full max-w-[560px] rounded-lg border-2 border-dashed border-slate-300 bg-white p-4 sm:p-5 shadow-[0_12px_32px_rgba(0,0,0,0.28)] select-text"
+      style={{ fontFamily: 'Arial, Helvetica, sans-serif', backgroundColor: '#ffffff', color: '#000000' }}
     >
-      <div className="flex items-stretch gap-3 sm:gap-4">
-        {/* Columna izquierda: QR (proporción exacta 230px / 696px ≈ 33%) */}
-        <div className="flex w-[124px] sm:w-[168px] shrink-0 items-center justify-center">
-          {qrUrl ? (
-            <img
-              src={qrUrl}
-              alt={`Código QR para ${piezaText}`}
-              className="h-[124px] w-[124px] sm:h-[168px] sm:w-[168px] object-contain"
-              style={{ imageRendering: 'pixelated' }}
-            />
-          ) : (
-            <div className="flex h-[124px] w-[124px] sm:h-[168px] sm:w-[168px] items-center justify-center border border-slate-300 bg-slate-50 text-[11px] font-bold text-slate-500 text-center px-2">
-              {qrFailed ? 'QR no disponible' : 'Generando QR…'}
-            </div>
-          )}
+      {/* 1. Año, Marca, Modelo */}
+      <div
+        className="border-b-[3px] border-black pb-2 text-[22px] sm:text-[28px] font-black leading-[1.1] tracking-tight break-words"
+        style={{ color: '#000000', borderColor: '#000000' }}
+      >
+        {vehicleTitle}
+      </div>
+
+      {/* 2. Tipo de pieza + Tamaño del motor / AT-MT */}
+      <div
+        className="grid grid-cols-2 border-b-2 border-black py-2.5 gap-3"
+        style={{ borderColor: '#000000' }}
+      >
+        <div className="min-w-0 pr-2 border-r-2 border-black" style={{ borderColor: '#000000' }}>
+          <span className="block text-[10px] sm:text-[11px] font-extrabold uppercase tracking-wider" style={{ color: '#000000' }}>
+            TIPO DE PIEZA
+          </span>
+          <span className="mt-0.5 block text-[17px] sm:text-[21px] font-black leading-tight break-words" style={{ color: '#000000' }}>
+            {partTypeDisplay}
+          </span>
         </div>
-
-        {/* Línea divisoria vertical (2px negro) */}
-        <div className="w-[2px] shrink-0 bg-black" aria-hidden="true" />
-
-        {/* Bloque de texto a la derecha */}
-        <div className="flex min-w-0 flex-1 flex-col justify-between gap-2">
-          <div>
-            <div className="border-b-2 border-black pb-1 text-[11px] sm:text-[13px] font-extrabold tracking-wide text-black">
-              {headerText}
-            </div>
-
-            <p className="mt-1.5 text-[15px] sm:text-[20px] font-extrabold leading-[1.18] text-black line-clamp-3 break-words">
-              {piezaText}
-            </p>
-
-            <div className="mt-2">
-              <span className="block text-[10px] sm:text-[11px] font-extrabold uppercase tracking-wider text-black">
-                VIN:
-              </span>
-              <span className="block font-mono text-[12px] sm:text-[15px] font-semibold leading-tight text-black break-all">
-                {vinText}
-              </span>
-            </div>
-          </div>
-
-          {/* Recuadro destacado de Ubicación / Paleta (fondo negro, texto blanco) */}
-          <div className="mt-1 bg-black px-2.5 py-1.5 text-[14px] sm:text-[18px] font-extrabold leading-none text-white truncate">
-            {ubicText}
-          </div>
+        <div className="min-w-0 pl-1">
+          <span className="block text-[10px] sm:text-[11px] font-extrabold uppercase tracking-wider" style={{ color: '#000000' }}>
+            {detailLabel}
+          </span>
+          <span className="mt-0.5 block text-[17px] sm:text-[21px] font-black leading-tight break-words" style={{ color: '#000000' }}>
+            {detailValue}
+          </span>
         </div>
+      </div>
+
+      {/* 3. VIN */}
+      <div className="py-2.5 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+        <span className="text-[11px] sm:text-[12px] font-extrabold uppercase tracking-wider" style={{ color: '#000000' }}>
+          VIN:
+        </span>
+        <span className="font-mono text-[15px] sm:text-[19px] font-bold tracking-wide break-all" style={{ color: '#000000' }}>
+          {vinDisplay}
+        </span>
+      </div>
+
+      {/* 4. Fila / Paleta (caja negra, texto blanco puro) */}
+      <div
+        className="px-3 py-2 text-[17px] sm:text-[21px] font-black leading-tight tracking-wide truncate"
+        style={{ backgroundColor: '#000000', color: '#ffffff' }}
+      >
+        FILA / PALETA: {ubicDisplay}
+      </div>
+
+      {/* 5. Nota */}
+      <div
+        className="mt-2.5 border-2 border-black px-2.5 py-2"
+        style={{ borderColor: '#000000', backgroundColor: '#ffffff' }}
+      >
+        <span className="text-[10px] sm:text-[11px] font-extrabold uppercase tracking-wider" style={{ color: '#000000' }}>
+          NOTA:{' '}
+        </span>
+        <span className="text-[13px] sm:text-[15px] font-semibold leading-snug break-words" style={{ color: '#000000' }}>
+          {notesDisplay}
+        </span>
       </div>
     </div>
   );
@@ -192,7 +171,7 @@ interface LabelPreviewModalProps {
   open: boolean;
   onClose: () => void;
   data: ThermalLabelData;
-  onConfirmPrint?: () => Promise<void> | void;
+  onConfirmPrint?: (finalPayload: CreatePrintJobPayload) => Promise<void> | void;
   isSending?: boolean;
   onOpenQueue?: () => void;
   confirmLabel?: string;
@@ -210,22 +189,47 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
   const dialogRef = useRef<HTMLDivElement>(null);
   const [downloadingPng, setDownloadingPng] = useState(false);
 
+  const baseSpec = useMemo(() => parseThermalLabelSpec(data), [data]);
+  const [transOverride, setTransOverride] = useState<string>(baseSpec.transmissionType);
+  const [notesOverride, setNotesOverride] = useState<string>(baseSpec.notes);
+
+  useEffect(() => {
+    if (open) {
+      setTransOverride(baseSpec.transmissionType);
+      setNotesOverride(baseSpec.notes);
+    }
+  }, [open, baseSpec.transmissionType, baseSpec.notes]);
+
+  const effectiveSpec = useMemo<ThermalLabelSpec>(
+    () => ({
+      ...baseSpec,
+      transmissionType: transOverride.trim(),
+      notes: notesOverride.trim(),
+    }),
+    [baseSpec, transOverride, notesOverride],
+  );
+
+  const { isTransmission, detailLabel, detailValue } = getSpecMeta(effectiveSpec);
+
   useDialogAccessibility({ open, dialogRef, onEscape: onClose });
 
-  const qrContent = useMemo(() => resolveLabelQrContent(data), [data]);
-  const headerText = useMemo(() => resolveLabelHeader(data), [data]);
+  const buildFinalPayload = (): CreatePrintJobPayload => ({
+    order_id: data.order_id ?? null,
+    pieza: data.pieza,
+    vin: effectiveSpec.vin || null,
+    ubicacion: effectiveSpec.ubicacion || null,
+    qr_data: serializeThermalLabelSpec(effectiveSpec),
+  });
 
   const handleDownloadPng = async () => {
     if (downloadingPng || typeof document === 'undefined') return;
     setDownloadingPng(true);
     try {
       const LABEL_WIDTH = 696;
-      const PADDING_X = 20;
-      const PADDING_Y = 20;
-      const QR_BOX = 230;
-      const COLUMN_GAP = 24;
-      const textX = PADDING_X + QR_BOX + COLUMN_GAP;
-      const textMaxWidth = LABEL_WIDTH - textX - PADDING_X;
+      const PADDING_X = 24;
+      const PADDING_Y = 22;
+      const contentWidth = LABEL_WIDTH - PADDING_X * 2;
+      const halfWidth = Math.floor((contentWidth - 24) / 2);
 
       const wrapLines = (ctx: CanvasRenderingContext2D, text: string, maxWidth: number, maxLines: number): string[] => {
         const clean = String(text || '').replace(/\s+/g, ' ').trim();
@@ -266,99 +270,118 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
 
       const canvas = document.createElement('canvas');
       canvas.width = LABEL_WIDTH;
-      canvas.height = 800;
+      canvas.height = 900;
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
-      const piezaText = String(data.pieza || 'Sin descripción').trim();
-      const vinText = String(data.vin || '').trim() || 'N/A';
-      const ubicText = String(data.ubicacion || '').trim()
-        ? `UBIC: ${String(data.ubicacion).trim()}`
-        : 'UBIC: SIN ASIGNAR';
+      const vehicleTitle = (effectiveSpec.vehicle || data.pieza || 'Sin descripción').toUpperCase();
+      const partTypeDisplay = (effectiveSpec.partType || 'Motor').toUpperCase();
+      const vinDisplay = effectiveSpec.vin || 'N/A';
+      const ubicDisplay = `FILA / PALETA: ${effectiveSpec.ubicacion || 'SIN ASIGNAR'}`;
+      const noteText = effectiveSpec.notes ? `NOTA: ${effectiveSpec.notes}` : 'NOTA: —';
 
-      ctx.font = 'bold 34px Arial, Helvetica, sans-serif';
-      const piezaLines = wrapLines(ctx, piezaText, textMaxWidth, 3);
-      ctx.font = '26px Arial, Helvetica, sans-serif';
-      const vinLines = wrapLines(ctx, vinText, textMaxWidth, 2);
+      ctx.font = 'bold 42px Arial, Helvetica, sans-serif';
+      const vehicleLines = wrapLines(ctx, vehicleTitle, contentWidth, 2);
+      ctx.font = 'bold 28px monospace';
+      const vinLines = wrapLines(ctx, `VIN: ${vinDisplay}`, contentWidth, 2);
+      ctx.font = 'bold 24px Arial, Helvetica, sans-serif';
+      const noteLines = wrapLines(ctx, noteText, contentWidth - 24, 3);
 
-      const contentHeight = PADDING_Y + 32 + 10 + piezaLines.length * 40 + 12 + 24 + vinLines.length * 32 + 14 + 58 + PADDING_Y;
-      canvas.height = Math.max(280, contentHeight);
+      const totalHeight =
+        PADDING_Y +
+        vehicleLines.length * 48 +
+        14 + // thick rule
+        78 + // 2-col spec row
+        14 + // rule
+        vinLines.length * 36 +
+        14 +
+        58 + // black location bar
+        16 +
+        Math.max(48, noteLines.length * 30 + 20) +
+        PADDING_Y;
 
+      canvas.height = Math.max(300, totalHeight);
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-      // QR
-      const qrDataUrl = await QRCode.toDataURL(qrContent, {
-        errorCorrectionLevel: 'M',
-        width: QR_BOX,
-        margin: 2,
-        color: { dark: '#000000', light: '#ffffff' },
-      });
-      await new Promise<void>((resolve, reject) => {
-        const img = new Image();
-        img.onload = () => {
-          const qrY = Math.max(PADDING_Y, Math.floor((canvas.height - QR_BOX) / 2));
-          ctx.drawImage(img, PADDING_X, qrY, QR_BOX, QR_BOX);
-          resolve();
-        };
-        img.onerror = reject;
-        img.src = qrDataUrl;
-      });
-
-      // Vertical divider
-      const dividerX = PADDING_X + QR_BOX + Math.floor(COLUMN_GAP / 2);
-      ctx.strokeStyle = '#000000';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(dividerX, PADDING_Y);
-      ctx.lineTo(dividerX, canvas.height - PADDING_Y);
-      ctx.stroke();
-
-      // Header
       let y = PADDING_Y;
       ctx.fillStyle = '#000000';
+      ctx.strokeStyle = '#000000';
       ctx.textBaseline = 'top';
-      ctx.font = 'bold 22px Arial, Helvetica, sans-serif';
-      ctx.fillText(headerText, textX, y);
-      y += 30;
+
+      // 1. Año, Marca, Modelo
+      ctx.font = 'bold 42px Arial, Helvetica, sans-serif';
+      for (const line of vehicleLines) {
+        ctx.fillText(line, PADDING_X, y);
+        y += 48;
+      }
+      y += 4;
+      ctx.lineWidth = 4;
       ctx.beginPath();
-      ctx.moveTo(textX, y);
+      ctx.moveTo(PADDING_X, y);
       ctx.lineTo(LABEL_WIDTH - PADDING_X, y);
       ctx.stroke();
-      y += 10;
+      y += 14;
 
-      // Piece
-      ctx.font = 'bold 34px Arial, Helvetica, sans-serif';
-      for (const line of piezaLines) {
-        ctx.fillText(line, textX, y);
-        y += 40;
-      }
-      y += 10;
+      // 2. Tipo de pieza + Tamaño Motor / AT-MT
+      const specTop = y;
+      const midX = PADDING_X + halfWidth + 12;
+      ctx.font = 'bold 18px Arial, Helvetica, sans-serif';
+      ctx.fillText('TIPO DE PIEZA', PADDING_X, specTop);
+      ctx.fillText(detailLabel, midX + 14, specTop);
 
-      // VIN
-      ctx.font = 'bold 20px Arial, Helvetica, sans-serif';
-      ctx.fillText('VIN:', textX, y);
-      y += 24;
-      ctx.font = '26px Arial, Helvetica, sans-serif';
+      ctx.font = 'bold 32px Arial, Helvetica, sans-serif';
+      const leftType = wrapLines(ctx, partTypeDisplay, halfWidth, 1)[0] || partTypeDisplay;
+      const rightSpec = wrapLines(ctx, detailValue, halfWidth, 1)[0] || detailValue;
+      ctx.fillText(leftType, PADDING_X, specTop + 26);
+      ctx.fillText(rightSpec, midX + 14, specTop + 26);
+
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(midX, specTop);
+      ctx.lineTo(midX, specTop + 66);
+      ctx.stroke();
+
+      y = specTop + 74;
+      ctx.beginPath();
+      ctx.moveTo(PADDING_X, y);
+      ctx.lineTo(LABEL_WIDTH - PADDING_X, y);
+      ctx.stroke();
+      y += 14;
+
+      // 3. VIN
+      ctx.font = 'bold 28px monospace';
       for (const line of vinLines) {
-        ctx.fillText(line, textX, y);
-        y += 32;
+        ctx.fillText(line, PADDING_X, y);
+        y += 36;
       }
-      y += 12;
+      y += 10;
 
-      // Location box
+      // 4. Fila / Paleta (caja negra + texto blanco)
       ctx.fillStyle = '#000000';
-      ctx.fillRect(textX, y, LABEL_WIDTH - PADDING_X - textX, 48);
+      ctx.fillRect(PADDING_X, y, contentWidth, 54);
       ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 30px Arial, Helvetica, sans-serif';
-      const locLines = wrapLines(ctx, ubicText, textMaxWidth - 20, 1);
-      if (locLines[0]) {
-        ctx.fillText(locLines[0], textX + 12, y + 9);
+      ctx.font = 'bold 32px Arial, Helvetica, sans-serif';
+      const locLine = wrapLines(ctx, ubicDisplay, contentWidth - 24, 1)[0] || ubicDisplay;
+      ctx.fillText(locLine, PADDING_X + 14, y + 11);
+      y += 68;
+
+      // 5. Nota
+      const noteBoxHeight = Math.max(48, noteLines.length * 30 + 18);
+      ctx.strokeStyle = '#000000';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(PADDING_X, y, contentWidth, noteBoxHeight);
+      ctx.fillStyle = '#000000';
+      ctx.font = 'bold 24px Arial, Helvetica, sans-serif';
+      let ny = y + 10;
+      for (const line of noteLines) {
+        ctx.fillText(line, PADDING_X + 12, ny);
+        ny += 30;
       }
 
       const link = document.createElement('a');
       link.href = canvas.toDataURL('image/png');
-      const slug = (data.ubicacion || data.order_code || 'etiqueta').replace(/[^a-zA-Z0-9_-]+/g, '-');
+      const slug = (effectiveSpec.ubicacion || effectiveSpec.vehicle || 'etiqueta').replace(/[^a-zA-Z0-9_-]+/g, '-');
       link.download = `etiqueta-${slug}.png`;
       document.body.appendChild(link);
       link.click();
@@ -383,20 +406,20 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
         aria-modal="true"
         aria-labelledby="radar-label-preview-title"
         tabIndex={-1}
-        className="flex max-h-[90dvh] w-full sm:max-w-2xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-[var(--border-color)] bg-[var(--bg-card)] text-[var(--text-primary)] outline-none shadow-2xl"
+        className="flex max-h-[92dvh] w-full sm:max-w-2xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-[var(--border-color)] bg-[var(--bg-card)] text-[var(--text-primary)] outline-none shadow-2xl"
       >
         {/* Header */}
         <div className="flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-card)] px-4 py-3.5 sm:px-5">
           <div className="flex items-center gap-2.5 min-w-0">
             <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[var(--border-color)] bg-[var(--bg-card-subtle)] text-[var(--brand)]">
-              <Icon name="qr_code_2" size={20} />
+              <Icon name="label" size={20} />
             </span>
             <div className="min-w-0">
               <h2 id="radar-label-preview-title" className="truncate text-sm font-bold text-[var(--text-heading)]">
                 Vista Previa de Etiqueta Térmica
               </h2>
               <p className="text-[11px] text-[var(--text-secondary)]">
-                Brother QL-800 · Rollo continuo 62 mm (696 px · corte automático)
+                Brother QL-800 · Rollo continuo 62 mm (696 px · Sin QR · corte automático)
               </p>
             </div>
           </div>
@@ -413,7 +436,7 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
 
         {/* Thermal Sticker Preview Stage */}
         <div className="flex-1 overflow-y-auto bg-[var(--bg-primary)] px-4 py-5 sm:px-6 sm:py-6 space-y-4">
-          <div className="flex items-center justify-between text-[11px] font-mono text-[var(--text-secondary)] max-w-[540px] mx-auto">
+          <div className="flex items-center justify-between text-[11px] font-mono text-[var(--text-secondary)] max-w-[560px] mx-auto">
             <span className="inline-flex items-center gap-1.5">
               <Icon name="straighten" size={14} />
               <span>Ancho: 62 mm (696 px)</span>
@@ -421,16 +444,50 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
             <span>B/N Térmico Directo</span>
           </div>
 
-          <ThermalLabelPreview data={data} />
+          <ThermalLabelPreview data={data} specOverride={effectiveSpec} />
 
-          <div className="max-w-[540px] mx-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3.5 py-2.5 text-[11px] text-[var(--text-secondary)] space-y-1">
-            <div className="flex items-center gap-1.5 font-bold text-[var(--text-primary)]">
-              <Icon name="qr_code_scanner" size={14} className="text-[var(--brand)]" />
-              <span>Contenido codificado en el QR:</span>
-            </div>
-            <p className="font-mono text-[10.5px] break-all text-[var(--text-secondary)]">
-              {qrContent}
-            </p>
+          {/* Quick adjustments before printing (AT/MT for Transmission & Note) */}
+          <div className="max-w-[560px] mx-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-3.5 space-y-3">
+            {isTransmission && (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-[var(--text-primary)]">
+                  Tipo de transmisión en etiqueta:
+                </span>
+                <div className="inline-flex items-center gap-1.5">
+                  {(['AT', 'MT'] as const).map((mode) => {
+                    const isActive = transOverride.toUpperCase().startsWith(mode);
+                    return (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => setTransOverride(mode)}
+                        className={`rounded-lg border px-3 py-1 text-xs font-black transition-colors cursor-pointer ${
+                          isActive
+                            ? 'border-[var(--brand-solid)] bg-[var(--brand-solid)] !text-white'
+                            : 'border-[var(--border-color)] bg-[var(--bg-card-subtle)] text-[var(--text-primary)] hover:border-[var(--border-hover)]'
+                        }`}
+                      >
+                        {mode === 'AT' ? 'AT (Automática)' : 'MT (Manual)'}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <label className="block space-y-1">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                Nota en etiqueta (opcional)
+              </span>
+              <input
+                type="text"
+                maxLength={240}
+                value={notesOverride}
+                onChange={(e) => setNotesOverride(e.target.value)}
+                placeholder="Ej. Probado, completo, detalles para patio…"
+                className="w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)] px-3 py-2 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--brand-solid)]"
+              />
+            </label>
           </div>
         </div>
 
@@ -473,7 +530,7 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
             {onConfirmPrint && (
               <button
                 type="button"
-                onClick={() => { void onConfirmPrint(); }}
+                onClick={() => { void onConfirmPrint(buildFinalPayload()); }}
                 disabled={isSending}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--brand-solid)] px-4 py-2 text-xs font-bold !text-white transition-colors hover:bg-[var(--brand-hover)] disabled:opacity-50 cursor-pointer"
               >
@@ -862,9 +919,14 @@ export const PrintQueueModal: React.FC<PrintQueueModalProps> = ({
           }}
           isSending={reprintingId === previewJob.id}
           confirmLabel="Reimprimir en Brother QL-800"
-          onConfirmPrint={async () => {
+          onConfirmPrint={async (finalPayload) => {
             const target = previewJob;
-            await handleReprint(target);
+            await handleReprint({
+              ...target,
+              vin: finalPayload.vin ?? target.vin,
+              ubicacion: finalPayload.ubicacion ?? target.ubicacion,
+              qr_data: finalPayload.qr_data ?? target.qr_data,
+            });
             setPreviewJob(null);
           }}
         />
@@ -892,11 +954,11 @@ export const PrintLabelButton: React.FC<PrintLabelButtonProps> = ({
     setIsPreviewOpen(true);
   };
 
-  const handleConfirmPrint = async () => {
+  const handleConfirmPrint = async (finalPayload: CreatePrintJobPayload) => {
     if (isSending) return;
     setIsSending(true);
     try {
-      const job = await printJobsApi.create(payload);
+      const job = await printJobsApi.create(finalPayload);
       toast({
         title: 'Etiqueta enviada a la impresora',
         message: `Trabajo #${job.id} en cola para Brother QL-800.`,

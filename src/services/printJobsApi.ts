@@ -56,58 +56,208 @@ const parseErrorMessage = async (response: Response, fallback: string): Promise<
   return fallback;
 };
 
+export interface ThermalLabelSpec {
+  year: string;
+  brand: string;
+  model: string;
+  vehicle: string;
+  partType: string;
+  engineSize: string;
+  transmissionType: string;
+  vin: string;
+  ubicacion: string;
+  notes: string;
+}
+
+const normalizePartType = (raw?: string | null): string => {
+  const clean = String(raw || '').trim();
+  const lower = clean.toLowerCase();
+  if (lower.includes('transm')) return 'Transmisión';
+  if (lower.includes('motor') || lower.includes('engine')) return 'Motor';
+  return clean || 'Motor';
+};
+
+export const detectTransmissionMode = (...sources: Array<string | null | undefined>): string => {
+  const combined = sources
+    .map((s) => String(s || '').trim())
+    .filter(Boolean)
+    .join(' ');
+  if (!combined) return '';
+  if (/\b(MT|M\/T|MANUAL|EST[AÁ]NDAR|STANDARD)\b/i.test(combined)) return 'MT';
+  if (/\b(AT|A\/T|AUT(?:OM[AÁ]TICA|OMATIC)?|AUTO|CVT|DCT)\b/i.test(combined)) return 'AT';
+  return '';
+};
+
+export const extractEngineSize = (...sources: Array<string | null | undefined>): string => {
+  const combined = sources
+    .map((s) => String(s || '').trim())
+    .filter(Boolean)
+    .join(' ');
+  if (!combined) return '';
+  const match = combined.match(/\b(\d\.\d\s*L(?:\s*(?:V\d+|I\d+|H\d+|TURBO|ECOBOOST|TDI|HEMI|DOHC|SOHC|HYBRID))?)\b/i);
+  return match ? match[1].replace(/\s+/g, ' ').trim() : '';
+};
+
+export const parseThermalLabelSpec = (input: {
+  pieza?: string | null;
+  vin?: string | null;
+  ubicacion?: string | null;
+  qr_data?: string | null;
+}): ThermalLabelSpec => {
+  let meta: Record<string, unknown> = {};
+  const raw = String(input.qr_data || '').trim();
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        meta = parsed as Record<string, unknown>;
+      }
+    } catch {
+      // ignore non-JSON metadata
+    }
+  }
+
+  const str = (key: string) => String(meta[key] ?? '').trim();
+  const year = str('year');
+  const brand = str('brand');
+  const model = str('model');
+  const vehicleFromParts = [year, brand, model].filter(Boolean).join(' ');
+  const vehicle = str('vehicle') || vehicleFromParts || String(input.pieza || 'Sin descripción').trim();
+  const partType = normalizePartType(str('partType') || String(input.pieza || ''));
+  const isTransmission = partType.toLowerCase().includes('transm');
+  const engineSize = str('engineSize') || (!isTransmission ? extractEngineSize(str('engineSpecs'), input.pieza) : '');
+  const transmissionType =
+    str('transmissionType') ||
+    (isTransmission ? detectTransmissionMode(str('engineSpecs'), str('notes'), input.pieza) || str('engineSpecs') : '');
+  const vin = String(input.vin || str('vin') || '').trim();
+  const ubicacion = String(input.ubicacion || str('ubicacion') || '').trim();
+  const notes = str('notes');
+
+  return {
+    year,
+    brand,
+    model,
+    vehicle,
+    partType,
+    engineSize,
+    transmissionType,
+    vin,
+    ubicacion,
+    notes,
+  };
+};
+
+export const serializeThermalLabelSpec = (spec: ThermalLabelSpec): string => {
+  const payload: Record<string, string> = {
+    format: 'label_v2',
+  };
+  if (spec.year) payload.year = spec.year;
+  if (spec.brand) payload.brand = spec.brand;
+  if (spec.model) payload.model = spec.model;
+  if (spec.vehicle) payload.vehicle = spec.vehicle;
+  if (spec.partType) payload.partType = spec.partType;
+  if (spec.engineSize) payload.engineSize = spec.engineSize;
+  if (spec.transmissionType) payload.transmissionType = spec.transmissionType;
+  if (spec.vin) payload.vin = spec.vin;
+  if (spec.ubicacion) payload.ubicacion = spec.ubicacion;
+  if (spec.notes) payload.notes = spec.notes.slice(0, 600);
+  return JSON.stringify(payload).slice(0, 1950);
+};
+
 export const buildOrderPrintPayload = (order: Order): CreatePrintJobPayload => {
   const numericOrderId = Number(order.id);
   const orderId = Number.isInteger(numericOrderId) && numericOrderId > 0 ? numericOrderId : null;
-  const vehicleSummary = [order.vehicle?.year || '', order.vehicle?.make || '', order.vehicle?.model || '']
-    .map((part) => String(part).trim())
-    .filter(Boolean)
-    .join(' ');
-  const mainPart = String(order.mainPart || 'Pieza').trim();
-  const pieza = (vehicleSummary ? `${mainPart} · ${vehicleSummary}` : mainPart).slice(0, 150);
-  const vin = order.vehicle?.vin ? order.vehicle.vin.trim().slice(0, 50) : null;
+  const linked = order.inventoryAvailability?.linkedPart;
+  const year = String(order.vehicle?.year || linked?.year || '').trim();
+  const brand = String(order.vehicle?.make || linked?.brand || '').trim();
+  const model = String(order.vehicle?.model || linked?.model || '').trim();
+  const vehicleSummary = [year, brand, model].filter(Boolean).join(' ');
+  const mainPart = String(order.mainPart || linked?.partType || 'Pieza').trim();
+  const partType = normalizePartType(linked?.partType || mainPart);
+  const isTransmission = partType.toLowerCase().includes('transm');
+  const engineSize = !isTransmission
+    ? (linked?.engineSpecs?.trim() || extractEngineSize(order.vehicle?.trim, order.notes, mainPart))
+    : '';
+  const transmissionType = isTransmission
+    ? (detectTransmissionMode(order.vehicle?.transmission, linked?.engineSpecs, order.notes, mainPart) ||
+      String(order.vehicle?.transmission || linked?.engineSpecs || '').trim())
+    : '';
+  const pieza = (vehicleSummary ? `${partType} · ${vehicleSummary}` : mainPart).slice(0, 150);
+  const vin = (order.vehicle?.vin || linked?.vin || '').trim().slice(0, 50) || null;
   const rawLocation =
-    order.inventoryAvailability?.linkedPart?.palletNumber ||
+    linked?.palletNumber ||
     order.stockNumber ||
     order.code ||
     '';
   const ubicacion = rawLocation.trim() ? rawLocation.trim().slice(0, 50) : null;
-  const qrPayload: Record<string, string> = {
+  const notes = String(order.notes || linked?.notes || '').trim().slice(0, 600);
+
+  const labelMeta: Record<string, string> = {
+    format: 'label_v2',
     orderId: String(order.id),
     code: String(order.code || ''),
+    year,
+    brand,
+    model,
+    vehicle: vehicleSummary || mainPart,
+    partType,
   };
-  if (vin) qrPayload.vin = vin;
-  if (ubicacion) qrPayload.ubicacion = ubicacion;
+  if (engineSize) labelMeta.engineSize = engineSize;
+  if (transmissionType) labelMeta.transmissionType = transmissionType;
+  if (vin) labelMeta.vin = vin;
+  if (ubicacion) labelMeta.ubicacion = ubicacion;
+  if (notes) labelMeta.notes = notes;
 
   return {
     order_id: orderId,
     pieza,
     vin,
     ubicacion,
-    qr_data: JSON.stringify(qrPayload),
+    qr_data: JSON.stringify(labelMeta).slice(0, 1950),
   };
 };
 
 export const buildInventoryPrintPayload = (part: InventoryPart): CreatePrintJobPayload => {
-  const pieza = [part.partType, part.year, part.brand, part.model, part.engineSpecs]
-    .map((item) => String(item || '').trim())
+  const year = String(part.year || '').trim();
+  const brand = String(part.brand || '').trim();
+  const model = String(part.model || '').trim();
+  const vehicle = [year, brand, model].filter(Boolean).join(' ');
+  const partType = normalizePartType(part.partType);
+  const isTransmission = partType.toLowerCase().includes('transm');
+  const rawSpecs = String(part.engineSpecs || '').trim();
+  const engineSize = !isTransmission ? rawSpecs : '';
+  const detectedTrans = isTransmission ? detectTransmissionMode(rawSpecs, part.notes) : '';
+  const transmissionType = isTransmission ? (detectedTrans || rawSpecs) : '';
+  const pieza = [partType, vehicle, rawSpecs]
     .filter(Boolean)
     .join(' ')
     .slice(0, 150) || `Pieza #${part.id}`;
   const vin = part.vin ? part.vin.trim().slice(0, 50) : null;
-  const ubicacion = (part.palletNumber?.trim() || `INV-${part.id}`).slice(0, 50);
-  const qrPayload: Record<string, string> = {
+  const ubicacion = part.palletNumber?.trim() ? part.palletNumber.trim().slice(0, 50) : null;
+  const notes = String(part.notes || '').trim().slice(0, 600);
+
+  const labelMeta: Record<string, string> = {
+    format: 'label_v2',
     inventoryPartId: String(part.id),
-    ubicacion,
+    year,
+    brand,
+    model,
+    vehicle: vehicle || `Pieza #${part.id}`,
+    partType,
   };
-  if (vin) qrPayload.vin = vin;
+  if (engineSize) labelMeta.engineSize = engineSize;
+  if (transmissionType) labelMeta.transmissionType = transmissionType;
+  if (rawSpecs) labelMeta.engineSpecs = rawSpecs;
+  if (vin) labelMeta.vin = vin;
+  if (ubicacion) labelMeta.ubicacion = ubicacion;
+  if (notes) labelMeta.notes = notes;
 
   return {
     order_id: null,
     pieza,
     vin,
     ubicacion,
-    qr_data: JSON.stringify(qrPayload),
+    qr_data: JSON.stringify(labelMeta).slice(0, 1950),
   };
 };
 

@@ -19,7 +19,6 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-import qrcode
 import requests
 from dotenv import load_dotenv
 from PIL import Image, ImageDraw, ImageFont
@@ -29,11 +28,7 @@ if not hasattr(Image, "ANTIALIAS") and hasattr(Image, "Resampling"):
     Image.ANTIALIAS = Image.Resampling.LANCZOS  # type: ignore[attr-defined]
 
 LABEL_WIDTH_PX = 696
-MIN_LABEL_HEIGHT_PX = 280
-PADDING_X = 20
-PADDING_Y = 20
-QR_BOX_PX = 230
-COLUMN_GAP_PX = 24
+MIN_LABEL_HEIGHT_PX = 300
 
 logging.basicConfig(
     level=logging.INFO,
@@ -180,109 +175,152 @@ def _wrap_text(
     return lines
 
 
-def _build_qr_image(qr_content: str, size_px: int) -> Image.Image:
-    qr = qrcode.QRCode(
-        version=None,
-        error_correction=qrcode.constants.ERROR_CORRECT_M,
-        box_size=8,
-        border=2,
-    )
-    qr.add_data(qr_content)
-    qr.make(fit=True)
-    img = qr.make_image(fill_color="black", back_color="white").convert("RGB")
-    return img.resize((size_px, size_px), Image.Resampling.NEAREST)
+def _parse_label_meta(job: dict[str, Any]) -> dict[str, str]:
+    raw = str(job.get("qr_data") or "").strip()
+    meta: dict[str, Any] = {}
+    if raw:
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                meta = parsed
+        except (ValueError, TypeError):
+            meta = {}
+
+    def _s(key: str) -> str:
+        return str(meta.get(key) or "").strip()
+
+    pieza = str(job.get("pieza") or "Sin descripción").strip()
+    year = _s("year")
+    brand = _s("brand")
+    model = _s("model")
+    vehicle = _s("vehicle") or " ".join(p for p in [year, brand, model] if p).strip() or pieza
+
+    raw_part_type = _s("partType") or pieza
+    lower_type = raw_part_type.lower()
+    if "transm" in lower_type:
+        part_type = "Transmisión"
+    elif "motor" in lower_type or "engine" in lower_type:
+        part_type = "Motor"
+    else:
+        part_type = raw_part_type or "Motor"
+
+    is_trans = "transm" in part_type.lower()
+    engine_size = _s("engineSize") or ("" if is_trans else _s("engineSpecs"))
+    trans_type = _s("transmissionType") or (_s("engineSpecs") if is_trans else "")
+    vin = str(job.get("vin") or _s("vin") or "").strip()
+    ubicacion = str(job.get("ubicacion") or _s("ubicacion") or "").strip()
+    notes = _s("notes")
+
+    return {
+        "vehicle": vehicle,
+        "part_type": part_type,
+        "engine_size": engine_size,
+        "transmission_type": trans_type,
+        "vin": vin,
+        "ubicacion": ubicacion,
+        "notes": notes,
+    }
 
 
 def render_label_image(job: dict[str, Any]) -> Image.Image:
-    """Genera una imagen RGB de 696px de ancho lista para rollo continuo de 62mm."""
-    pieza = str(job.get("pieza") or "Sin descripción").strip()
-    vin = str(job.get("vin") or "").strip()
-    ubicacion = str(job.get("ubicacion") or "").strip()
-    order_code = str(job.get("order_code") or "").strip()
-    job_id = job.get("id", "")
+    """Genera una imagen RGB de 696px de ancho sin QR para rollo continuo de 62mm."""
+    meta = _parse_label_meta(job)
+    vehicle_title = meta["vehicle"].upper()
+    part_type = meta["part_type"].upper()
+    is_trans = "TRANSM" in part_type
+    is_motor = "MOTOR" in part_type or "ENGINE" in part_type
 
-    qr_raw = str(job.get("qr_data") or "").strip()
-    if not qr_raw:
-        qr_raw = json.dumps(
-            {
-                "jobId": job_id,
-                "orderId": job.get("order_id"),
-                "pieza": pieza,
-                "vin": vin or None,
-                "ubicacion": ubicacion or None,
-            },
-            ensure_ascii=False,
-        )
+    detail_label = "TAMAÑO MOTOR" if is_motor else ("TRANSMISIÓN" if is_trans else "ESPECIFICACIÓN")
+    if is_motor:
+        detail_value = meta["engine_size"] or "N/A"
+    elif is_trans:
+        detail_value = meta["transmission_type"] or "AT / MT"
+    else:
+        detail_value = meta["engine_size"] or meta["transmission_type"] or "N/A"
 
-    font_header = _load_ttf_font(22, bold=True)
-    font_title = _load_ttf_font(34, bold=True)
-    font_label = _load_ttf_font(20, bold=True)
-    font_value = _load_ttf_font(26, bold=False)
-    font_location = _load_ttf_font(30, bold=True)
+    vin_text = f"VIN: {meta['vin'] or 'N/A'}"
+    loc_text = f"FILA / PALETA: {meta['ubicacion'] or 'SIN ASIGNAR'}"
+    note_text = f"NOTA: {meta['notes']}" if meta["notes"] else "NOTA: —"
 
-    text_x = PADDING_X + QR_BOX_PX + COLUMN_GAP_PX
-    text_max_width = LABEL_WIDTH_PX - text_x - PADDING_X
+    pad_x = 24
+    pad_y = 22
+    content_width = LABEL_WIDTH_PX - (pad_x * 2)
+    half_width = (content_width - 24) // 2
 
-    # Medir texto sobre un lienzo temporal
-    scratch = Image.new("RGB", (LABEL_WIDTH_PX, 800), "white")
+    font_vehicle = _load_ttf_font(42, bold=True)
+    font_label = _load_ttf_font(18, bold=True)
+    font_spec = _load_ttf_font(32, bold=True)
+    font_vin = _load_ttf_font(28, bold=True)
+    font_location = _load_ttf_font(32, bold=True)
+    font_note = _load_ttf_font(24, bold=True)
+
+    scratch = Image.new("RGB", (LABEL_WIDTH_PX, 900), "white")
     scratch_draw = ImageDraw.Draw(scratch)
 
-    pieza_lines = _wrap_text(scratch_draw, pieza, font_title, text_max_width, max_lines=3)
-    vin_lines = _wrap_text(scratch_draw, vin or "N/A", font_value, text_max_width, max_lines=2)
+    vehicle_lines = _wrap_text(scratch_draw, vehicle_title, font_vehicle, content_width, max_lines=2)
+    vin_lines = _wrap_text(scratch_draw, vin_text, font_vin, content_width, max_lines=2)
+    note_lines = _wrap_text(scratch_draw, note_text, font_note, content_width - 24, max_lines=3)
+    note_box_h = max(48, len(note_lines) * 30 + 18)
 
-    cursor_y = PADDING_Y
-    cursor_y += 32  # Cabecera RADAR / código orden
-    cursor_y += 10  # Separador
-    cursor_y += len(pieza_lines) * 40 + 12
-    cursor_y += 24 + len(vin_lines) * 32 + 14
-    cursor_y += 58  # Caja de ubicación
-
-    label_height = max(MIN_LABEL_HEIGHT_PX, cursor_y + PADDING_Y)
+    total_height = (
+        pad_y
+        + len(vehicle_lines) * 48
+        + 18
+        + 78
+        + 14
+        + len(vin_lines) * 36
+        + 10
+        + 68
+        + note_box_h
+        + pad_y
+    )
+    label_height = max(300, total_height)
     canvas = Image.new("RGB", (LABEL_WIDTH_PX, label_height), "white")
     draw = ImageDraw.Draw(canvas)
 
-    # QR centrado verticalmente a la izquierda
-    qr_img = _build_qr_image(qr_raw, QR_BOX_PX)
-    qr_y = max(PADDING_Y, (label_height - QR_BOX_PX) // 2)
-    canvas.paste(qr_img, (PADDING_X, qr_y))
+    # 1. Año, Marca, Modelo
+    y = pad_y
+    for line in vehicle_lines:
+        draw.text((pad_x, y), line, fill="black", font=font_vehicle)
+        y += 48
+    y += 4
+    draw.line([(pad_x, y), (LABEL_WIDTH_PX - pad_x, y)], fill="black", width=4)
+    y += 14
 
-    # Línea divisoria vertical
-    divider_x = PADDING_X + QR_BOX_PX + (COLUMN_GAP_PX // 2)
-    draw.line([(divider_x, PADDING_Y), (divider_x, label_height - PADDING_Y)], fill="black", width=2)
+    # 2. Tipo de pieza + Tamaño de motor / AT-MT
+    spec_top = y
+    mid_x = pad_x + half_width + 12
+    draw.text((pad_x, spec_top), "TIPO DE PIEZA", fill="black", font=font_label)
+    draw.text((mid_x + 14, spec_top), detail_label, fill="black", font=font_label)
 
-    # Bloque de texto a la derecha
-    y = PADDING_Y
-    header_text = f"RADAR  ·  {order_code}" if order_code else f"RADAR  ·  ETQ #{job_id}"
-    draw.text((text_x, y), header_text, fill="black", font=font_header)
-    y += 30
-    draw.line([(text_x, y), (LABEL_WIDTH_PX - PADDING_X, y)], fill="black", width=2)
-    y += 10
+    left_type = (_wrap_text(draw, part_type, font_spec, half_width, max_lines=1) or [part_type])[0]
+    right_spec = (_wrap_text(draw, detail_value, font_spec, half_width, max_lines=1) or [detail_value])[0]
+    draw.text((pad_x, spec_top + 26), left_type, fill="black", font=font_spec)
+    draw.text((mid_x + 14, spec_top + 26), right_spec, fill="black", font=font_spec)
 
-    for line in pieza_lines:
-        draw.text((text_x, y), line, fill="black", font=font_title)
-        y += 40
-    y += 10
+    draw.line([(mid_x, spec_top), (mid_x, spec_top + 66)], fill="black", width=2)
+    y = spec_top + 74
+    draw.line([(pad_x, y), (LABEL_WIDTH_PX - pad_x, y)], fill="black", width=2)
+    y += 14
 
-    draw.text((text_x, y), "VIN:", fill="black", font=font_label)
-    y += 24
+    # 3. VIN
     for line in vin_lines:
-        draw.text((text_x, y), line, fill="black", font=font_value)
-        y += 32
-    y += 12
+        draw.text((pad_x, y), line, fill="black", font=font_vin)
+        y += 36
+    y += 10
 
-    # Recuadro destacado de Ubicación / Paleta
-    loc_text = f"UBIC: {ubicacion}" if ubicacion else "UBIC: SIN ASIGNAR"
-    loc_lines = _wrap_text(draw, loc_text, font_location, text_max_width - 20, max_lines=1)
-    box_top = y
-    box_bottom = y + 48
-    draw.rectangle(
-        [(text_x, box_top), (LABEL_WIDTH_PX - PADDING_X, box_bottom)],
-        fill="black",
-        outline="black",
-        width=2,
-    )
-    if loc_lines:
-        draw.text((text_x + 12, box_top + 7), loc_lines[0], fill="white", font=font_location)
+    # 4. Fila / Paleta (caja negra + texto blanco)
+    draw.rectangle([(pad_x, y), (LABEL_WIDTH_PX - pad_x, y + 54)], fill="black", outline="black", width=2)
+    loc_line = (_wrap_text(draw, loc_text, font_location, content_width - 24, max_lines=1) or [loc_text])[0]
+    draw.text((pad_x + 14, y + 10), loc_line, fill="white", font=font_location)
+    y += 68
+
+    # 5. Nota
+    draw.rectangle([(pad_x, y), (LABEL_WIDTH_PX - pad_x, y + note_box_h)], fill="white", outline="black", width=2)
+    ny = y + 10
+    for line in note_lines:
+        draw.text((pad_x + 12, ny), line, fill="black", font=font_note)
+        ny += 30
 
     return canvas
 

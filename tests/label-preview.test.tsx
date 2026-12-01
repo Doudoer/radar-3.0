@@ -2,43 +2,77 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { ThermalLabelPreview } from '../src/components/PrintLabelButton';
+import { buildInventoryPrintPayload } from '../src/services/printJobsApi';
 
-describe('ThermalLabelPreview (Brother QL-800 62mm)', () => {
-  it('renders inventory label with header, piece, VIN, and location box', () => {
-    const html = renderToStaticMarkup(
-      <ThermalLabelPreview
-        data={{
-          order_id: null,
-          pieza: 'Motor 2021 Ford F-150 3.5L',
-          vin: '1FTFW1E80MFA12345',
-          ubicacion: 'P-14',
-          qr_data: JSON.stringify({ inventoryPartId: '42', ubicacion: 'P-14' }),
-        }}
-      />,
-    );
+describe('ThermalLabelPreview (62mm Sin QR)', () => {
+  it('renders Motor label with Year/Make/Model, Motor type, Engine size, VIN, Fila/Paleta, Note and NO QR', () => {
+    const payload = buildInventoryPrintPayload({
+      id: '38',
+      year: '1999',
+      brand: 'Toyota',
+      model: 'Camry',
+      partType: 'Motor',
+      engineSpecs: '2.2L',
+      vin: '4T1BG22K3XU123456',
+      palletNumber: 'Fila 2 / Paleta 6',
+      notes: 'Motor probado, completo con arnés',
+    });
 
-    expect(html).toContain('RADAR  ·  INV-42');
-    expect(html).toContain('Motor 2021 Ford F-150 3.5L');
-    expect(html).toContain('1FTFW1E80MFA12345');
-    expect(html).toContain('UBIC: P-14');
+    const html = renderToStaticMarkup(<ThermalLabelPreview data={payload} />);
+
+    expect(html).toContain('1999 TOYOTA CAMRY');
+    expect(html).toContain('TIPO DE PIEZA');
+    expect(html).toContain('MOTOR');
+    expect(html).toContain('TAMAÑO MOTOR');
+    expect(html).toContain('2.2L');
+    expect(html).toContain('4T1BG22K3XU123456');
+    expect(html).toContain('FILA / PALETA: Fila 2 / Paleta 6');
+    expect(html).toContain('Motor probado, completo con arnés');
+    expect(html).not.toContain('Código QR');
+    expect(html).not.toContain('<img');
   });
 
-  it('renders order label with order code and default fallbacks when VIN/location are empty', () => {
-    const html = renderToStaticMarkup(
-      <ThermalLabelPreview
-        data={{
-          order_id: 10,
-          order_code: 'ORD-2026-099',
-          pieza: 'Transmisión 2019 Toyota Camry',
-          vin: null,
-          ubicacion: null,
-        }}
-      />,
-    );
+  it('renders Transmission label with AT/MT spec instead of engine size', () => {
+    const payload = buildInventoryPrintPayload({
+      id: '51',
+      year: '2018',
+      brand: 'Honda',
+      model: 'Civic',
+      partType: 'Transmisión',
+      engineSpecs: 'AT FWD',
+      vin: '2HGFC2F59JH512345',
+      palletNumber: 'B-12',
+      notes: 'Revisada sin fugas',
+    });
 
-    expect(html).toContain('RADAR  ·  ORD-2026-099');
-    expect(html).toContain('Transmisión 2019 Toyota Camry');
-    expect(html).toContain('N/A');
-    expect(html).toContain('UBIC: SIN ASIGNAR');
+    const html = renderToStaticMarkup(<ThermalLabelPreview data={payload} />);
+
+    expect(html).toContain('2018 HONDA CIVIC');
+    expect(html).toContain('TRANSMISIÓN');
+    expect(html).toContain('>AT<');
+    expect(html).toContain('2HGFC2F59JH512345');
+    expect(html).toContain('FILA / PALETA: B-12');
+    expect(html).toContain('Revisada sin fugas');
+    expect(html).not.toContain('TAMAÑO MOTOR');
+    expect(html).not.toContain('<img');
+  });
+
+  it('detects MT for manual transmission labels', () => {
+    const payload = buildInventoryPrintPayload({
+      id: '52',
+      year: '2016',
+      brand: 'Subaru',
+      model: 'WRX',
+      partType: 'Transmisión',
+      engineSpecs: 'Manual 6 velocidades',
+      vin: 'JF1VA1A60G9801234',
+      palletNumber: 'A-4',
+      notes: '',
+    });
+
+    const html = renderToStaticMarkup(<ThermalLabelPreview data={payload} />);
+    expect(html).toContain('2016 SUBARU WRX');
+    expect(html).toContain('>MT<');
+    expect(html).toContain('FILA / PALETA: A-4');
   });
 });
