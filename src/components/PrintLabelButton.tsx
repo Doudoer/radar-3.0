@@ -167,6 +167,211 @@ export const ThermalLabelPreview: React.FC<{ data: ThermalLabelData; specOverrid
   );
 };
 
+export type LabelPrinterMode = 'remote' | 'device';
+
+export const LABEL_PRINTER_MODES: ReadonlyArray<{
+  id: LabelPrinterMode;
+  title: string;
+  subtitle: string;
+  icon: string;
+}> = [
+  {
+    id: 'remote',
+    title: 'Impresora Remota',
+    subtitle: 'Brother QL-800 configurada',
+    icon: 'print',
+  },
+  {
+    id: 'device',
+    title: 'Impresora del Teléfono',
+    subtitle: 'AirPrint · Android · Wi-Fi / BT',
+    icon: 'smartphone',
+  },
+];
+
+const PRINTER_MODE_STORAGE_KEY = 'radar_label_printer_mode';
+
+export const readSavedPrinterMode = (): LabelPrinterMode => {
+  if (typeof window === 'undefined') return 'remote';
+  try {
+    return window.localStorage.getItem(PRINTER_MODE_STORAGE_KEY) === 'device' ? 'device' : 'remote';
+  } catch {
+    return 'remote';
+  }
+};
+
+export const savePrinterMode = (mode: LabelPrinterMode) => {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(PRINTER_MODE_STORAGE_KEY, mode);
+  } catch {
+    // ignore private browsing quota errors
+  }
+};
+
+export const renderThermalLabelCanvas = (
+  effectiveSpec: ThermalLabelSpec,
+  fallbackTitle?: string,
+): HTMLCanvasElement | null => {
+  if (typeof document === 'undefined') return null;
+  const LABEL_WIDTH = 696;
+  const PADDING_X = 24;
+  const PADDING_Y = 22;
+  const contentWidth = LABEL_WIDTH - PADDING_X * 2;
+  const halfWidth = Math.floor((contentWidth - 24) / 2);
+  const { detailLabel, detailValue } = getSpecMeta(effectiveSpec);
+
+  const wrapLines = (ctx: CanvasRenderingContext2D, text: string, maxWidth: number, maxLines: number): string[] => {
+    const clean = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!clean) return [];
+    const words = clean.split(' ');
+    const lines: string[] = [];
+    let current = '';
+    for (const word of words) {
+      const candidate = current ? `${current} ${word}` : word;
+      if (ctx.measureText(candidate).width <= maxWidth) {
+        current = candidate;
+      } else {
+        if (current) {
+          lines.push(current);
+          if (lines.length >= maxLines) break;
+          current = word;
+        } else {
+          let chunk = '';
+          for (const ch of word) {
+            if (ctx.measureText(chunk + ch).width <= maxWidth) chunk += ch;
+            else {
+              if (chunk) lines.push(chunk);
+              if (lines.length >= maxLines) break;
+              chunk = ch;
+            }
+          }
+          current = chunk;
+        }
+      }
+      if (lines.length >= maxLines) {
+        current = '';
+        break;
+      }
+    }
+    if (current && lines.length < maxLines) lines.push(current);
+    return lines;
+  };
+
+  const canvas = document.createElement('canvas');
+  canvas.width = LABEL_WIDTH;
+  canvas.height = 900;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const vehicleTitle = (effectiveSpec.vehicle || fallbackTitle || 'Sin descripción').toUpperCase();
+  const partTypeDisplay = (effectiveSpec.partType || 'Motor').toUpperCase();
+  const vinDisplay = effectiveSpec.vin || 'N/A';
+  const ubicDisplay = `FILA / PALETA: ${effectiveSpec.ubicacion || 'SIN ASIGNAR'}`;
+  const noteText = effectiveSpec.notes ? `NOTA: ${effectiveSpec.notes}` : 'NOTA: —';
+
+  ctx.font = 'bold 42px Arial, Helvetica, sans-serif';
+  const vehicleLines = wrapLines(ctx, vehicleTitle, contentWidth, 2);
+  ctx.font = 'bold 28px monospace';
+  const vinLines = wrapLines(ctx, `VIN: ${vinDisplay}`, contentWidth, 2);
+  ctx.font = 'bold 24px Arial, Helvetica, sans-serif';
+  const noteLines = wrapLines(ctx, noteText, contentWidth - 24, 3);
+
+  const totalHeight =
+    PADDING_Y +
+    vehicleLines.length * 48 +
+    14 +
+    78 +
+    14 +
+    vinLines.length * 36 +
+    14 +
+    58 +
+    16 +
+    Math.max(48, noteLines.length * 30 + 20) +
+    PADDING_Y;
+
+  canvas.height = Math.max(300, totalHeight);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  let y = PADDING_Y;
+  ctx.fillStyle = '#000000';
+  ctx.strokeStyle = '#000000';
+  ctx.textBaseline = 'top';
+
+  // 1. Año, Marca, Modelo
+  ctx.font = 'bold 42px Arial, Helvetica, sans-serif';
+  for (const line of vehicleLines) {
+    ctx.fillText(line, PADDING_X, y);
+    y += 48;
+  }
+  y += 4;
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(PADDING_X, y);
+  ctx.lineTo(LABEL_WIDTH - PADDING_X, y);
+  ctx.stroke();
+  y += 14;
+
+  // 2. Tipo de pieza + Tamaño Motor / AT-MT
+  const specTop = y;
+  const midX = PADDING_X + halfWidth + 12;
+  ctx.font = 'bold 18px Arial, Helvetica, sans-serif';
+  ctx.fillText('TIPO DE PIEZA', PADDING_X, specTop);
+  ctx.fillText(detailLabel, midX + 14, specTop);
+
+  ctx.font = 'bold 32px Arial, Helvetica, sans-serif';
+  const leftType = wrapLines(ctx, partTypeDisplay, halfWidth, 1)[0] || partTypeDisplay;
+  const rightSpec = wrapLines(ctx, detailValue, halfWidth, 1)[0] || detailValue;
+  ctx.fillText(leftType, PADDING_X, specTop + 26);
+  ctx.fillText(rightSpec, midX + 14, specTop + 26);
+
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(midX, specTop);
+  ctx.lineTo(midX, specTop + 66);
+  ctx.stroke();
+
+  y = specTop + 74;
+  ctx.beginPath();
+  ctx.moveTo(PADDING_X, y);
+  ctx.lineTo(LABEL_WIDTH - PADDING_X, y);
+  ctx.stroke();
+  y += 14;
+
+  // 3. VIN
+  ctx.font = 'bold 28px monospace';
+  for (const line of vinLines) {
+    ctx.fillText(line, PADDING_X, y);
+    y += 36;
+  }
+  y += 10;
+
+  // 4. Fila / Paleta (caja negra + texto blanco)
+  ctx.fillStyle = '#000000';
+  ctx.fillRect(PADDING_X, y, contentWidth, 54);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 32px Arial, Helvetica, sans-serif';
+  const locLine = wrapLines(ctx, ubicDisplay, contentWidth - 24, 1)[0] || ubicDisplay;
+  ctx.fillText(locLine, PADDING_X + 14, y + 11);
+  y += 68;
+
+  // 5. Nota
+  const noteBoxHeight = Math.max(48, noteLines.length * 30 + 18);
+  ctx.strokeStyle = '#000000';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(PADDING_X, y, contentWidth, noteBoxHeight);
+  ctx.fillStyle = '#000000';
+  ctx.font = 'bold 24px Arial, Helvetica, sans-serif';
+  let ny = y + 10;
+  for (const line of noteLines) {
+    ctx.fillText(line, PADDING_X + 12, ny);
+    ny += 30;
+  }
+
+  return canvas;
+};
+
 interface LabelPreviewModalProps {
   open: boolean;
   onClose: () => void;
@@ -184,10 +389,14 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
   onConfirmPrint,
   isSending = false,
   onOpenQueue,
-  confirmLabel = 'Imprimir en Brother QL-800',
+  confirmLabel = 'Imprimir en Remota (QL-800)',
 }) => {
+  const { toast } = useFeedback();
   const dialogRef = useRef<HTMLDivElement>(null);
   const [downloadingPng, setDownloadingPng] = useState(false);
+  const [printingDevice, setPrintingDevice] = useState(false);
+  const [sharingApp, setSharingApp] = useState(false);
+  const [printerMode, setPrinterMode] = useState<LabelPrinterMode>(() => readSavedPrinterMode());
 
   const baseSpec = useMemo(() => parseThermalLabelSpec(data), [data]);
   const [transOverride, setTransOverride] = useState<string>(baseSpec.transmissionType);
@@ -197,6 +406,7 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
     if (open) {
       setTransOverride(baseSpec.transmissionType);
       setNotesOverride(baseSpec.notes);
+      setPrinterMode(readSavedPrinterMode());
     }
   }, [open, baseSpec.transmissionType, baseSpec.notes]);
 
@@ -209,9 +419,14 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
     [baseSpec, transOverride, notesOverride],
   );
 
-  const { isTransmission, detailLabel, detailValue } = getSpecMeta(effectiveSpec);
+  const { isTransmission } = getSpecMeta(effectiveSpec);
 
   useDialogAccessibility({ open, dialogRef, onEscape: onClose });
+
+  const selectPrinterMode = (mode: LabelPrinterMode) => {
+    setPrinterMode(mode);
+    savePrinterMode(mode);
+  };
 
   const buildFinalPayload = (): CreatePrintJobPayload => ({
     order_id: data.order_id ?? null,
@@ -221,173 +436,153 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
     qr_data: serializeThermalLabelSpec(effectiveSpec),
   });
 
+  const buildFileSlug = () =>
+    (effectiveSpec.ubicacion || effectiveSpec.vehicle || 'etiqueta').replace(/[^a-zA-Z0-9_-]+/g, '-');
+
   const handleDownloadPng = async () => {
     if (downloadingPng || typeof document === 'undefined') return;
     setDownloadingPng(true);
     try {
-      const LABEL_WIDTH = 696;
-      const PADDING_X = 24;
-      const PADDING_Y = 22;
-      const contentWidth = LABEL_WIDTH - PADDING_X * 2;
-      const halfWidth = Math.floor((contentWidth - 24) / 2);
-
-      const wrapLines = (ctx: CanvasRenderingContext2D, text: string, maxWidth: number, maxLines: number): string[] => {
-        const clean = String(text || '').replace(/\s+/g, ' ').trim();
-        if (!clean) return [];
-        const words = clean.split(' ');
-        const lines: string[] = [];
-        let current = '';
-        for (const word of words) {
-          const candidate = current ? `${current} ${word}` : word;
-          if (ctx.measureText(candidate).width <= maxWidth) {
-            current = candidate;
-          } else {
-            if (current) {
-              lines.push(current);
-              if (lines.length >= maxLines) break;
-              current = word;
-            } else {
-              let chunk = '';
-              for (const ch of word) {
-                if (ctx.measureText(chunk + ch).width <= maxWidth) chunk += ch;
-                else {
-                  if (chunk) lines.push(chunk);
-                  if (lines.length >= maxLines) break;
-                  chunk = ch;
-                }
-              }
-              current = chunk;
-            }
-          }
-          if (lines.length >= maxLines) {
-            current = '';
-            break;
-          }
-        }
-        if (current && lines.length < maxLines) lines.push(current);
-        return lines;
-      };
-
-      const canvas = document.createElement('canvas');
-      canvas.width = LABEL_WIDTH;
-      canvas.height = 900;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-
-      const vehicleTitle = (effectiveSpec.vehicle || data.pieza || 'Sin descripción').toUpperCase();
-      const partTypeDisplay = (effectiveSpec.partType || 'Motor').toUpperCase();
-      const vinDisplay = effectiveSpec.vin || 'N/A';
-      const ubicDisplay = `FILA / PALETA: ${effectiveSpec.ubicacion || 'SIN ASIGNAR'}`;
-      const noteText = effectiveSpec.notes ? `NOTA: ${effectiveSpec.notes}` : 'NOTA: —';
-
-      ctx.font = 'bold 42px Arial, Helvetica, sans-serif';
-      const vehicleLines = wrapLines(ctx, vehicleTitle, contentWidth, 2);
-      ctx.font = 'bold 28px monospace';
-      const vinLines = wrapLines(ctx, `VIN: ${vinDisplay}`, contentWidth, 2);
-      ctx.font = 'bold 24px Arial, Helvetica, sans-serif';
-      const noteLines = wrapLines(ctx, noteText, contentWidth - 24, 3);
-
-      const totalHeight =
-        PADDING_Y +
-        vehicleLines.length * 48 +
-        14 + // thick rule
-        78 + // 2-col spec row
-        14 + // rule
-        vinLines.length * 36 +
-        14 +
-        58 + // black location bar
-        16 +
-        Math.max(48, noteLines.length * 30 + 20) +
-        PADDING_Y;
-
-      canvas.height = Math.max(300, totalHeight);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-      let y = PADDING_Y;
-      ctx.fillStyle = '#000000';
-      ctx.strokeStyle = '#000000';
-      ctx.textBaseline = 'top';
-
-      // 1. Año, Marca, Modelo
-      ctx.font = 'bold 42px Arial, Helvetica, sans-serif';
-      for (const line of vehicleLines) {
-        ctx.fillText(line, PADDING_X, y);
-        y += 48;
-      }
-      y += 4;
-      ctx.lineWidth = 4;
-      ctx.beginPath();
-      ctx.moveTo(PADDING_X, y);
-      ctx.lineTo(LABEL_WIDTH - PADDING_X, y);
-      ctx.stroke();
-      y += 14;
-
-      // 2. Tipo de pieza + Tamaño Motor / AT-MT
-      const specTop = y;
-      const midX = PADDING_X + halfWidth + 12;
-      ctx.font = 'bold 18px Arial, Helvetica, sans-serif';
-      ctx.fillText('TIPO DE PIEZA', PADDING_X, specTop);
-      ctx.fillText(detailLabel, midX + 14, specTop);
-
-      ctx.font = 'bold 32px Arial, Helvetica, sans-serif';
-      const leftType = wrapLines(ctx, partTypeDisplay, halfWidth, 1)[0] || partTypeDisplay;
-      const rightSpec = wrapLines(ctx, detailValue, halfWidth, 1)[0] || detailValue;
-      ctx.fillText(leftType, PADDING_X, specTop + 26);
-      ctx.fillText(rightSpec, midX + 14, specTop + 26);
-
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(midX, specTop);
-      ctx.lineTo(midX, specTop + 66);
-      ctx.stroke();
-
-      y = specTop + 74;
-      ctx.beginPath();
-      ctx.moveTo(PADDING_X, y);
-      ctx.lineTo(LABEL_WIDTH - PADDING_X, y);
-      ctx.stroke();
-      y += 14;
-
-      // 3. VIN
-      ctx.font = 'bold 28px monospace';
-      for (const line of vinLines) {
-        ctx.fillText(line, PADDING_X, y);
-        y += 36;
-      }
-      y += 10;
-
-      // 4. Fila / Paleta (caja negra + texto blanco)
-      ctx.fillStyle = '#000000';
-      ctx.fillRect(PADDING_X, y, contentWidth, 54);
-      ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 32px Arial, Helvetica, sans-serif';
-      const locLine = wrapLines(ctx, ubicDisplay, contentWidth - 24, 1)[0] || ubicDisplay;
-      ctx.fillText(locLine, PADDING_X + 14, y + 11);
-      y += 68;
-
-      // 5. Nota
-      const noteBoxHeight = Math.max(48, noteLines.length * 30 + 18);
-      ctx.strokeStyle = '#000000';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(PADDING_X, y, contentWidth, noteBoxHeight);
-      ctx.fillStyle = '#000000';
-      ctx.font = 'bold 24px Arial, Helvetica, sans-serif';
-      let ny = y + 10;
-      for (const line of noteLines) {
-        ctx.fillText(line, PADDING_X + 12, ny);
-        ny += 30;
-      }
-
+      const canvas = renderThermalLabelCanvas(effectiveSpec, data.pieza);
+      if (!canvas) return;
       const link = document.createElement('a');
       link.href = canvas.toDataURL('image/png');
-      const slug = (effectiveSpec.ubicacion || effectiveSpec.vehicle || 'etiqueta').replace(/[^a-zA-Z0-9_-]+/g, '-');
-      link.download = `etiqueta-${slug}.png`;
+      link.download = `etiqueta-${buildFileSlug()}.png`;
       document.body.appendChild(link);
       link.click();
       link.remove();
     } finally {
       setDownloadingPng(false);
+    }
+  };
+
+  // Opens native phone / OS printer selector (AirPrint on iOS, Android Print Service, Wi-Fi/USB on desktop)
+  const handlePrintOnPhone = async () => {
+    if (printingDevice || typeof document === 'undefined') return;
+    setPrintingDevice(true);
+    try {
+      const canvas = renderThermalLabelCanvas(effectiveSpec, data.pieza);
+      if (!canvas) throw new Error('No se pudo generar la imagen de la etiqueta.');
+      const dataUrl = canvas.toDataURL('image/png');
+
+      const iframe = document.createElement('iframe');
+      iframe.setAttribute('aria-hidden', 'true');
+      iframe.style.position = 'fixed';
+      iframe.style.left = '-9999px';
+      iframe.style.top = '0';
+      iframe.style.width = '696px';
+      iframe.style.height = `${Math.max(360, canvas.height)}px`;
+      iframe.style.border = '0';
+      iframe.style.opacity = '0';
+      iframe.style.pointerEvents = 'none';
+      document.body.appendChild(iframe);
+
+      const cleanup = () => {
+        window.setTimeout(() => {
+          iframe.remove();
+        }, 500);
+      };
+
+      const frameWin = iframe.contentWindow;
+      const frameDoc = frameWin?.document;
+      if (!frameWin || !frameDoc) {
+        iframe.remove();
+        throw new Error('Tu navegador bloqueó el diálogo de impresión.');
+      }
+
+      const heightMm = Math.max(26, Math.round((canvas.height / canvas.width) * 62));
+      frameDoc.open();
+      frameDoc.write(`<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Etiqueta RADAR</title>
+  <style>
+    @page { size: 62mm ${heightMm}mm; margin: 0; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { width: 62mm; background: #ffffff; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    img { display: block; width: 62mm; max-width: 100%; height: auto; }
+  </style>
+</head>
+<body>
+  <img id="radar-print-label" src="${dataUrl}" alt="Etiqueta RADAR" />
+</body>
+</html>`);
+      frameDoc.close();
+
+      await new Promise<void>((resolve) => {
+        const img = frameDoc.getElementById('radar-print-label') as HTMLImageElement | null;
+        if (!img || img.complete) {
+          resolve();
+          return;
+        }
+        img.onload = () => resolve();
+        img.onerror = () => resolve();
+      });
+
+      frameWin.onafterprint = cleanup;
+      window.setTimeout(cleanup, 60_000);
+      frameWin.focus();
+      frameWin.print();
+    } catch (error) {
+      toast({
+        title: 'No se pudo abrir la impresora del dispositivo',
+        message: error instanceof Error ? error.message : 'Intenta descargar el PNG o compartirlo a la app de tu impresora.',
+        tone: 'error',
+      });
+    } finally {
+      setPrintingDevice(false);
+    }
+  };
+
+  // Shares the exact 62mm PNG label directly to Bluetooth/Wi-Fi printer apps (Brother iPrint&Label, Niimbot, Phomemo, etc.)
+  const handleShareToPrinterApp = async () => {
+    if (sharingApp || typeof document === 'undefined') return;
+    setSharingApp(true);
+    try {
+      const canvas = renderThermalLabelCanvas(effectiveSpec, data.pieza);
+      if (!canvas) return;
+      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+      if (!blob) throw new Error('No se pudo generar el archivo PNG.');
+      const fileName = `etiqueta-${buildFileSlug()}.png`;
+      const file = new File([blob], fileName, { type: 'image/png' });
+
+      const nav = navigator as Navigator & {
+        canShare?: (shareData?: ShareData) => boolean;
+      };
+      if (typeof nav.share === 'function' && (!nav.canShare || nav.canShare({ files: [file] }))) {
+        await nav.share({
+          title: `Etiqueta ${effectiveSpec.vehicle || data.pieza}`,
+          files: [file],
+        });
+      } else {
+        // Clean fallback: download PNG so the user can open it in their printer app
+        const url = URL.createObjectURL(blob);
+        try {
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = fileName;
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+        toast({
+          title: 'Etiqueta descargada (PNG)',
+          message: 'Ábrela desde la app de tu impresora Bluetooth/Wi-Fi (ej. Brother iPrint&Label).',
+          tone: 'success',
+        });
+      }
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') return;
+      toast({
+        title: 'No se pudo compartir la etiqueta',
+        message: error instanceof Error ? error.message : 'Usa "Descargar PNG" para abrirla en tu impresora.',
+        tone: 'error',
+      });
+    } finally {
+      setSharingApp(false);
     }
   };
 
@@ -406,7 +601,7 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
         aria-modal="true"
         aria-labelledby="radar-label-preview-title"
         tabIndex={-1}
-        className="flex max-h-[92dvh] w-full sm:max-w-2xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-[var(--border-color)] bg-[var(--bg-card)] text-[var(--text-primary)] outline-none shadow-2xl"
+        className="flex max-h-[92dvh] w-full sm:max-w-2xl flex-col overflow-hidden rounded-t-3xl sm:rounded-2xl border border-[var(--border-color)] bg-[var(--bg-card)] text-[var(--text-primary)] outline-none shadow-2xl"
       >
         {/* Header */}
         <div className="flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-card)] px-4 py-3.5 sm:px-5">
@@ -419,7 +614,7 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
                 Vista Previa de Etiqueta Térmica
               </h2>
               <p className="text-[11px] text-[var(--text-secondary)]">
-                Brother QL-800 · Rollo continuo 62 mm (696 px · Sin QR · corte automático)
+                Rollo continuo 62 mm (696 px · Sin QR · Impresora Remota o del Teléfono)
               </p>
             </div>
           </div>
@@ -435,7 +630,7 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
         </div>
 
         {/* Thermal Sticker Preview Stage */}
-        <div className="flex-1 overflow-y-auto bg-[var(--bg-primary)] px-4 py-5 sm:px-6 sm:py-6 space-y-4">
+        <div className="flex-1 overflow-y-auto bg-[var(--bg-primary)] px-4 py-4 sm:px-6 sm:py-5 space-y-4">
           <div className="flex items-center justify-between text-[11px] font-mono text-[var(--text-secondary)] max-w-[560px] mx-auto">
             <span className="inline-flex items-center gap-1.5">
               <Icon name="straighten" size={14} />
@@ -446,8 +641,54 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
 
           <ThermalLabelPreview data={data} specOverride={effectiveSpec} />
 
+          {/* Printer Destination Selector (Remote QL-800 vs Phone / Device Printer) */}
+          <div className="max-w-[560px] mx-auto rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                Seleccionar impresora
+              </span>
+              <span className="text-[10.5px] font-semibold text-[var(--text-muted)]">
+                Se recuerda en este dispositivo
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Destino de impresión">
+              {LABEL_PRINTER_MODES.map((option) => {
+                const isSelected = printerMode === option.id;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={isSelected}
+                    onClick={() => selectPrinterMode(option.id)}
+                    className={`rounded-xl border p-2.5 text-left transition-all cursor-pointer flex items-start gap-2 ${
+                      isSelected
+                        ? 'border-[var(--brand-solid)] bg-[var(--brand-soft)] ring-1 ring-[var(--brand-solid)]/35'
+                        : 'border-[var(--border-color)] bg-[var(--bg-primary)] hover:border-[var(--border-hover)]'
+                    }`}
+                  >
+                    <Icon
+                      name={option.icon}
+                      size={18}
+                      className={isSelected ? 'text-[var(--brand)] shrink-0 mt-0.5' : 'text-[var(--text-secondary)] shrink-0 mt-0.5'}
+                    />
+                    <span className="min-w-0">
+                      <span className="block text-xs font-black text-[var(--text-heading)] leading-tight">
+                        {option.title}
+                      </span>
+                      <span className="block text-[10.5px] text-[var(--text-secondary)] mt-0.5 leading-tight">
+                        {option.subtitle}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {/* Quick adjustments before printing (AT/MT for Transmission & Note) */}
-          <div className="max-w-[560px] mx-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-3.5 space-y-3">
+          <div className="max-w-[560px] mx-auto rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-3.5 space-y-3">
             {isTransmission && (
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-bold text-[var(--text-primary)]">
@@ -461,7 +702,7 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
                         key={mode}
                         type="button"
                         onClick={() => setTransOverride(mode)}
-                        className={`rounded-lg border px-3 py-1 text-xs font-black transition-colors cursor-pointer ${
+                        className={`rounded-lg border px-3 py-1.5 text-xs font-black transition-colors cursor-pointer ${
                           isActive
                             ? 'border-[var(--brand-solid)] bg-[var(--brand-solid)] !text-white'
                             : 'border-[var(--border-color)] bg-[var(--bg-card-subtle)] text-[var(--text-primary)] hover:border-[var(--border-hover)]'
@@ -485,59 +726,86 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
                 value={notesOverride}
                 onChange={(e) => setNotesOverride(e.target.value)}
                 placeholder="Ej. Probado, completo, detalles para patio…"
-                className="w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)] px-3 py-2 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--brand-solid)]"
+                className="w-full h-10 rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)] px-3 text-[16px] sm:text-xs text-[var(--text-primary)] outline-none focus:border-[var(--brand-solid)]"
               />
             </label>
           </div>
         </div>
 
         {/* Footer Actions */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-card)] px-4 py-3.5 sm:px-5">
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => { void handleDownloadPng(); }}
-              disabled={downloadingPng}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-card-subtle)] px-3 py-2 text-xs font-bold text-[var(--text-primary)] transition-colors hover:border-[var(--border-hover)] cursor-pointer disabled:opacity-50"
-            >
-              <Icon name={downloadingPng ? 'sync' : 'download'} size={15} className={downloadingPng ? 'animate-spin' : ''} />
-              <span>Descargar PNG</span>
-            </button>
-
-            {onOpenQueue && (
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onOpenQueue();
-                }}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-card-subtle)] px-3 py-2 text-xs font-bold text-[var(--text-secondary)] transition-colors hover:border-[var(--border-hover)] hover:text-[var(--text-primary)] cursor-pointer"
-              >
-                <Icon name="queue" size={15} />
-                <span>Ver cola</span>
-              </button>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2 ml-auto">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-xl border border-[var(--border-subtle)] px-3.5 py-2 text-xs font-bold text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-            >
-              Cerrar
-            </button>
-            {onConfirmPrint && (
+        <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-card)] px-4 py-3 pb-[calc(0.875rem+env(safe-area-inset-bottom))] sm:px-5 space-y-2.5">
+          {/* Primary print action row */}
+          <div className="flex flex-wrap items-center gap-2">
+            {printerMode === 'remote' && onConfirmPrint ? (
               <button
                 type="button"
                 onClick={() => { void onConfirmPrint(buildFinalPayload()); }}
                 disabled={isSending}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--brand-solid)] px-4 py-2 text-xs font-bold !text-white transition-colors hover:bg-[var(--brand-hover)] disabled:opacity-50 cursor-pointer"
+                className="flex-1 min-w-[200px] h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--brand-solid)] px-4 text-xs sm:text-sm font-bold !text-white transition-colors hover:bg-[var(--brand-hover)] disabled:opacity-50 cursor-pointer"
               >
-                <Icon name={isSending ? 'sync' : 'print'} size={16} className={isSending ? 'animate-spin' : ''} />
-                <span>{isSending ? 'Enviando…' : confirmLabel}</span>
+                <Icon name={isSending ? 'sync' : 'print'} size={18} className={isSending ? 'animate-spin' : ''} />
+                <span>{isSending ? 'Enviando a cola…' : confirmLabel}</span>
               </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => { void handlePrintOnPhone(); }}
+                  disabled={printingDevice}
+                  className="flex-1 min-w-[180px] h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--brand-solid)] px-4 text-xs sm:text-sm font-bold !text-white transition-colors hover:bg-[var(--brand-hover)] disabled:opacity-50 cursor-pointer"
+                >
+                  <Icon name={printingDevice ? 'sync' : 'print'} size={18} className={printingDevice ? 'animate-spin' : ''} />
+                  <span>{printingDevice ? 'Abriendo impresoras…' : 'Elegir impresora del teléfono'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { void handleShareToPrinterApp(); }}
+                  disabled={sharingApp}
+                  title="Enviar imagen 62mm a app de impresora Bluetooth / Wi-Fi (ej. Brother iPrint&Label)"
+                  className="h-11 inline-flex items-center justify-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/12 px-3.5 text-xs font-bold text-cyan-700 dark:text-cyan-300 hover:bg-cyan-500/20 disabled:opacity-50 cursor-pointer"
+                >
+                  <Icon name={sharingApp ? 'sync' : 'share'} size={16} className={sharingApp ? 'animate-spin' : ''} />
+                  <span>App / BT</span>
+                </button>
+              </>
             )}
+          </div>
+
+          {/* Secondary utility row */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => { void handleDownloadPng(); }}
+                disabled={downloadingPng}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-card-subtle)] px-3 py-1.5 text-xs font-bold text-[var(--text-primary)] transition-colors hover:border-[var(--border-hover)] cursor-pointer disabled:opacity-50"
+              >
+                <Icon name={downloadingPng ? 'sync' : 'download'} size={15} className={downloadingPng ? 'animate-spin' : ''} />
+                <span>PNG</span>
+              </button>
+
+              {onOpenQueue && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenQueue();
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-card-subtle)] px-3 py-1.5 text-xs font-bold text-[var(--text-secondary)] transition-colors hover:border-[var(--border-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  <Icon name="queue" size={15} />
+                  <span>Cola remota</span>
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-xl border border-[var(--border-subtle)] px-3.5 py-1.5 text-xs font-bold text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              Cerrar
+            </button>
           </div>
         </div>
       </div>
