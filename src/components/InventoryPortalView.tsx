@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { apiFetch } from '../services/apiFetch';
-import { InventoryView } from './InventoryView';
+import { InventoryMobileApp } from './InventoryMobileApp';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -17,7 +17,6 @@ export const InventoryPortalView: React.FC = () => {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
 
   useEffect(() => {
     const manifestLink = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
@@ -160,12 +159,6 @@ export const InventoryPortalView: React.FC = () => {
       await apiFetch('/inventory/portal-logout', { method: 'POST' });
     } catch { /* ignore */ }
     setAuthenticated(false);
-  };
-
-  const handleRefresh = () => {
-    setRefreshing(true);
-    window.dispatchEvent(new Event('radar:inventory-updated'));
-    setTimeout(() => setRefreshing(false), 600);
   };
 
   if (checking) {
@@ -331,63 +324,10 @@ export const InventoryPortalView: React.FC = () => {
   }
 
   return (
-    <div className="min-h-screen w-full bg-[var(--bg-primary)] text-[var(--text-primary)] flex flex-col">
-      <header className="sticky top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--bg-card)]/95 backdrop-blur-xl px-3.5 sm:px-6 pt-[env(safe-area-inset-top)]">
-        <div className="h-14 max-w-[1600px] mx-auto flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-xl bg-cyan-500/15 border border-cyan-500/35 text-cyan-400 flex items-center justify-center shrink-0">
-              <span aria-hidden="true" className="material-symbols-outlined text-[18px]">inventory_2</span>
-            </div>
-            <div className="flex items-center gap-2 min-w-0">
-              <h1 className="text-sm sm:text-base font-black text-[var(--text-primary)] truncate">
-                RADAR Inventario
-              </h1>
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/35 px-2 py-0.5 text-[9.5px] font-bold text-emerald-400 shrink-0">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                STOCK &amp; HOLD
-              </span>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-1.5 shrink-0">
-            {installPrompt && (
-              <button
-                type="button"
-                onClick={() => { void triggerInstall(); }}
-                title="Instalar App"
-                aria-label="Instalar App"
-                className="h-9 px-2.5 rounded-xl border border-cyan-500/35 bg-cyan-500/15 text-cyan-300 hover:bg-cyan-500/25 text-xs font-bold flex items-center gap-1 transition-all cursor-pointer"
-              >
-                <span aria-hidden="true" className="material-symbols-outlined text-[17px]">install_mobile</span>
-                <span className="hidden sm:inline">Instalar</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={handleRefresh}
-              title="Actualizar inventario"
-              aria-label="Actualizar inventario"
-              className="w-9 h-9 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center justify-center transition-all cursor-pointer"
-            >
-              <span aria-hidden="true" className={`material-symbols-outlined text-[18px] ${refreshing ? 'animate-spin' : ''}`}>refresh</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => { void logout(); }}
-              title="Bloquear / Salir"
-              aria-label="Bloquear y salir"
-              className="w-9 h-9 sm:w-auto sm:px-3 rounded-xl border border-rose-500/35 bg-rose-500/10 text-rose-400 hover:bg-rose-500/20 text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
-            >
-              <span aria-hidden="true" className="material-symbols-outlined text-[17px]">lock</span>
-              <span className="hidden sm:inline">Salir</span>
-            </button>
-          </div>
-        </div>
-      </header>
-
-      <main className="flex-1 px-3 py-4 sm:px-6 sm:py-6 max-w-[1600px] w-full mx-auto">
-        <InventoryView userRole="inventory_portal" />
-      </main>
-    </div>
+    <InventoryMobileApp
+      onLogout={() => { void logout(); }}
+      canInstallPwa={Boolean(installPrompt)}
+      onInstallPwa={() => { void triggerInstall(); }}
+    />
   );
 };
