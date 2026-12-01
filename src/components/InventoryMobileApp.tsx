@@ -2,15 +2,20 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { InventoryPart } from '../types';
 import { inventoryApi } from '../services/inventoryApi';
 import { MAKE_MODEL_MAP } from '../data/vehicleData';
-import { filterInventory } from '../utils/inventoryExport';
+import { filterInventory, inventoryCsv } from '../utils/inventoryExport';
 import { useFeedback } from './FeedbackProvider';
 import { LabelPreviewModal, PrintQueueModal } from './PrintLabelButton';
 import {
   buildInventoryPrintPayload,
-  printJobsApi,
   type CreatePrintJobPayload,
 } from '../services/printJobsApi';
 import { InventoryPrintModal } from './InventoryPrintModal';
+import {
+  formatInventoryDisplayId,
+  offlineInventoryStore,
+  useOfflineInventorySync,
+} from '../services/offlineInventoryStore';
+import { OfflineSyncBanner } from './OfflineSyncBanner';
 
 export interface InventoryMobileAppProps {
   onLogout: () => void;
@@ -76,6 +81,7 @@ export const InventoryMobileApp: React.FC<InventoryMobileAppProps> = ({
   onInstallPwa,
 }) => {
   const { toast } = useFeedback();
+  const syncState = useOfflineInventorySync();
 
   // Data state
   const [items, setItems] = useState<InventoryPart[]>([]);
@@ -130,8 +136,14 @@ export const InventoryMobileApp: React.FC<InventoryMobileAppProps> = ({
     else setLoading(true);
     setErrorMessage(null);
     try {
-      const data = await inventoryApi.list();
-      setItems(data);
+      // Pintar inmediatamente copia local en IndexedDB mientras refresca online
+      const hydrated = await offlineInventoryStore.hydrate();
+      if (hydrated.items.length > 0) {
+        setItems(hydrated.items);
+        setLoading(false);
+      }
+      const { items: nextItems } = await offlineInventoryStore.loadInventory();
+      setItems(nextItems);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'No se pudo cargar el inventario.');
     } finally {
@@ -143,8 +155,17 @@ export const InventoryMobileApp: React.FC<InventoryMobileAppProps> = ({
   useEffect(() => {
     void fetchInventory(false);
     const onRefresh = () => { void fetchInventory(true); };
+    const onOfflineChanged = () => {
+      void offlineInventoryStore.hydrate().then(({ items: hydratedItems }) => {
+        setItems(hydratedItems);
+      });
+    };
     window.addEventListener('radar:inventory-updated', onRefresh);
-    return () => window.removeEventListener('radar:inventory-updated', onRefresh);
+    window.addEventListener('radar:offline-inventory-changed', onOfflineChanged);
+    return () => {
+      window.removeEventListener('radar:inventory-updated', onRefresh);
+      window.removeEventListener('radar:offline-inventory-changed', onOfflineChanged);
+    };
   }, [fetchInventory]);
 
   useEffect(() => {
@@ -206,11 +227,28 @@ export const InventoryMobileApp: React.FC<InventoryMobileAppProps> = ({
     }
   };
 
-  // Export CSV
+  // Export CSV (funciona también offline desde copia local)
   const handleExportCsv = async () => {
     setShowToolsMenu(false);
     setIsExporting(true);
     try {
+      if (!syncState.isOnline) {
+        const csvContent = inventoryCsv(hasActiveFilters ? filteredItems : items, false);
+        const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        try {
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = `inventario-offline-${new Date().toISOString().slice(0, 10)}.csv`;
+          document.body.append(link);
+          link.click();
+          link.remove();
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+        toast({ title: 'CSV descargado (offline)', message: 'Generado desde tu copia local.', tone: 'success' });
+        return;
+      }
       await inventoryApi.download(
         hasActiveFilters ? { query: searchQuery, type: typeFilter, status: statusTab } : {},
       );
@@ -232,6 +270,11 @@ export const InventoryMobileApp: React.FC<InventoryMobileAppProps> = ({
     if (clean.length !== 17) {
       setVinStatus('error');
       setVinMessage('El VIN debe tener 17 caracteres.');
+      return;
+    }
+    if (!syncState.isOnline) {
+      setVinStatus('error');
+      setVinMessage('Sin conexión: completa Año, Marca y Modelo manualmente.');
       return;
     }
     setVinStatus('loading');
@@ -358,14 +401,32 @@ export const InventoryMobileApp: React.FC<InventoryMobileAppProps> = ({
     setIsSaving(true);
     try {
       let saved: InventoryPart;
+      let queued = false;
       if (editorMode === 'create') {
-        saved = await inventoryApi.create(payload);
-        setItems((prev) => [saved, ...prev]);
-        toast({ title: 'Pieza agregada', message: `${saved.year} ${saved.brand} ${saved.model || ''}`.trim(), tone: 'success' });
+        const res = await offlineInventoryStore.createPart(payload);
+        saved = res.item;
+        queued = res.queued;
+        setItems((prev) => [saved, ...prev.filter((it) => it.id !== saved.id)]);
+        toast({
+          title: queued ? 'Guardada offline (pendiente sync)' : 'Pieza agregada',
+          message: queued
+            ? `${saved.year} ${saved.brand} ${saved.model || ''} se subirá al volver internet.`.trim()
+            : `${saved.year} ${saved.brand} ${saved.model || ''}`.trim(),
+          tone: queued ? 'info' : 'success',
+        });
       } else {
-        saved = await inventoryApi.update(editingItem.id!, payload);
+        const existing = items.find((it) => it.id === editingItem.id) || null;
+        const res = await offlineInventoryStore.updatePart(editingItem.id!, payload, existing);
+        saved = res.item;
+        queued = res.queued;
         setItems((prev) => prev.map((it) => (it.id === saved.id ? saved : it)));
-        toast({ title: 'Pieza actualizada', message: `#${saved.id} guardada correctamente.`, tone: 'success' });
+        toast({
+          title: queued ? 'Cambio guardado offline' : 'Pieza actualizada',
+          message: queued
+            ? `#${formatInventoryDisplayId(saved.id)} se sincronizará al volver la conexión.`
+            : `#${formatInventoryDisplayId(saved.id)} guardada correctamente.`,
+          tone: queued ? 'info' : 'success',
+        });
       }
       setIsEditorOpen(false);
       if (openLabelAfter) {
@@ -388,16 +449,26 @@ export const InventoryMobileApp: React.FC<InventoryMobileAppProps> = ({
     setIsUpdatingStatus(true);
     try {
       const { item, nextStatus } = statusConfirmItem;
-      const updated = await inventoryApi.update(item.id, {
-        status: nextStatus,
-        soldAt: nextStatus === 'vendido' ? new Date().toISOString() : null,
-      });
+      const { item: updated, queued } = await offlineInventoryStore.updatePart(
+        item.id,
+        {
+          status: nextStatus,
+          soldAt: nextStatus === 'vendido' ? new Date().toISOString() : null,
+        },
+        item,
+      );
       setItems((prev) => prev.map((it) => (it.id === updated.id ? updated : it)));
       if (detailItem?.id === updated.id) setDetailItem(updated);
       toast({
-        title: nextStatus === 'vendido' ? 'Marcada como vendida' : 'Devuelta a disponible',
-        message: `${updated.year} ${updated.brand} ${updated.model || ''}`.trim(),
-        tone: 'success',
+        title: queued
+          ? 'Estado guardado offline'
+          : nextStatus === 'vendido'
+            ? 'Marcada como vendida'
+            : 'Devuelta a disponible',
+        message: queued
+          ? 'Se sincronizará automáticamente al volver internet.'
+          : `${updated.year} ${updated.brand} ${updated.model || ''}`.trim(),
+        tone: queued ? 'info' : 'success',
       });
       setStatusConfirmItem(null);
     } catch (err) {
@@ -411,16 +482,18 @@ export const InventoryMobileApp: React.FC<InventoryMobileAppProps> = ({
     }
   };
 
-  // Print from LabelPreviewModal
+  // Print from LabelPreviewModal (remota online o en cola offline)
   const handleConfirmLabelPrint = async (finalPayload: CreatePrintJobPayload) => {
     if (isSendingPrint) return;
     setIsSendingPrint(true);
     try {
-      const job = await printJobsApi.create(finalPayload);
+      const { job, queued } = await offlineInventoryStore.enqueueRemotePrintJob(finalPayload);
       toast({
-        title: 'Etiqueta enviada a impresora',
-        message: `Trabajo #${job.id} en cola (Brother QL-800).`,
-        tone: 'success',
+        title: queued ? 'Impresión remota en cola offline' : 'Etiqueta enviada a impresora',
+        message: queued
+          ? 'Se enviará a la Brother QL-800 al recuperar señal. También puedes imprimir ahora desde tu teléfono.'
+          : `Trabajo #${job?.id} en cola (Brother QL-800).`,
+        tone: queued ? 'info' : 'success',
       });
       setLabelPreviewItem(null);
     } catch (err) {
@@ -631,6 +704,12 @@ export const InventoryMobileApp: React.FC<InventoryMobileAppProps> = ({
 
       {/* 3. Main Card Feed */}
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-3.5 sm:px-6 pt-3 pb-[calc(6rem+env(safe-area-inset-bottom))] space-y-3">
+        <OfflineSyncBanner
+          snapshot={syncState}
+          onSynced={() => { void fetchInventory(true); }}
+          compact
+        />
+
         {errorMessage && (
           <div
             role="alert"
@@ -747,16 +826,27 @@ export const InventoryMobileApp: React.FC<InventoryMobileAppProps> = ({
                   className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-card)] p-3.5 sm:p-4 flex flex-col justify-between gap-3 shadow-xs active:scale-[0.995] transition-all cursor-pointer hover:border-cyan-500/50"
                 >
                   <div className="space-y-2.5">
-                    {/* Top Row: Fila / Paleta + ID + Status */}
+                    {/* Top Row: Fila / Paleta + ID + Sync Badge + Status */}
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
+                      <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                         <span className="inline-flex items-center gap-1 rounded-xl bg-slate-900 dark:bg-white px-2.5 py-1 text-xs font-black font-mono text-white dark:text-slate-950 shrink-0">
                           <span aria-hidden="true" className="material-symbols-outlined text-[14px]">pallet</span>
                           <span>{item.palletNumber || 'S/P'}</span>
                         </span>
                         <span className="text-[11px] font-mono font-bold text-[var(--text-muted)]">
-                          #{item.id}
+                          #{formatInventoryDisplayId(item.id)}
                         </span>
+                        {syncState.failedIds.has(String(item.id)) ? (
+                          <span className="inline-flex items-center gap-0.5 rounded-full border border-rose-500/40 bg-rose-500/12 px-2 py-0.5 text-[10px] font-bold text-rose-600 dark:text-rose-300">
+                            <span aria-hidden="true" className="material-symbols-outlined text-[12px]">sync_problem</span>
+                            <span>Error sync</span>
+                          </span>
+                        ) : syncState.pendingIds.has(String(item.id)) ? (
+                          <span className="inline-flex items-center gap-0.5 rounded-full border border-amber-500/40 bg-amber-500/12 px-2 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300">
+                            <span aria-hidden="true" className="material-symbols-outlined text-[12px]">cloud_upload</span>
+                            <span>Pendiente</span>
+                          </span>
+                        ) : null}
                       </div>
                       <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-bold shrink-0 ${badge.className}`}>
                         <span className={`w-1.5 h-1.5 rounded-full ${badge.dotClass}`} />

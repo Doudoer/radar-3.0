@@ -14,6 +14,7 @@ import {
   type PrintJobStatus,
   type ThermalLabelSpec,
 } from '../services/printJobsApi';
+import { isBrowserOnline, offlineInventoryStore } from '../services/offlineInventoryStore';
 
 export interface PrintLabelButtonProps {
   payload: CreatePrintJobPayload;
@@ -685,6 +686,12 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
                 );
               })}
             </div>
+
+            {!isBrowserOnline() && (
+              <p className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-700 dark:text-amber-300 leading-snug">
+                Sin conexión: <strong>Impresora del Teléfono</strong> imprime al instante offline. Si eliges <strong>Impresora Remota</strong>, el trabajo quedará en cola y saldrá en la QL-800 al volver internet.
+              </p>
+            )}
           </div>
 
           {/* Quick adjustments before printing (AT/MT for Transmission & Note) */}
@@ -1226,13 +1233,15 @@ export const PrintLabelButton: React.FC<PrintLabelButtonProps> = ({
     if (isSending) return;
     setIsSending(true);
     try {
-      const job = await printJobsApi.create(finalPayload);
+      const { job, queued } = await offlineInventoryStore.enqueueRemotePrintJob(finalPayload);
       toast({
-        title: 'Etiqueta enviada a la impresora',
-        message: `Trabajo #${job.id} en cola para Brother QL-800.`,
-        tone: 'success',
+        title: queued ? 'Impresión remota en cola offline' : 'Etiqueta enviada a la impresora',
+        message: queued
+          ? 'Se enviará a la Brother QL-800 al recuperar señal. También puedes imprimir desde tu teléfono.'
+          : `Trabajo #${job?.id} en cola para Brother QL-800.`,
+        tone: queued ? 'info' : 'success',
       });
-      onQueued?.(job);
+      if (job) onQueued?.(job);
       setIsPreviewOpen(false);
     } catch (error) {
       toast({

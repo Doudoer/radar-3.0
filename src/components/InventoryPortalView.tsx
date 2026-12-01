@@ -1,5 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { apiFetch } from '../services/apiFetch';
+import {
+  isBrowserOnline,
+  isLikelyNetworkError,
+  readRememberedInvPortalSession,
+  writeRememberedInvPortalSession,
+} from '../services/offlineInventoryStore';
 import { InventoryMobileApp } from './InventoryMobileApp';
 
 interface BeforeInstallPromptEvent extends Event {
@@ -63,13 +69,39 @@ export const InventoryPortalView: React.FC = () => {
 
   useEffect(() => {
     let active = true;
+    const remembered = readRememberedInvPortalSession();
+
     const check = async () => {
+      if (!isBrowserOnline()) {
+        if (active) {
+          setAuthenticated(remembered);
+          if (!remembered) {
+            setError('Sin conexión a internet. Conéctate la primera vez para validar el código de acceso.');
+          }
+          setChecking(false);
+        }
+        return;
+      }
+
       try {
         const res = await apiFetch('/inventory/portal-session');
         const data = await res.json().catch(() => ({}));
-        if (active) setAuthenticated(Boolean(res.ok && data.authenticated));
-      } catch {
-        if (active) setAuthenticated(false);
+        const isAuthed = Boolean(res.ok && data.authenticated);
+        if (isAuthed) {
+          writeRememberedInvPortalSession(true);
+        } else if (res.status === 401 || res.ok) {
+          writeRememberedInvPortalSession(false);
+        }
+        if (active) setAuthenticated(isAuthed);
+      } catch (err) {
+        // Si hay corte de señal o el servidor no responde, mantener sesión recordada para modo offline
+        if (active) {
+          if (remembered && isLikelyNetworkError(err)) {
+            setAuthenticated(true);
+          } else {
+            setAuthenticated(false);
+          }
+        }
       } finally {
         if (active) setChecking(false);
       }
@@ -81,6 +113,7 @@ export const InventoryPortalView: React.FC = () => {
   useEffect(() => {
     if (!authenticated) return;
     const onUnauthorized = () => {
+      writeRememberedInvPortalSession(false);
       setAuthenticated(false);
       setError('Tu sesión expiró o el código global fue actualizado. Ingresa el código nuevamente.');
     };
@@ -94,6 +127,10 @@ export const InventoryPortalView: React.FC = () => {
       setError('Ingresa el código de acceso.');
       return;
     }
+    if (!isBrowserOnline()) {
+      setError('Sin conexión a internet. Conéctate una vez para validar el código en este dispositivo.');
+      return;
+    }
     setBusy(true);
     setError('');
     try {
@@ -105,6 +142,7 @@ export const InventoryPortalView: React.FC = () => {
       if (!response.ok) {
         throw new Error(data.message || 'Código incorrecto.');
       }
+      writeRememberedInvPortalSession(true);
       setCode('');
       setAuthenticated(true);
     } catch (reason) {
@@ -155,8 +193,11 @@ export const InventoryPortalView: React.FC = () => {
   }, [checking, authenticated, useTextInput, code, pressDigit, pressBackspace, submitCode]);
 
   const logout = async () => {
+    writeRememberedInvPortalSession(false);
     try {
-      await apiFetch('/inventory/portal-logout', { method: 'POST' });
+      if (isBrowserOnline()) {
+        await apiFetch('/inventory/portal-logout', { method: 'POST' });
+      }
     } catch { /* ignore */ }
     setAuthenticated(false);
   };

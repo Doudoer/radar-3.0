@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiFetch } from '../services/apiFetch';
 import { useFeedback } from '../components/FeedbackProvider';
+import {
+  isBrowserOnline,
+  isLikelyNetworkError,
+  readRememberedAuthUser,
+  writeRememberedAuthUser,
+} from '../services/offlineInventoryStore';
 
 export interface AuthUser {
   id?: number;
@@ -17,11 +23,12 @@ export const useAuthSession = (options: { skip?: boolean } = {}) => {
   const { skip = false } = options;
   const { toast } = useFeedback();
   const [authenticated, setAuthenticated] = useState(() => !skip && sessionStorage.getItem('radar_authenticated') === 'true');
-  const [user, setUser] = useState<AuthUser | null>(null);
+  const [user, setUser] = useState<AuthUser | null>(() => (skip ? null : readRememberedAuthUser<AuthUser>()));
   const [checking, setChecking] = useState(!skip);
 
   const handleUnauthorized = useCallback(() => {
     sessionStorage.removeItem('radar_authenticated');
+    writeRememberedAuthUser(null);
     setAuthenticated(false);
     setUser(null);
   }, []);
@@ -34,16 +41,31 @@ export const useAuthSession = (options: { skip?: boolean } = {}) => {
   }, [handleUnauthorized]);
 
   const refreshUser = useCallback(async () => {
+    if (!isBrowserOnline()) {
+      const cached = readRememberedAuthUser<AuthUser>();
+      if (cached) {
+        setUser(cached);
+        setAuthenticated(true);
+        return;
+      }
+    }
     try {
       const response = await apiFetch('/auth/me');
       if (!response.ok) throw new Error('Unauthorized');
       const payload = await response.json();
       if (payload?.user) {
+        writeRememberedAuthUser(payload.user);
         setUser(payload.user);
       } else {
         handleUnauthorized();
       }
-    } catch {
+    } catch (error) {
+      const cached = readRememberedAuthUser<AuthUser>();
+      if (cached && isLikelyNetworkError(error)) {
+        setUser(cached);
+        setAuthenticated(true);
+        return;
+      }
       handleUnauthorized();
     }
   }, [handleUnauthorized]);
@@ -56,17 +78,34 @@ export const useAuthSession = (options: { skip?: boolean } = {}) => {
     let cancelled = false;
 
     const restoreRememberedSession = async () => {
+      const cached = readRememberedAuthUser<AuthUser>();
+      if (!isBrowserOnline()) {
+        if (cached && !cancelled) {
+          sessionStorage.setItem('radar_authenticated', 'true');
+          setUser(cached);
+          setAuthenticated(true);
+        }
+        return;
+      }
       try {
         const response = await apiFetch('/auth/me');
-        if (!response.ok) return;
+        if (!response.ok) {
+          if (response.status === 401) writeRememberedAuthUser(null);
+          return;
+        }
         const payload = await response.json();
         if (payload?.user && !cancelled) {
           sessionStorage.setItem('radar_authenticated', 'true');
+          writeRememberedAuthUser(payload.user);
           setUser(payload.user);
           setAuthenticated(true);
         }
-      } catch {
-        // Sin sesión recordada: se muestra el login normal.
+      } catch (error) {
+        if (cached && isLikelyNetworkError(error) && !cancelled) {
+          sessionStorage.setItem('radar_authenticated', 'true');
+          setUser(cached);
+          setAuthenticated(true);
+        }
       }
     };
 
@@ -82,12 +121,17 @@ export const useAuthSession = (options: { skip?: boolean } = {}) => {
 
   const login = useCallback((authenticatedUser: AuthUser) => {
     sessionStorage.setItem('radar_authenticated', 'true');
+    writeRememberedAuthUser(authenticatedUser);
     setUser(authenticatedUser);
     setAuthenticated(true);
   }, []);
 
   const updateUser = useCallback((updated: Partial<AuthUser>) => {
-    setUser((prev) => (prev ? { ...prev, ...updated } : null));
+    setUser((prev) => {
+      const next = prev ? { ...prev, ...updated } : null;
+      if (next) writeRememberedAuthUser(next);
+      return next;
+    });
   }, []);
 
   const logout = useCallback(async () => {

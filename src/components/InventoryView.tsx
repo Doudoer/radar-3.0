@@ -3,10 +3,16 @@ import { InventoryPart, PrefillOrderData } from '../types';
 import { inventoryApi } from '../services/inventoryApi';
 import { MAKE_MODEL_MAP } from '../data/vehicleData';
 import { InventoryPrintModal } from './InventoryPrintModal';
-import { filterInventory } from '../utils/inventoryExport';
+import { filterInventory, inventoryCsv } from '../utils/inventoryExport';
 import { useFeedback } from './FeedbackProvider';
 import { PrintLabelButton } from './PrintLabelButton';
 import { buildInventoryPrintPayload } from '../services/printJobsApi';
+import {
+  formatInventoryDisplayId,
+  offlineInventoryStore,
+  useOfflineInventorySync,
+} from '../services/offlineInventoryStore';
+import { OfflineSyncBanner } from './OfflineSyncBanner';
 
 interface InventoryViewProps {
   onOpenNewOrderWithPart?: (prefill: PrefillOrderData) => void;
@@ -22,11 +28,29 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const { toast } = useFeedback();
+  const syncState = useOfflineInventorySync();
   const [isExporting, setIsExporting] = useState(false);
   const exportInventory = async (filtered: boolean) => {
     setIsExporting(true);
     setErrorMessage(null);
     try {
+      if (!syncState.isOnline) {
+        const csvContent = inventoryCsv(filtered ? filteredItems : items, userRole === 'admin');
+        const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        try {
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = `inventario-offline-${new Date().toISOString().slice(0, 10)}.csv`;
+          document.body.append(link);
+          link.click();
+          link.remove();
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+        showToast('Inventario CSV descargado desde tu copia offline.');
+        return;
+      }
       await inventoryApi.download(filtered ? { query: searchQuery, type: typeFilter, status: statusFilter } : {});
       showToast('Inventario CSV descargado. Puedes importarlo en Google Sheets.');
     } catch (reason) {
@@ -233,8 +257,13 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     try {
       setLoading(true);
       setErrorMessage(null);
-      const data = await inventoryApi.list();
-      setItems(data);
+      const hydrated = await offlineInventoryStore.hydrate();
+      if (hydrated.items.length > 0) {
+        setItems(hydrated.items);
+        setLoading(false);
+      }
+      const { items: nextItems } = await offlineInventoryStore.loadInventory();
+      setItems(nextItems);
     } catch (err: any) {
       setErrorMessage(err.message || 'Error al cargar el inventario.');
     } finally {
@@ -245,11 +274,18 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   useEffect(() => {
     void fetchInventory();
     const refresh = () => { void fetchInventory(); };
+    const onOfflineChanged = () => {
+      void offlineInventoryStore.hydrate().then(({ items: hydratedItems }) => {
+        setItems(hydratedItems);
+      });
+    };
     window.addEventListener('radar:inventory-updated', refresh);
     window.addEventListener('radar:data-changed', refresh);
+    window.addEventListener('radar:offline-inventory-changed', onOfflineChanged);
     return () => {
       window.removeEventListener('radar:inventory-updated', refresh);
       window.removeEventListener('radar:data-changed', refresh);
+      window.removeEventListener('radar:offline-inventory-changed', onOfflineChanged);
     };
   }, []);
 
@@ -348,13 +384,18 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     try {
       setIsSaving(true);
       if (editorMode === 'create') {
-        const created = await inventoryApi.create(editingItem);
-        setItems((prev) => [created, ...prev]);
-        showToast('Pieza registrada con éxito.');
+        const { item: created, queued } = await offlineInventoryStore.createPart(editingItem);
+        setItems((prev) => [created, ...prev.filter((i) => i.id !== created.id)]);
+        showToast(queued ? 'Pieza guardada offline. Se sincronizará al volver internet.' : 'Pieza registrada con éxito.');
       } else if (editingItem.id) {
-        const updated = await inventoryApi.update(editingItem.id, editingItem);
+        const existing = items.find((i) => i.id === editingItem.id) || null;
+        const { item: updated, queued } = await offlineInventoryStore.updatePart(editingItem.id, editingItem, existing);
         setItems((prev) => prev.map((i) => (i.id === updated.id ? updated : i)));
-        showToast(`Pieza #${editingItem.id} actualizada con éxito.`);
+        showToast(
+          queued
+            ? `Pieza #${formatInventoryDisplayId(updated.id)} guardada offline (pendiente sync).`
+            : `Pieza #${formatInventoryDisplayId(updated.id)} actualizada con éxito.`,
+        );
       }
       setIsEditorOpen(false);
     } catch (err: any) {
@@ -368,9 +409,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const handleDeleteItem = async () => {
     if (!deleteConfirmItem) return;
     try {
-      await inventoryApi.delete(deleteConfirmItem.id);
+      const { queued } = await offlineInventoryStore.deletePart(deleteConfirmItem.id, deleteConfirmItem);
       setItems((prev) => prev.filter((i) => i.id !== deleteConfirmItem.id));
-      showToast('Pieza eliminada.');
+      showToast(queued ? 'Eliminación guardada offline (pendiente sync).' : 'Pieza eliminada.');
       setDeleteConfirmItem(null);
     } catch (err: any) {
       toast({ title: 'No se pudo eliminar la pieza', message: err.message || undefined, tone: 'error' });
@@ -383,15 +424,23 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     try {
       setIsMarkingSold(true);
       const nowIso = new Date().toISOString();
-      const updated = await inventoryApi.update(soldConfirmItem.id, {
-        status: 'vendido',
-        soldAt: nowIso,
-      });
+      const { item: updated, queued } = await offlineInventoryStore.updatePart(
+        soldConfirmItem.id,
+        {
+          status: 'vendido',
+          soldAt: nowIso,
+        },
+        soldConfirmItem,
+      );
       setItems((prev) => prev.map((i) => (i.id === updated.id ? updated : i)));
       if (selectedDetailItem && selectedDetailItem.id === updated.id) {
         setSelectedDetailItem(updated);
       }
-      showToast(`Pieza #${soldConfirmItem.id} (${soldConfirmItem.brand} ${soldConfirmItem.model || ''}) marcada como VENDIDA.`);
+      showToast(
+        queued
+          ? `Pieza #${formatInventoryDisplayId(soldConfirmItem.id)} marcada como VENDIDA (offline).`
+          : `Pieza #${formatInventoryDisplayId(soldConfirmItem.id)} (${soldConfirmItem.brand} ${soldConfirmItem.model || ''}) marcada como VENDIDA.`,
+      );
       setSoldConfirmItem(null);
     } catch (err: any) {
       toast({ title: 'No se pudo marcar la pieza como vendida', message: err.message || undefined, tone: 'error' });
@@ -403,15 +452,23 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   // Reactivate to Available Handler
   const handleReactivateToAvailable = async (item: InventoryPart) => {
     try {
-      const updated = await inventoryApi.update(item.id, {
-        status: 'disponible',
-        soldAt: null,
-      });
+      const { item: updated, queued } = await offlineInventoryStore.updatePart(
+        item.id,
+        {
+          status: 'disponible',
+          soldAt: null,
+        },
+        item,
+      );
       setItems((prev) => prev.map((i) => (i.id === updated.id ? updated : i)));
       if (selectedDetailItem && selectedDetailItem.id === updated.id) {
         setSelectedDetailItem(updated);
       }
-      showToast(`Pieza #${item.id} reactivada a DISPONIBLE.`);
+      showToast(
+        queued
+          ? `Pieza #${formatInventoryDisplayId(item.id)} reactivada a DISPONIBLE (offline).`
+          : `Pieza #${formatInventoryDisplayId(item.id)} reactivada a DISPONIBLE.`,
+      );
     } catch (err: any) {
       toast({ title: 'No se pudo reactivar la pieza', message: err.message || undefined, tone: 'error' });
     }
@@ -461,6 +518,12 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       )}
 
       {/* Header Banner */}
+      <OfflineSyncBanner
+        snapshot={syncState}
+        onSynced={() => { void fetchInventory(); }}
+        compact
+      />
+
       <div className="horizon-view-header horizon-inventory-header">
         <div className="flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
           <div className="flex items-center gap-3.5">
