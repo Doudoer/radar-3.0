@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import QRCode from 'qrcode';
 import { Icon } from './Icon';
 import { useFeedback } from './FeedbackProvider';
 import { useDialogAccessibility } from '../hooks/useDialogAccessibility';
@@ -59,6 +60,435 @@ const formatJobTime = (iso?: string | null): string => {
   });
 };
 
+export interface ThermalLabelData {
+  pieza: string;
+  vin?: string | null;
+  ubicacion?: string | null;
+  qr_data?: string | null;
+  order_id?: number | null;
+  order_code?: string | null;
+  job_id?: number | null;
+}
+
+const resolveLabelQrContent = (data: ThermalLabelData): string => {
+  const raw = String(data.qr_data || '').trim();
+  if (raw) return raw;
+  return JSON.stringify({
+    jobId: data.job_id ?? undefined,
+    orderId: data.order_id ?? null,
+    pieza: data.pieza,
+    vin: data.vin || null,
+    ubicacion: data.ubicacion || null,
+  });
+};
+
+const resolveLabelHeader = (data: ThermalLabelData): string => {
+  const directCode = String(data.order_code || '').trim();
+  if (directCode) return `RADAR  ·  ${directCode}`;
+  const raw = String(data.qr_data || '').trim();
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as { code?: string; inventoryPartId?: string };
+      if (parsed.code) return `RADAR  ·  ${parsed.code}`;
+      if (parsed.inventoryPartId) return `RADAR  ·  INV-${parsed.inventoryPartId}`;
+    } catch {
+      // ignore non-JSON qr_data
+    }
+  }
+  if (data.job_id) return `RADAR  ·  ETQ #${data.job_id}`;
+  return 'RADAR  ·  ETQ #PREVIEW';
+};
+
+export const ThermalLabelPreview: React.FC<{ data: ThermalLabelData }> = ({ data }) => {
+  const [qrUrl, setQrUrl] = useState<string>('');
+  const [qrFailed, setQrFailed] = useState(false);
+
+  const qrContent = useMemo(() => resolveLabelQrContent(data), [data]);
+  const headerText = useMemo(() => resolveLabelHeader(data), [data]);
+  const piezaText = String(data.pieza || 'Sin descripción').trim();
+  const vinText = String(data.vin || '').trim() || 'N/A';
+  const ubicText = String(data.ubicacion || '').trim()
+    ? `UBIC: ${String(data.ubicacion).trim()}`
+    : 'UBIC: SIN ASIGNAR';
+
+  useEffect(() => {
+    let active = true;
+    setQrFailed(false);
+    QRCode.toDataURL(qrContent, {
+      errorCorrectionLevel: 'M',
+      width: 230,
+      margin: 2,
+      color: { dark: '#000000', light: '#ffffff' },
+    })
+      .then((url) => {
+        if (active) setQrUrl(url);
+      })
+      .catch(() => {
+        if (active) setQrFailed(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [qrContent]);
+
+  return (
+    <div
+      data-testid="thermal-label-preview"
+      className="mx-auto w-full max-w-[540px] rounded-lg border-2 border-dashed border-slate-300 bg-white p-3 sm:p-4 text-black shadow-[0_12px_32px_rgba(0,0,0,0.28)] select-text"
+      style={{ fontFamily: 'Arial, Helvetica, sans-serif' }}
+    >
+      <div className="flex items-stretch gap-3 sm:gap-4">
+        {/* Columna izquierda: QR (proporción exacta 230px / 696px ≈ 33%) */}
+        <div className="flex w-[124px] sm:w-[168px] shrink-0 items-center justify-center">
+          {qrUrl ? (
+            <img
+              src={qrUrl}
+              alt={`Código QR para ${piezaText}`}
+              className="h-[124px] w-[124px] sm:h-[168px] sm:w-[168px] object-contain"
+              style={{ imageRendering: 'pixelated' }}
+            />
+          ) : (
+            <div className="flex h-[124px] w-[124px] sm:h-[168px] sm:w-[168px] items-center justify-center border border-slate-300 bg-slate-50 text-[11px] font-bold text-slate-500 text-center px-2">
+              {qrFailed ? 'QR no disponible' : 'Generando QR…'}
+            </div>
+          )}
+        </div>
+
+        {/* Línea divisoria vertical (2px negro) */}
+        <div className="w-[2px] shrink-0 bg-black" aria-hidden="true" />
+
+        {/* Bloque de texto a la derecha */}
+        <div className="flex min-w-0 flex-1 flex-col justify-between gap-2">
+          <div>
+            <div className="border-b-2 border-black pb-1 text-[11px] sm:text-[13px] font-extrabold tracking-wide text-black">
+              {headerText}
+            </div>
+
+            <p className="mt-1.5 text-[15px] sm:text-[20px] font-extrabold leading-[1.18] text-black line-clamp-3 break-words">
+              {piezaText}
+            </p>
+
+            <div className="mt-2">
+              <span className="block text-[10px] sm:text-[11px] font-extrabold uppercase tracking-wider text-black">
+                VIN:
+              </span>
+              <span className="block font-mono text-[12px] sm:text-[15px] font-semibold leading-tight text-black break-all">
+                {vinText}
+              </span>
+            </div>
+          </div>
+
+          {/* Recuadro destacado de Ubicación / Paleta (fondo negro, texto blanco) */}
+          <div className="mt-1 bg-black px-2.5 py-1.5 text-[14px] sm:text-[18px] font-extrabold leading-none text-white truncate">
+            {ubicText}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+interface LabelPreviewModalProps {
+  open: boolean;
+  onClose: () => void;
+  data: ThermalLabelData;
+  onConfirmPrint?: () => Promise<void> | void;
+  isSending?: boolean;
+  onOpenQueue?: () => void;
+  confirmLabel?: string;
+}
+
+export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
+  open,
+  onClose,
+  data,
+  onConfirmPrint,
+  isSending = false,
+  onOpenQueue,
+  confirmLabel = 'Imprimir en Brother QL-800',
+}) => {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const [downloadingPng, setDownloadingPng] = useState(false);
+
+  useDialogAccessibility({ open, dialogRef, onEscape: onClose });
+
+  const qrContent = useMemo(() => resolveLabelQrContent(data), [data]);
+  const headerText = useMemo(() => resolveLabelHeader(data), [data]);
+
+  const handleDownloadPng = async () => {
+    if (downloadingPng || typeof document === 'undefined') return;
+    setDownloadingPng(true);
+    try {
+      const LABEL_WIDTH = 696;
+      const PADDING_X = 20;
+      const PADDING_Y = 20;
+      const QR_BOX = 230;
+      const COLUMN_GAP = 24;
+      const textX = PADDING_X + QR_BOX + COLUMN_GAP;
+      const textMaxWidth = LABEL_WIDTH - textX - PADDING_X;
+
+      const wrapLines = (ctx: CanvasRenderingContext2D, text: string, maxWidth: number, maxLines: number): string[] => {
+        const clean = String(text || '').replace(/\s+/g, ' ').trim();
+        if (!clean) return [];
+        const words = clean.split(' ');
+        const lines: string[] = [];
+        let current = '';
+        for (const word of words) {
+          const candidate = current ? `${current} ${word}` : word;
+          if (ctx.measureText(candidate).width <= maxWidth) {
+            current = candidate;
+          } else {
+            if (current) {
+              lines.push(current);
+              if (lines.length >= maxLines) break;
+              current = word;
+            } else {
+              let chunk = '';
+              for (const ch of word) {
+                if (ctx.measureText(chunk + ch).width <= maxWidth) chunk += ch;
+                else {
+                  if (chunk) lines.push(chunk);
+                  if (lines.length >= maxLines) break;
+                  chunk = ch;
+                }
+              }
+              current = chunk;
+            }
+          }
+          if (lines.length >= maxLines) {
+            current = '';
+            break;
+          }
+        }
+        if (current && lines.length < maxLines) lines.push(current);
+        return lines;
+      };
+
+      const canvas = document.createElement('canvas');
+      canvas.width = LABEL_WIDTH;
+      canvas.height = 800;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      const piezaText = String(data.pieza || 'Sin descripción').trim();
+      const vinText = String(data.vin || '').trim() || 'N/A';
+      const ubicText = String(data.ubicacion || '').trim()
+        ? `UBIC: ${String(data.ubicacion).trim()}`
+        : 'UBIC: SIN ASIGNAR';
+
+      ctx.font = 'bold 34px Arial, Helvetica, sans-serif';
+      const piezaLines = wrapLines(ctx, piezaText, textMaxWidth, 3);
+      ctx.font = '26px Arial, Helvetica, sans-serif';
+      const vinLines = wrapLines(ctx, vinText, textMaxWidth, 2);
+
+      const contentHeight = PADDING_Y + 32 + 10 + piezaLines.length * 40 + 12 + 24 + vinLines.length * 32 + 14 + 58 + PADDING_Y;
+      canvas.height = Math.max(280, contentHeight);
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      // QR
+      const qrDataUrl = await QRCode.toDataURL(qrContent, {
+        errorCorrectionLevel: 'M',
+        width: QR_BOX,
+        margin: 2,
+        color: { dark: '#000000', light: '#ffffff' },
+      });
+      await new Promise<void>((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => {
+          const qrY = Math.max(PADDING_Y, Math.floor((canvas.height - QR_BOX) / 2));
+          ctx.drawImage(img, PADDING_X, qrY, QR_BOX, QR_BOX);
+          resolve();
+        };
+        img.onerror = reject;
+        img.src = qrDataUrl;
+      });
+
+      // Vertical divider
+      const dividerX = PADDING_X + QR_BOX + Math.floor(COLUMN_GAP / 2);
+      ctx.strokeStyle = '#000000';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(dividerX, PADDING_Y);
+      ctx.lineTo(dividerX, canvas.height - PADDING_Y);
+      ctx.stroke();
+
+      // Header
+      let y = PADDING_Y;
+      ctx.fillStyle = '#000000';
+      ctx.textBaseline = 'top';
+      ctx.font = 'bold 22px Arial, Helvetica, sans-serif';
+      ctx.fillText(headerText, textX, y);
+      y += 30;
+      ctx.beginPath();
+      ctx.moveTo(textX, y);
+      ctx.lineTo(LABEL_WIDTH - PADDING_X, y);
+      ctx.stroke();
+      y += 10;
+
+      // Piece
+      ctx.font = 'bold 34px Arial, Helvetica, sans-serif';
+      for (const line of piezaLines) {
+        ctx.fillText(line, textX, y);
+        y += 40;
+      }
+      y += 10;
+
+      // VIN
+      ctx.font = 'bold 20px Arial, Helvetica, sans-serif';
+      ctx.fillText('VIN:', textX, y);
+      y += 24;
+      ctx.font = '26px Arial, Helvetica, sans-serif';
+      for (const line of vinLines) {
+        ctx.fillText(line, textX, y);
+        y += 32;
+      }
+      y += 12;
+
+      // Location box
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(textX, y, LABEL_WIDTH - PADDING_X - textX, 48);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 30px Arial, Helvetica, sans-serif';
+      const locLines = wrapLines(ctx, ubicText, textMaxWidth - 20, 1);
+      if (locLines[0]) {
+        ctx.fillText(locLines[0], textX + 12, y + 9);
+      }
+
+      const link = document.createElement('a');
+      link.href = canvas.toDataURL('image/png');
+      const slug = (data.ubicacion || data.order_code || 'etiqueta').replace(/[^a-zA-Z0-9_-]+/g, '-');
+      link.download = `etiqueta-${slug}.png`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    } finally {
+      setDownloadingPng(false);
+    }
+  };
+
+  if (!open || typeof document === 'undefined') return null;
+
+  return createPortal(
+    <div
+      className="horizon-modal fixed inset-0 z-[150] flex items-end sm:items-center justify-center bg-[#050814]/85 p-0 sm:p-4"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="radar-label-preview-title"
+        tabIndex={-1}
+        className="flex max-h-[90dvh] w-full sm:max-w-2xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-[var(--border-color)] bg-[var(--bg-card)] text-[var(--text-primary)] outline-none shadow-2xl"
+      >
+        {/* Header */}
+        <div className="flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-card)] px-4 py-3.5 sm:px-5">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[var(--border-color)] bg-[var(--bg-card-subtle)] text-[var(--brand)]">
+              <Icon name="qr_code_2" size={20} />
+            </span>
+            <div className="min-w-0">
+              <h2 id="radar-label-preview-title" className="truncate text-sm font-bold text-[var(--text-heading)]">
+                Vista Previa de Etiqueta Térmica
+              </h2>
+              <p className="text-[11px] text-[var(--text-secondary)]">
+                Brother QL-800 · Rollo continuo 62 mm (696 px · corte automático)
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Cerrar vista previa de etiqueta"
+            className="flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--border-color)] bg-[var(--bg-card-subtle)] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+          >
+            <Icon name="close" size={18} />
+          </button>
+        </div>
+
+        {/* Thermal Sticker Preview Stage */}
+        <div className="flex-1 overflow-y-auto bg-[var(--bg-primary)] px-4 py-5 sm:px-6 sm:py-6 space-y-4">
+          <div className="flex items-center justify-between text-[11px] font-mono text-[var(--text-secondary)] max-w-[540px] mx-auto">
+            <span className="inline-flex items-center gap-1.5">
+              <Icon name="straighten" size={14} />
+              <span>Ancho: 62 mm (696 px)</span>
+            </span>
+            <span>B/N Térmico Directo</span>
+          </div>
+
+          <ThermalLabelPreview data={data} />
+
+          <div className="max-w-[540px] mx-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3.5 py-2.5 text-[11px] text-[var(--text-secondary)] space-y-1">
+            <div className="flex items-center gap-1.5 font-bold text-[var(--text-primary)]">
+              <Icon name="qr_code_scanner" size={14} className="text-[var(--brand)]" />
+              <span>Contenido codificado en el QR:</span>
+            </div>
+            <p className="font-mono text-[10.5px] break-all text-[var(--text-secondary)]">
+              {qrContent}
+            </p>
+          </div>
+        </div>
+
+        {/* Footer Actions */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-card)] px-4 py-3.5 sm:px-5">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => { void handleDownloadPng(); }}
+              disabled={downloadingPng}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-card-subtle)] px-3 py-2 text-xs font-bold text-[var(--text-primary)] transition-colors hover:border-[var(--border-hover)] cursor-pointer disabled:opacity-50"
+            >
+              <Icon name={downloadingPng ? 'sync' : 'download'} size={15} className={downloadingPng ? 'animate-spin' : ''} />
+              <span>Descargar PNG</span>
+            </button>
+
+            {onOpenQueue && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenQueue();
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-card-subtle)] px-3 py-2 text-xs font-bold text-[var(--text-secondary)] transition-colors hover:border-[var(--border-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                <Icon name="queue" size={15} />
+                <span>Ver cola</span>
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 ml-auto">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-xl border border-[var(--border-subtle)] px-3.5 py-2 text-xs font-bold text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              Cerrar
+            </button>
+            {onConfirmPrint && (
+              <button
+                type="button"
+                onClick={() => { void onConfirmPrint(); }}
+                disabled={isSending}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--brand-solid)] px-4 py-2 text-xs font-bold !text-white transition-colors hover:bg-[var(--brand-hover)] disabled:opacity-50 cursor-pointer"
+              >
+                <Icon name={isSending ? 'sync' : 'print'} size={16} className={isSending ? 'animate-spin' : ''} />
+                <span>{isSending ? 'Enviando…' : confirmLabel}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+};
+
 interface PrintQueueModalProps {
   open: boolean;
   onClose: () => void;
@@ -89,6 +519,7 @@ export const PrintQueueModal: React.FC<PrintQueueModalProps> = ({
   const [statusFilter, setStatusFilter] = useState<'all' | PrintJobStatus>('all');
   const [reprintingId, setReprintingId] = useState<number | null>(null);
   const [sendingCurrent, setSendingCurrent] = useState(false);
+  const [previewJob, setPreviewJob] = useState<PrintJob | null>(null);
 
   useDialogAccessibility({ open, dialogRef, onEscape: onClose });
 
@@ -375,20 +806,31 @@ export const PrintQueueModal: React.FC<PrintQueueModalProps> = ({
                       )}
                     </div>
 
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => void handleReprint(job)}
-                      className={`shrink-0 inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50 ${
-                        isFailed
-                          ? 'border-[var(--danger)]/50 bg-[var(--danger)]/15 text-[var(--danger)] hover:bg-[var(--danger)]/25'
-                          : 'border-[var(--border-color)] bg-[var(--bg-card-subtle)] text-[var(--text-primary)] hover:border-[var(--border-hover)]'
-                      }`}
-                      title="Reenviar esta etiqueta a la cola de impresión"
-                    >
-                      <Icon name={isBusy ? 'sync' : 'replay'} size={14} className={isBusy ? 'animate-spin' : ''} />
-                      <span>{isBusy ? 'Enviando…' : 'Reimprimir'}</span>
-                    </button>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewJob(job)}
+                        aria-label={`Ver vista previa de etiqueta #${job.id}`}
+                        title="Ver vista previa de la etiqueta"
+                        className="inline-flex items-center justify-center rounded-xl border border-[var(--border-color)] bg-[var(--bg-card-subtle)] p-1.5 text-[var(--text-secondary)] transition-colors hover:border-[var(--border-hover)] hover:text-[var(--brand)] cursor-pointer"
+                      >
+                        <Icon name="visibility" size={15} />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleReprint(job)}
+                        className={`shrink-0 inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50 ${
+                          isFailed
+                            ? 'border-[var(--danger)]/50 bg-[var(--danger)]/15 text-[var(--danger)] hover:bg-[var(--danger)]/25'
+                            : 'border-[var(--border-color)] bg-[var(--bg-card-subtle)] text-[var(--text-primary)] hover:border-[var(--border-hover)]'
+                        }`}
+                        title="Reenviar esta etiqueta a la cola de impresión"
+                      >
+                        <Icon name={isBusy ? 'sync' : 'replay'} size={14} className={isBusy ? 'animate-spin' : ''} />
+                        <span>{isBusy ? 'Enviando…' : 'Reimprimir'}</span>
+                      </button>
+                    </div>
                   </div>
 
                   <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-1.5 text-[10px] text-[var(--text-secondary)]">
@@ -404,6 +846,29 @@ export const PrintQueueModal: React.FC<PrintQueueModalProps> = ({
           )}
         </div>
       </div>
+
+      {previewJob && (
+        <LabelPreviewModal
+          open={Boolean(previewJob)}
+          onClose={() => setPreviewJob(null)}
+          data={{
+            pieza: previewJob.pieza,
+            vin: previewJob.vin,
+            ubicacion: previewJob.ubicacion,
+            qr_data: previewJob.qr_data,
+            order_id: previewJob.order_id,
+            order_code: previewJob.order_code,
+            job_id: previewJob.id,
+          }}
+          isSending={reprintingId === previewJob.id}
+          confirmLabel="Reimprimir en Brother QL-800"
+          onConfirmPrint={async () => {
+            const target = previewJob;
+            await handleReprint(target);
+            setPreviewJob(null);
+          }}
+        />
+      )}
     </div>,
     document.body,
   );
@@ -419,10 +884,15 @@ export const PrintLabelButton: React.FC<PrintLabelButtonProps> = ({
 }) => {
   const { toast } = useFeedback();
   const [isSending, setIsSending] = useState(false);
+  const [isPreviewOpen, setIsPreviewOpen] = useState(false);
   const [isQueueOpen, setIsQueueOpen] = useState(false);
 
-  const handlePrint = async (event: React.MouseEvent<HTMLButtonElement>) => {
+  const handleOpenPreview = (event: React.MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
+    setIsPreviewOpen(true);
+  };
+
+  const handleConfirmPrint = async () => {
     if (isSending) return;
     setIsSending(true);
     try {
@@ -433,6 +903,7 @@ export const PrintLabelButton: React.FC<PrintLabelButtonProps> = ({
         tone: 'success',
       });
       onQueued?.(job);
+      setIsPreviewOpen(false);
     } catch (error) {
       toast({
         title: 'No se pudo imprimir la etiqueta',
@@ -449,19 +920,31 @@ export const PrintLabelButton: React.FC<PrintLabelButtonProps> = ({
     setIsQueueOpen(true);
   };
 
+  const previewModal = (
+    <LabelPreviewModal
+      open={isPreviewOpen}
+      onClose={() => setIsPreviewOpen(false)}
+      data={payload}
+      isSending={isSending}
+      onConfirmPrint={handleConfirmPrint}
+      onOpenQueue={showQueueTrigger ? () => setIsQueueOpen(true) : undefined}
+    />
+  );
+
   if (variant === 'compact') {
     return (
       <>
         <button
           type="button"
-          onClick={handlePrint}
+          onClick={handleOpenPreview}
           disabled={isSending}
-          aria-label="Imprimir etiqueta térmica Brother QL-800"
-          title="Imprimir etiqueta térmica (Brother QL-800)"
+          aria-label="Ver vista previa e imprimir etiqueta térmica Brother QL-800"
+          title="Vista previa e imprimir etiqueta térmica (Brother QL-800)"
           className={`inline-flex items-center justify-center rounded-lg border border-[var(--border-color)] bg-[var(--bg-card-subtle)] p-1.5 text-[var(--brand)] transition-colors hover:border-[var(--border-hover)] hover:bg-[var(--brand-soft)] cursor-pointer disabled:opacity-50 ${className}`}
         >
           <Icon name={isSending ? 'sync' : 'print'} size={16} className={isSending ? 'animate-spin' : ''} />
         </button>
+        {previewModal}
         {isQueueOpen && (
           <PrintQueueModal
             open={isQueueOpen}
@@ -481,9 +964,9 @@ export const PrintLabelButton: React.FC<PrintLabelButtonProps> = ({
         <div className={`inline-flex items-stretch gap-1.5 ${className}`}>
           <button
             type="button"
-            onClick={handlePrint}
+            onClick={handleOpenPreview}
             disabled={isSending}
-            title="Enviar etiqueta térmica a la Brother QL-800"
+            title="Ver vista previa y enviar etiqueta térmica a la Brother QL-800"
             className="yard-btn yard-btn--secondary flex-1 px-3.5"
           >
             <Icon name={isSending ? 'sync' : 'print'} size={18} className={isSending ? 'animate-spin' : ''} />
@@ -501,6 +984,7 @@ export const PrintLabelButton: React.FC<PrintLabelButtonProps> = ({
             </button>
           )}
         </div>
+        {previewModal}
         <PrintQueueModal
           open={isQueueOpen}
           onClose={() => setIsQueueOpen(false)}
@@ -517,9 +1001,9 @@ export const PrintLabelButton: React.FC<PrintLabelButtonProps> = ({
       <div className={`inline-flex items-stretch overflow-hidden rounded-xl border border-[var(--border-color)] bg-[var(--bg-card-subtle)] ${className}`}>
         <button
           type="button"
-          onClick={handlePrint}
+          onClick={handleOpenPreview}
           disabled={isSending}
-          title="Enviar etiqueta a la impresora térmica Brother QL-800"
+          title="Ver vista previa y enviar etiqueta a la impresora térmica Brother QL-800"
           className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-[var(--text-primary)] transition-colors hover:bg-[var(--brand-soft)] hover:text-[var(--brand)] cursor-pointer disabled:opacity-50"
         >
           <Icon name={isSending ? 'sync' : 'print'} size={16} className={isSending ? 'animate-spin' : 'text-[var(--brand)]'} />
@@ -538,6 +1022,7 @@ export const PrintLabelButton: React.FC<PrintLabelButtonProps> = ({
         )}
       </div>
 
+      {previewModal}
       <PrintQueueModal
         open={isQueueOpen}
         onClose={() => setIsQueueOpen(false)}
