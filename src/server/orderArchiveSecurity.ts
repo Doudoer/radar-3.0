@@ -47,13 +47,17 @@ export interface OrderArchiveSecurityDeps {
   now?: () => number;
 }
 
-const OTP_TTL_MS = 3 * 60 * 1000;
+const OTP_TTL_MS = 5 * 60 * 1000;
 const OTP_COOLDOWN_MS = 30_000;
 const MAX_OTP_FAILED_ATTEMPTS = 5;
+const TOTP_WINDOW_STEPS = 2;
 
 const defaultOtpStore = new Map<string, OrderSecurityOtpState>();
 
 const otpKey = (action: SecurityActionKind, orderId: number) => `${action}:${orderId}`;
+const otpSettingKey = (action: SecurityActionKind, orderId: number) => `order_sec.otp.${action}.${orderId}`;
+
+type QueryExecutor = Pick<Pool, 'query' | 'execute'> | Pick<PoolConnection, 'query' | 'execute'>;
 
 const safeEqualCode = (a: string, b: string): boolean => {
   const bufA = Buffer.from(a);
@@ -62,17 +66,120 @@ const safeEqualCode = (a: string, b: string): boolean => {
   return crypto.timingSafeEqual(bufA, bufB);
 };
 
-const normalizeSecurityCode = (raw: string): string => raw.replace(/[\s-]/g, '').trim();
+const normalizeSecurityCode = (raw: string): string => raw.replace(/[^a-zA-Z0-9]/g, '').trim();
+
+const parseStoredOtpState = (raw: unknown): OrderSecurityOtpState | null => {
+  if (!raw) return null;
+  try {
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      typeof parsed.code !== 'string' ||
+      !Number.isFinite(Number(parsed.expiresAt)) ||
+      !Number.isFinite(Number(parsed.requestedAt))
+    ) {
+      return null;
+    }
+    return {
+      action: parsed.action === 'delete_archived' ? 'delete_archived' : 'archive',
+      orderId: Number(parsed.orderId),
+      code: String(parsed.code),
+      expiresAt: Number(parsed.expiresAt),
+      requestedAt: Number(parsed.requestedAt),
+      requestedByUserId: Number(parsed.requestedByUserId),
+      targetPhone: String(parsed.targetPhone || ''),
+      reason: String(parsed.reason || ''),
+      failedAttempts: Number(parsed.failedAttempts || 0),
+    };
+  } catch {
+    return null;
+  }
+};
+
+async function loadOtpState(
+  executor: QueryExecutor,
+  injectedStore: Map<string, OrderSecurityOtpState> | undefined,
+  action: SecurityActionKind,
+  orderId: number,
+  forUpdate = false,
+): Promise<OrderSecurityOtpState | null> {
+  const key = otpKey(action, orderId);
+  if (injectedStore) {
+    return injectedStore.get(key) ?? null;
+  }
+
+  try {
+    const [rows] = await executor.query<RowDataPacket[]>(
+      `SELECT setting_value FROM app_settings WHERE setting_key = ? LIMIT 1${forUpdate ? ' FOR UPDATE' : ''}`,
+      [otpSettingKey(action, orderId)],
+    );
+    const parsed = parseStoredOtpState(rows[0]?.setting_value);
+    if (parsed) {
+      defaultOtpStore.set(key, parsed);
+      return parsed;
+    }
+  } catch (err) {
+    console.warn('[Order Security OTP] Error leyendo app_settings, usando respaldo en memoria:', err);
+  }
+
+  return defaultOtpStore.get(key) ?? null;
+}
+
+async function saveOtpState(
+  executor: QueryExecutor,
+  injectedStore: Map<string, OrderSecurityOtpState> | undefined,
+  state: OrderSecurityOtpState,
+  updatedBy: number,
+): Promise<void> {
+  const key = otpKey(state.action, state.orderId);
+  if (injectedStore) {
+    injectedStore.set(key, state);
+    return;
+  }
+
+  defaultOtpStore.set(key, state);
+  try {
+    await executor.execute(
+      `INSERT INTO app_settings (setting_key, setting_value, updated_by)
+       VALUES (?, ?, ?)
+       ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value), updated_by = VALUES(updated_by)`,
+      [otpSettingKey(state.action, state.orderId), JSON.stringify(state), Number.isFinite(updatedBy) ? updatedBy : null],
+    );
+  } catch (err) {
+    console.warn('[Order Security OTP] No se pudo persistir OTP en app_settings:', err);
+  }
+}
+
+async function deleteOtpState(
+  executor: QueryExecutor,
+  injectedStore: Map<string, OrderSecurityOtpState> | undefined,
+  action: SecurityActionKind,
+  orderId: number,
+): Promise<void> {
+  const key = otpKey(action, orderId);
+  if (injectedStore) {
+    injectedStore.delete(key);
+    return;
+  }
+
+  defaultOtpStore.delete(key);
+  try {
+    await executor.execute('DELETE FROM app_settings WHERE setting_key = ?', [otpSettingKey(action, orderId)]);
+  } catch (err) {
+    console.warn('[Order Security OTP] No se pudo eliminar OTP en app_settings:', err);
+  }
+}
 
 async function resolveAdminPhone(pool: Pool, callerUserId: number): Promise<{ id: number; name: string; phone: string } | null> {
   const [callerRows] = await pool.query<RowDataPacket[]>(
-    "SELECT id, name, phone FROM users WHERE id = ? AND role = 'admin' AND active = 1 AND deleted_at IS NULL LIMIT 1",
+    'SELECT id, name, phone FROM users WHERE id = ? AND active = 1 AND deleted_at IS NULL LIMIT 1',
     [callerUserId],
   );
   let adminUser = callerRows[0];
   if (!adminUser?.phone) {
     const [fallbackRows] = await pool.query<RowDataPacket[]>(
-      "SELECT id, name, phone FROM users WHERE role = 'admin' AND active = 1 AND phone IS NOT NULL AND phone != '' AND deleted_at IS NULL ORDER BY (id = 1) DESC, id ASC LIMIT 1",
+      "SELECT id, name, phone FROM users WHERE LOWER(role) IN ('admin', 'super_admin', 'super admin', 'gerente') AND active = 1 AND phone IS NOT NULL AND phone != '' AND deleted_at IS NULL ORDER BY (id = 1) DESC, id ASC LIMIT 1",
     );
     adminUser = fallbackRows[0];
   }
@@ -85,36 +192,41 @@ async function resolveAdminPhone(pool: Pool, callerUserId: number): Promise<{ id
 }
 
 async function verifyAdminSecurityCode(options: {
+  pool: Pool;
   connection: PoolConnection;
-  otpStore: Map<string, OrderSecurityOtpState>;
+  injectedOtpStore?: Map<string, OrderSecurityOtpState>;
   action: SecurityActionKind;
   orderId: number;
   callerUserId: number;
   rawCode: string;
+  preferredMethod?: 'whatsapp' | 'totp';
   now: number;
-}): Promise<{ ok: true; method: VerificationMethod; consumedOtpKey?: string } | { ok: false; message: string }> {
-  const { connection, otpStore, action, orderId, callerUserId, rawCode, now } = options;
+}): Promise<{ ok: true; method: VerificationMethod; consumedOtp?: boolean } | { ok: false; message: string }> {
+  const { pool, connection, injectedOtpStore, action, orderId, callerUserId, rawCode, preferredMethod, now } = options;
   const cleanCode = normalizeSecurityCode(rawCode);
-  const key = otpKey(action, orderId);
-  const activeOtp = otpStore.get(key);
+  const activeOtp = await loadOtpState(connection, injectedOtpStore, action, orderId, true);
 
-  if (activeOtp && activeOtp.expiresAt <= now) {
-    otpStore.delete(key);
+  let validOtp: OrderSecurityOtpState | null = null;
+  if (activeOtp) {
+    if (activeOtp.expiresAt <= now) {
+      await deleteOtpState(pool, injectedOtpStore, action, orderId);
+    } else {
+      validOtp = activeOtp;
+    }
   }
 
-  const validOtp = otpStore.get(key);
-  if (validOtp && validOtp.expiresAt > now && safeEqualCode(validOtp.code, cleanCode)) {
-    return { ok: true, method: 'whatsapp_otp', consumedOtpKey: key };
+  if (validOtp && safeEqualCode(validOtp.code, cleanCode)) {
+    return { ok: true, method: 'whatsapp_otp', consumedOtp: true };
   }
 
   // Check caller's Google Authenticator (TOTP) or Emergency Backup Code
   const [userRows] = await connection.query<RowDataPacket[]>(
-    "SELECT id, name, totp_secret, backup_codes FROM users WHERE id = ? AND role = 'admin' AND active = 1 AND deleted_at IS NULL LIMIT 1 FOR UPDATE",
+    'SELECT id, name, totp_secret, backup_codes FROM users WHERE id = ? AND active = 1 AND deleted_at IS NULL LIMIT 1 FOR UPDATE',
     [callerUserId],
   );
   const caller = userRows[0];
 
-  if (caller?.totp_secret && /^\d{6}$/.test(cleanCode) && verifyTotpCode(String(caller.totp_secret), cleanCode, 1, now)) {
+  if (caller?.totp_secret && /^\d{6}$/.test(cleanCode) && verifyTotpCode(String(caller.totp_secret), cleanCode, TOTP_WINDOW_STEPS, now)) {
     return { ok: true, method: 'totp' };
   }
 
@@ -138,17 +250,40 @@ async function verifyAdminSecurityCode(options: {
   }
 
   if (validOtp && validOtp.expiresAt > now) {
-    validOtp.failedAttempts += 1;
-    if (validOtp.failedAttempts >= MAX_OTP_FAILED_ATTEMPTS) {
-      otpStore.delete(key);
+    const nextFailedAttempts = validOtp.failedAttempts + 1;
+    if (nextFailedAttempts >= MAX_OTP_FAILED_ATTEMPTS) {
+      await deleteOtpState(pool, injectedOtpStore, action, orderId);
       return {
         ok: false,
         message: 'Demasiados intentos fallidos. El código de seguridad fue invalidado; solicita uno nuevo.',
       };
     }
+    validOtp.failedAttempts = nextFailedAttempts;
+    await saveOtpState(pool, injectedOtpStore, validOtp, callerUserId);
     return {
       ok: false,
-      message: 'El código de seguridad ingresado es incorrecto. Verifica el código de WhatsApp o Authenticator.',
+      message: 'El código de seguridad ingresado es incorrecto. Verifica el último código enviado por WhatsApp o tu Google Authenticator.',
+    };
+  }
+
+  if (preferredMethod === 'totp') {
+    if (!caller?.totp_secret) {
+      return {
+        ok: false,
+        message: 'Tu cuenta no tiene Google Authenticator configurado. Solicita un código OTP por WhatsApp.',
+      };
+    }
+    return {
+      ok: false,
+      message:
+        'El código de Google Authenticator no coincide o está desfasado. Verifica la hora automática de tu teléfono, usa un código de respaldo de 8 dígitos o solicita un código por WhatsApp.',
+    };
+  }
+
+  if (preferredMethod === 'whatsapp') {
+    return {
+      ok: false,
+      message: 'El código OTP de WhatsApp expiró o no se encontró. Presiona "Solicitar código OTP" para recibir uno nuevo.',
     };
   }
 
@@ -184,7 +319,7 @@ export async function handleOrderArchiveSecurityRequest(
   }
   if (!requireRole(response, claims, 'admin')) return true;
 
-  const otpStore = deps.otpStore ?? defaultOtpStore;
+  const injectedOtpStore = deps.otpStore;
   const now = (deps.now ?? Date.now)();
   const callerUserId = Number(claims.sub);
 
@@ -217,8 +352,7 @@ export async function handleOrderArchiveSecurityRequest(
       return true;
     }
 
-    const key = otpKey(action, targetOrderId);
-    const existing = otpStore.get(key);
+    const existing = await loadOtpState(deps.pool, injectedOtpStore, action, targetOrderId);
     if (existing && (now - existing.requestedAt) < OTP_COOLDOWN_MS && existing.expiresAt > now) {
       const remaining = Math.max(1, Math.ceil((OTP_COOLDOWN_MS - (now - existing.requestedAt)) / 1000));
       sendJson(response, 429, {
@@ -239,28 +373,33 @@ export async function handleOrderArchiveSecurityRequest(
 
     const targetPhone = formatWasenderPhone(adminUser.phone);
     const otpCode = crypto.randomInt(100000, 1000000).toString();
-    otpStore.set(key, {
-      action,
-      orderId: targetOrderId,
-      code: otpCode,
-      expiresAt: now + OTP_TTL_MS,
-      requestedAt: now,
-      requestedByUserId: callerUserId,
-      targetPhone,
-      reason: body.reason,
-      failedAttempts: 0,
-    });
+    await saveOtpState(
+      deps.pool,
+      injectedOtpStore,
+      {
+        action,
+        orderId: targetOrderId,
+        code: otpCode,
+        expiresAt: now + OTP_TTL_MS,
+        requestedAt: now,
+        requestedByUserId: callerUserId,
+        targetPhone,
+        reason: body.reason,
+        failedAttempts: 0,
+      },
+      callerUserId,
+    );
 
     const orderLabel = String(orderRow.order_code || targetOrderId);
     const messageText = action === 'archive'
-      ? `📦 *Radar Security Alert · Archivado de Orden*\n\nHola *${adminUser.name}*, se ha solicitado archivar la orden *#${orderLabel}* (estado actual: ${orderRow.status}).\n\nMotivo: _${body.reason}_\n\nTu código de seguridad de un solo uso es:\n👉 *${otpCode}* 👈\n\n⏱️ Válido por 3 minutos. Si no solicitaste esta acción, ignora este mensaje.`
-      : `🗑️ *Radar Security Alert · Eliminación de Orden Archivada*\n\nHola *${adminUser.name}*, se ha solicitado *ELIMINAR* la orden archivada *#${orderLabel}*.\n\nMotivo: _${body.reason}_\n\nTu código de seguridad de un solo uso es:\n👉 *${otpCode}* 👈\n\n⏱️ Válido por 3 minutos. Esta acción ocultará permanentemente la orden y depurará sus archivos adjuntos.`;
+      ? `📦 *Radar Security Alert · Archivado de Orden*\n\nHola *${adminUser.name}*, se ha solicitado archivar la orden *#${orderLabel}* (estado actual: ${orderRow.status}).\n\nMotivo: _${body.reason}_\n\nTu código de seguridad de un solo uso es:\n👉 *${otpCode}* 👈\n\n⏱️ Válido por 5 minutos. Si no solicitaste esta acción, ignora este mensaje.`
+      : `🗑️ *Radar Security Alert · Eliminación de Orden Archivada*\n\nHola *${adminUser.name}*, se ha solicitado *ELIMINAR* la orden archivada *#${orderLabel}*.\n\nMotivo: _${body.reason}_\n\nTu código de seguridad de un solo uso es:\n👉 *${otpCode}* 👈\n\n⏱️ Válido por 5 minutos. Esta acción ocultará permanentemente la orden y depurará sus archivos adjuntos.`;
 
     if (!deps.wasender.configured || deps.wasender.isTestMode) {
       if (deps.wasender.isTestMode && process.env.NODE_ENV !== 'production') {
         console.log(`[TEST MODE] OTP para ${action} orden ${targetOrderId}: ${otpCode}`);
       } else {
-        otpStore.delete(key);
+        await deleteOtpState(deps.pool, injectedOtpStore, action, targetOrderId);
         sendJson(response, 503, {
           message: deps.wasender.isTestMode
             ? 'El envío por WhatsApp está deshabilitado en producción. Usa tu código de Google Authenticator (TOTP) o un código de respaldo.'
@@ -273,7 +412,7 @@ export async function handleOrderArchiveSecurityRequest(
         await deps.wasender.sendText({ to: targetPhone, text: messageText });
       } catch (err) {
         console.error(`[Order Security OTP · ${action}] Error enviando WhatsApp:`, err);
-        otpStore.delete(key);
+        await deleteOtpState(deps.pool, injectedOtpStore, action, targetOrderId);
         sendJson(response, 503, {
           message: 'Error al enviar el código por WhatsApp. Puedes usar Google Authenticator (TOTP) o un código de respaldo.',
         });
@@ -328,12 +467,14 @@ export async function handleOrderArchiveSecurityRequest(
       }
 
       const verification = await verifyAdminSecurityCode({
+        pool: deps.pool,
         connection,
-        otpStore,
+        injectedOtpStore,
         action: 'archive',
         orderId: targetOrderId,
         callerUserId,
         rawCode: data.code,
+        preferredMethod: data.method,
         now,
       });
       if (!verification.ok) {
@@ -427,9 +568,21 @@ export async function handleOrderArchiveSecurityRequest(
         ],
       );
 
+      if (verification.consumedOtp && !injectedOtpStore) {
+        try {
+          await connection.execute('DELETE FROM app_settings WHERE setting_key = ?', [otpSettingKey('archive', targetOrderId)]);
+        } catch (err) {
+          console.warn('[Order Security OTP] No se pudo limpiar OTP en app_settings:', err);
+        }
+      }
+
       await connection.commit();
-      if (verification.consumedOtpKey) {
-        otpStore.delete(verification.consumedOtpKey);
+      if (verification.consumedOtp) {
+        if (injectedOtpStore) {
+          injectedOtpStore.delete(otpKey('archive', targetOrderId));
+        } else {
+          defaultOtpStore.delete(otpKey('archive', targetOrderId));
+        }
       }
 
       const refreshed = await deps.getOrders({ id: targetOrderId, limit: 1 });
@@ -492,12 +645,14 @@ export async function handleOrderArchiveSecurityRequest(
     }
 
     const verification = await verifyAdminSecurityCode({
+      pool: deps.pool,
       connection,
-      otpStore,
+      injectedOtpStore,
       action: 'delete_archived',
       orderId: targetOrderId,
       callerUserId,
       rawCode: data.code,
+      preferredMethod: data.method,
       now,
     });
     if (!verification.ok) {
@@ -593,9 +748,21 @@ export async function handleOrderArchiveSecurityRequest(
       ],
     );
 
+    if (verification.consumedOtp && !injectedOtpStore) {
+      try {
+        await connection.execute('DELETE FROM app_settings WHERE setting_key = ?', [otpSettingKey('delete_archived', targetOrderId)]);
+      } catch (err) {
+        console.warn('[Order Security OTP] No se pudo limpiar OTP en app_settings:', err);
+      }
+    }
+
     await connection.commit();
-    if (verification.consumedOtpKey) {
-      otpStore.delete(verification.consumedOtpKey);
+    if (verification.consumedOtp) {
+      if (injectedOtpStore) {
+        injectedOtpStore.delete(otpKey('delete_archived', targetOrderId));
+      } else {
+        defaultOtpStore.delete(otpKey('delete_archived', targetOrderId));
+      }
     }
 
     void deps.purgeOrderFiles(deps.pool, targetOrderId).catch((err) => {

@@ -49,13 +49,20 @@ function makeMockDb(handlers: {
   orderRow?: Record<string, unknown> | null;
   adminRow?: Record<string, unknown> | null;
   partRow?: Record<string, unknown> | null;
+  appSettings?: Map<string, string>;
 }) {
   const executed: Array<{ sql: string; params?: unknown[] }> = [];
+  const settings = handlers.appSettings ?? new Map<string, string>();
   let committed = false;
   let rolledBack = false;
 
   const queryHandler = async (sql: string, params?: unknown[]) => {
     const normalized = sql.replace(/\s+/g, ' ').trim();
+    if (normalized.includes('FROM app_settings WHERE setting_key = ?')) {
+      const key = String(params?.[0] ?? '');
+      const val = settings.get(key);
+      return [val !== undefined ? [{ setting_value: val }] : [], []];
+    }
     if (normalized.includes('FROM orders WHERE id = ?')) {
       return [handlers.orderRow ? [handlers.orderRow] : [], []];
     }
@@ -74,6 +81,17 @@ function makeMockDb(handlers: {
     return [[], []];
   };
 
+  const executeHandler = async (sql: string, params?: unknown[]) => {
+    const normalized = sql.replace(/\s+/g, ' ').trim();
+    executed.push({ sql: normalized, params });
+    if (normalized.startsWith('INSERT INTO app_settings')) {
+      settings.set(String(params?.[0] ?? ''), String(params?.[1] ?? ''));
+    } else if (normalized.startsWith('DELETE FROM app_settings WHERE setting_key = ?')) {
+      settings.delete(String(params?.[0] ?? ''));
+    }
+    return [{ affectedRows: 1 }, []];
+  };
+
   const connection = {
     beginTransaction: vi.fn(async () => {}),
     commit: vi.fn(async () => {
@@ -84,18 +102,12 @@ function makeMockDb(handlers: {
     }),
     release: vi.fn(),
     query: vi.fn(queryHandler),
-    execute: vi.fn(async (sql: string, params?: unknown[]) => {
-      executed.push({ sql: sql.replace(/\s+/g, ' ').trim(), params });
-      return [{ affectedRows: 1 }, []];
-    }),
+    execute: vi.fn(executeHandler),
   } as unknown as PoolConnection;
 
   const pool = {
     query: vi.fn(queryHandler),
-    execute: vi.fn(async (sql: string, params?: unknown[]) => {
-      executed.push({ sql: sql.replace(/\s+/g, ' ').trim(), params });
-      return [{ affectedRows: 1 }, []];
-    }),
+    execute: vi.fn(executeHandler),
     getConnection: vi.fn(async () => connection),
   } as unknown as Pool;
 
@@ -103,6 +115,7 @@ function makeMockDb(handlers: {
     pool,
     connection,
     executed,
+    settings,
     wasCommitted: () => committed,
     wasRolledBack: () => rolledBack,
   };
@@ -437,6 +450,149 @@ describe('orderArchiveSecurity endpoints', () => {
       'order:updated',
       expect.objectContaining({ orderId: 88, action: 'ORDER_DELETED_ARCHIVED' }),
     );
+  });
+
+  it('persists WhatsApp OTP in app_settings across restarts and accepts pasted formatting', async () => {
+    let sentCode = '';
+    const sharedSettings = new Map<string, string>();
+    const db1 = makeMockDb({
+      orderRow: { id: 3727, order_code: 'ORD-2026-3727', status: 'Cotización', inventory_part_id: null, delivered_at: null, version: 1 },
+      adminRow: { id: 1, name: 'Douglas', phone: '584127307933', totp_secret: null, backup_codes: null },
+      appSettings: sharedSettings,
+    });
+
+    const fixedNow = 1_750_000_000_000;
+    const reqRes = makeResponse();
+    await handleOrderArchiveSecurityRequest(
+      makeRequest('POST', { reason: 'creada por error' }),
+      reqRes.res,
+      '/api/orders/3727/archive-admin/request-otp',
+      adminClaims,
+      {
+        pool: db1.pool,
+        wasender: {
+          configured: true,
+          isTestMode: false,
+          sendText: vi.fn(async ({ text }) => {
+            sentCode = text.match(/\*(\d{6})\*/)?.[1] ?? '';
+          }),
+        },
+        broadcastRealtimeEvent: vi.fn(),
+        purgeOrderFiles: vi.fn(async () => ({ filesDeleted: 0, bytesFreed: 0 })),
+        getOrders: vi.fn(async () => []),
+        now: () => fixedNow,
+      },
+    );
+
+    expect(reqRes.getStatus()).toBe(200);
+    expect(sentCode).toMatch(/^\d{6}$/);
+    expect(sharedSettings.has('order_sec.otp.archive.3727')).toBe(true);
+
+    // Simulate verifying from a fresh DB connection after 4 minutes (within 5-min TTL) with copied WhatsApp asterisks
+    const db2 = makeMockDb({
+      orderRow: { id: 3727, order_code: 'ORD-2026-3727', status: 'Cotización', inventory_part_id: null, delivered_at: null, version: 1 },
+      adminRow: { id: 1, name: 'Douglas', phone: '584127307933', totp_secret: null, backup_codes: null },
+      appSettings: sharedSettings,
+    });
+    const execRes = makeResponse();
+    await handleOrderArchiveSecurityRequest(
+      makeRequest('POST', { code: `*${sentCode.slice(0, 3)} ${sentCode.slice(3)}*`, reason: 'creada por error', version: 1, method: 'whatsapp' }),
+      execRes.res,
+      '/api/orders/3727/archive-admin',
+      adminClaims,
+      {
+        pool: db2.pool,
+        wasender: { configured: true, isTestMode: false, sendText: vi.fn() },
+        broadcastRealtimeEvent: vi.fn(),
+        purgeOrderFiles: vi.fn(async () => ({ filesDeleted: 0, bytesFreed: 0 })),
+        getOrders: vi.fn(async () => [{ id: '3727', code: 'ORD-2026-3727', status: 'archivado' } as any]),
+        now: () => fixedNow + 4 * 60 * 1000,
+      },
+    );
+
+    expect(execRes.getStatus()).toBe(200);
+    expect(execRes.getJson()).toMatchObject({ ok: true, verificationMethod: 'whatsapp_otp' });
+    expect(sharedSettings.has('order_sec.otp.archive.3727')).toBe(false);
+  });
+
+  it('accepts Google Authenticator TOTP with ±60s clock drift and super_admin role', async () => {
+    const secret = generateTotpSecret();
+    const fixedNow = 1_750_000_000_000;
+    const driftedTotpCode = generateTotpCode(secret, fixedNow - 60_000);
+    const db = makeMockDb({
+      orderRow: { id: 91, order_code: 'ORD-2026-0091', status: 'Cotización', inventory_part_id: null, delivered_at: null, version: 2 },
+      adminRow: { id: 1, name: 'Super Admin', totp_secret: secret, backup_codes: null },
+    });
+
+    const res = makeResponse();
+    await handleOrderArchiveSecurityRequest(
+      makeRequest('POST', { code: driftedTotpCode, reason: 'creada por error', version: 2, method: 'totp' }),
+      res.res,
+      '/api/orders/91/archive-admin',
+      { sub: '1', role: 'super_admin', email: 'admin@radar.com' },
+      {
+        pool: db.pool,
+        wasender: { configured: false, isTestMode: false, sendText: vi.fn() },
+        broadcastRealtimeEvent: vi.fn(),
+        purgeOrderFiles: vi.fn(async () => ({ filesDeleted: 0, bytesFreed: 0 })),
+        getOrders: vi.fn(async () => [{ id: '91', code: 'ORD-2026-0091', status: 'archivado' } as any]),
+        otpStore: new Map<string, OrderSecurityOtpState>(),
+        now: () => fixedNow,
+      },
+    );
+
+    expect(res.getStatus()).toBe(200);
+    expect(res.getJson()).toMatchObject({ ok: true, verificationMethod: 'totp' });
+  });
+
+  it('returns explicit diagnostic messages when TOTP is unconfigured or mismatched', async () => {
+    const fixedNow = 1_750_000_000_000;
+    const dbNoTotp = makeMockDb({
+      orderRow: { id: 92, order_code: 'ORD-2026-0092', status: 'Cotización', inventory_part_id: null, delivered_at: null, version: 1 },
+      adminRow: { id: 1, name: 'Super Admin', totp_secret: null, backup_codes: null },
+    });
+
+    const res1 = makeResponse();
+    await handleOrderArchiveSecurityRequest(
+      makeRequest('POST', { code: '123456', reason: 'creada por error', version: 1, method: 'totp' }),
+      res1.res,
+      '/api/orders/92/archive-admin',
+      adminClaims,
+      {
+        pool: dbNoTotp.pool,
+        wasender: { configured: true, isTestMode: false, sendText: vi.fn() },
+        broadcastRealtimeEvent: vi.fn(),
+        purgeOrderFiles: vi.fn(async () => ({ filesDeleted: 0, bytesFreed: 0 })),
+        getOrders: vi.fn(async () => []),
+        otpStore: new Map<string, OrderSecurityOtpState>(),
+        now: () => fixedNow,
+      },
+    );
+    expect(res1.getStatus()).toBe(400);
+    expect(res1.getJson().message).toContain('no tiene Google Authenticator configurado');
+
+    const dbWithTotp = makeMockDb({
+      orderRow: { id: 93, order_code: 'ORD-2026-0093', status: 'Cotización', inventory_part_id: null, delivered_at: null, version: 1 },
+      adminRow: { id: 1, name: 'Super Admin', totp_secret: generateTotpSecret(), backup_codes: null },
+    });
+    const res2 = makeResponse();
+    await handleOrderArchiveSecurityRequest(
+      makeRequest('POST', { code: '000000', reason: 'creada por error', version: 1, method: 'totp' }),
+      res2.res,
+      '/api/orders/93/archive-admin',
+      adminClaims,
+      {
+        pool: dbWithTotp.pool,
+        wasender: { configured: true, isTestMode: false, sendText: vi.fn() },
+        broadcastRealtimeEvent: vi.fn(),
+        purgeOrderFiles: vi.fn(async () => ({ filesDeleted: 0, bytesFreed: 0 })),
+        getOrders: vi.fn(async () => []),
+        otpStore: new Map<string, OrderSecurityOtpState>(),
+        now: () => fixedNow,
+      },
+    );
+    expect(res2.getStatus()).toBe(400);
+    expect(res2.getJson().message).toContain('Google Authenticator no coincide');
   });
 });
 

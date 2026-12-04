@@ -1233,7 +1233,7 @@ const server = createServer(async (request, response) => {
     if (authenticatedClaims?.sub && request.method === 'POST' && pathname === '/api/auth/2fa/verify-otp') {
       if (!requireRole(response, authenticatedClaims, 'admin')) return;
       const data = verifyOtpSchema.parse(await readBody(request));
-      const cleanCode = data.code.trim();
+      const cleanCode = data.code.replace(/[^a-zA-Z0-9]/g, '').trim();
       const now = Date.now();
       const ip = clientAddress(request);
       const userAgent = request.headers['user-agent'] || null;
@@ -1287,7 +1287,7 @@ const server = createServer(async (request, response) => {
       const callerUser = userRows[0];
       let verifiedViaTotp = false;
 
-      if (callerUser?.totp_secret && verifyTotpCode(callerUser.totp_secret, cleanCode, 1, now)) {
+      if (callerUser?.totp_secret && verifyTotpCode(callerUser.totp_secret, cleanCode, 2, now)) {
         verifiedViaTotp = true;
       }
 

@@ -333,7 +333,7 @@ export const verifyOtpSchema = z.object({
     .trim()
     .refine(
       (val) => {
-        const clean = val.replace(/[\s-]/g, '');
+        const clean = val.replace(/[^a-zA-Z0-9]/g, '');
         return /^[0-9]{6}$/.test(clean) || /^[a-zA-Z0-9]{8}$/.test(clean);
       },
       { message: 'El código debe tener 6 dígitos (OTP) o ser un código de respaldo de 8 caracteres' }
@@ -373,7 +373,7 @@ const securityCodeSchema = z
   .trim()
   .refine(
     (val) => {
-      const clean = val.replace(/[\s-]/g, '');
+      const clean = val.replace(/[^a-zA-Z0-9]/g, '');
       return /^[0-9]{6}$/.test(clean) || /^[a-zA-Z0-9]{8}$/.test(clean);
     },
     { message: 'El código de seguridad debe tener 6 dígitos (WhatsApp/Authenticator) o ser un código de respaldo de 8 caracteres' }
@@ -387,6 +387,7 @@ export const archiveOrderSchema = z.object({
   code: securityCodeSchema,
   reason: z.string().trim().min(5, 'Explica el motivo del archivado (mínimo 5 caracteres)').max(500),
   version: z.number().int().positive().optional(),
+  method: z.enum(['whatsapp', 'totp']).optional(),
 });
 
 export const deleteArchivedOrderOtpRequestSchema = z.object({
@@ -398,6 +399,7 @@ export const deleteArchivedOrderSchema = z.object({
   reason: z.string().trim().min(5, 'Explica el motivo de la eliminación (mínimo 5 caracteres)').max(500),
   confirmOrderCode: z.string().trim().min(1, 'Debes confirmar el código de la orden').max(80),
   version: z.number().int().positive().optional(),
+  method: z.enum(['whatsapp', 'totp']).optional(),
 });
 
 const isoDateSchema = z

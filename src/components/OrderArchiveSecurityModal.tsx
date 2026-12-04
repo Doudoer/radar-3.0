@@ -61,7 +61,7 @@ export const OrderArchiveSecurityModal: React.FC<OrderArchiveSecurityModalProps>
 
   if (!isOpen || !isSuperAdmin) return null;
 
-  const cleanCode = code.replace(/[\s-]/g, '').trim();
+  const cleanCode = code.replace(/[^a-zA-Z0-9]/g, '').trim();
   const isCodeFormatValid = /^[0-9]{6}$/.test(cleanCode) || /^[a-zA-Z0-9]{8}$/.test(cleanCode);
   const isConfirmCodeMatch = !isDelete || confirmOrderCode.trim().toUpperCase() === order.code.trim().toUpperCase();
 
@@ -109,7 +109,8 @@ export const OrderArchiveSecurityModal: React.FC<OrderArchiveSecurityModalProps>
           code: cleanCode,
           reason: reason.trim(),
           confirmOrderCode: confirmOrderCode.trim(),
-          version: order.version,
+          version: order.version && order.version > 0 ? order.version : undefined,
+          method,
         });
         setSuccessMsg(res.message || `Orden archivada #${order.code} eliminada exitosamente.`);
         setTimeout(() => {
@@ -122,7 +123,8 @@ export const OrderArchiveSecurityModal: React.FC<OrderArchiveSecurityModalProps>
         const res = await ordersApi.archiveOrderAdmin(order.id, {
           code: cleanCode,
           reason: reason.trim(),
-          version: order.version,
+          version: order.version && order.version > 0 ? order.version : undefined,
+          method,
         });
         const updatedOrder: Order = res.order ?? {
           ...order,
@@ -211,6 +213,7 @@ export const OrderArchiveSecurityModal: React.FC<OrderArchiveSecurityModalProps>
               <button
                 type="button"
                 onClick={() => {
+                  if (method !== 'whatsapp') setCode('');
                   setMethod('whatsapp');
                   setError('');
                 }}
@@ -227,6 +230,7 @@ export const OrderArchiveSecurityModal: React.FC<OrderArchiveSecurityModalProps>
               <button
                 type="button"
                 onClick={() => {
+                  if (method !== 'totp') setCode('');
                   setMethod('totp');
                   setError('');
                 }}
@@ -286,7 +290,7 @@ export const OrderArchiveSecurityModal: React.FC<OrderArchiveSecurityModalProps>
                 <div className="text-[11px] font-mono text-slate-300">
                   {otpSent ? (
                     <span className="text-emerald-300">
-                      Código enviado por WhatsApp {targetPhoneMasked ? `(${targetPhoneMasked})` : ''}. Válido por 3 min.
+                      Código enviado por WhatsApp {targetPhoneMasked ? `(${targetPhoneMasked})` : ''}. Válido por 5 min.
                     </span>
                   ) : (
                     <span>Solicita un código de un solo uso al WhatsApp del Super Administrador.</span>
@@ -315,7 +319,7 @@ export const OrderArchiveSecurityModal: React.FC<OrderArchiveSecurityModalProps>
                   type="text"
                   inputMode={method === 'whatsapp' ? 'numeric' : 'text'}
                   value={code}
-                  onChange={(e) => setCode(e.target.value.slice(0, 12))}
+                  onChange={(e) => setCode(e.target.value.replace(/[^a-zA-Z0-9\s-]/g, '').slice(0, 14))}
                   disabled={loading}
                   placeholder={method === 'whatsapp' ? '000000' : '000000 o XXXX-XXXX'}
                   autoComplete="one-time-code"

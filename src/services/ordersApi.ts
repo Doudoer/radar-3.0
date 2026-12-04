@@ -72,7 +72,7 @@ export const ordersApi = {
       `/orders/${orderId}/archive-admin/request-otp`,
       { method: 'POST', body: JSON.stringify(payload) }
     ),
-  archiveOrderAdmin: (orderId: string | number, payload: { code: string; reason: string; version?: number }) =>
+  archiveOrderAdmin: (orderId: string | number, payload: { code: string; reason: string; version?: number; method?: 'whatsapp' | 'totp' }) =>
     request<{ ok: boolean; message: string; newStatus: string; verificationMethod?: string; order?: Order | null }>(
       `/orders/${orderId}/archive-admin`,
       { method: 'POST', body: JSON.stringify(payload) }
@@ -84,7 +84,7 @@ export const ordersApi = {
     ),
   deleteArchivedOrderAdmin: (
     orderId: string | number,
-    payload: { code: string; reason: string; confirmOrderCode: string; version?: number }
+    payload: { code: string; reason: string; confirmOrderCode: string; version?: number; method?: 'whatsapp' | 'totp' }
   ) =>
     request<{ ok: boolean; message: string; orderId: string; orderCode?: string; verificationMethod?: string }>(
       `/orders/${orderId}/delete-archived`,
