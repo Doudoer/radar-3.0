@@ -786,6 +786,19 @@ export const parsePbxExtensions = (value: string | null | undefined): string[] =
   return [...new Set(tokens)];
 };
 
+const DARREL_DEFAULT_EXTENSIONS = ['202', '302', '401', '1000'] as const;
+
+export const resolveUserPbxExtensions = (
+  userName: string | null | undefined,
+  rawPbxExtension: string | null | undefined,
+): string[] => {
+  const parsed = parsePbxExtensions(rawPbxExtension);
+  if (parsed.length === 1 && parsed[0] === '202' && /\bdarrel\b/i.test(String(userName || ''))) {
+    return [...DARREL_DEFAULT_EXTENSIONS];
+  }
+  return parsed;
+};
+
 interface PbxDirectoryUser {
   userId: number;
   name: string;
@@ -808,8 +821,8 @@ const loadPbxExtensionDirectory = async (
     const namesByExt: Record<string, string> = {};
     const users: PbxDirectoryUser[] = [];
     for (const r of rows) {
-      const extensions = parsePbxExtensions(r.pbx_extension);
       const name = String(r.name || '').trim();
+      const extensions = resolveUserPbxExtensions(name, r.pbx_extension);
       if (!extensions.length || !name) continue;
       const entry: PbxDirectoryUser = {
         userId: Number(r.id),

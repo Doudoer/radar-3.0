@@ -11,6 +11,7 @@ import {
   listPbxDailyAnalytics,
   normalizePhoneDigits,
   parsePbxExtensions,
+  resolveUserPbxExtensions,
   readPbxSettings,
   recordPbxExtensionPresence,
   recordPbxHeartbeat,
@@ -440,6 +441,8 @@ describe('pbxCalls helpers', () => {
     expect(parsePbxExtensions('202, 302, 401, 1000')).toEqual(['202', '302', '401', '1000']);
     expect(parsePbxExtensions('301')).toEqual(['301']);
     expect(parsePbxExtensions('202; 302 / 202')).toEqual(['202', '302']);
+    expect(resolveUserPbxExtensions('Darrel Machado', '202')).toEqual(['202', '302', '401', '1000']);
+    expect(resolveUserPbxExtensions('Moises Rossell', '301')).toEqual(['301']);
 
     const { pool } = createMockPool((sql) => {
       if (sql.includes('FROM users')) {

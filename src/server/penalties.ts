@@ -12,7 +12,7 @@ import {
 import { ACK_NOTIFICATION_CUTOFF, POST_DELIVERY_FOLLOWUP_CUTOFF } from '../utils/orderWorkflow';
 import { isYardEmployee, settleEmployeeCompensation, type EmployeeCommissionsSummary, type EmployeeSettlementSummary } from '../utils/commissions';
 import { getUserCommissionsSummary, getUserCarryoverDebt, saveUserCarryoverDebt } from './commissions';
-import { isDuringPbxBusinessHours, parsePbxExtensions, parseRejectedExts } from './pbxCalls';
+import { isDuringPbxBusinessHours, parseRejectedExts, resolveUserPbxExtensions } from './pbxCalls';
 
 const LOOKBACK_DAYS = 90;
 const OPEN_CLAIM_STATUSES = ['Pending', 'In Process'];
@@ -516,14 +516,14 @@ export const syncPenalties = async (pool: Pool, now = new Date()): Promise<void>
     );
 
     const [extUserRows] = await pool.query<RowDataPacket[]>(
-      `SELECT id, pbx_extension, role FROM users
+      `SELECT id, name, pbx_extension, role FROM users
         WHERE deleted_at IS NULL AND pbx_extension IS NOT NULL AND pbx_extension <> ''`,
     );
     const userByExt = new Map<string, number>();
     const allKnownExtensions = new Set<string>();
     const callCenterAdvisorSet = new Set<number>();
     for (const ur of extUserRows) {
-      const exts = parsePbxExtensions(ur.pbx_extension);
+      const exts = resolveUserPbxExtensions(ur.name, ur.pbx_extension);
       const uId = Number(ur.id);
       for (const ext of exts) {
         userByExt.set(ext, uId);

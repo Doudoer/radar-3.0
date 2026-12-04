@@ -4,7 +4,7 @@ import {
   closeOrphanedPbxCalls,
   listActiveIncomingCalls,
   parseCallerLanguageAndName,
-  parsePbxExtensions,
+  resolveUserPbxExtensions,
   readPbxSettings,
   recordPbxExtensionPresence,
   recordPbxHeartbeat,
@@ -517,12 +517,12 @@ export const createPbxAmiManager = (
               client.write('Action: PJSIPShowEndpoints\r\n\r\n');
               client.write('Action: SIPpeers\r\n\r\n');
               void pool.query<import('mysql2/promise').RowDataPacket[]>(
-                "SELECT DISTINCT pbx_extension FROM users WHERE deleted_at IS NULL AND pbx_extension IS NOT NULL AND TRIM(pbx_extension) <> ''",
+                "SELECT name, pbx_extension FROM users WHERE deleted_at IS NULL AND pbx_extension IS NOT NULL AND TRIM(pbx_extension) <> ''",
               ).then(([extRows]) => {
                 if (client.destroyed) return;
                 const polledExts = new Set<string>();
                 for (const r of extRows) {
-                  for (const ext of parsePbxExtensions(r.pbx_extension)) {
+                  for (const ext of resolveUserPbxExtensions(r.name, r.pbx_extension)) {
                     if (/^\d{2,5}$/.test(ext) && !polledExts.has(ext)) {
                       polledExts.add(ext);
                       client.write(`Action: ExtensionState\r\nExten: ${ext}\r\nContext: from-internal\r\nActionID: extstate-${ext}\r\n\r\n`);
