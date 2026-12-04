@@ -2,7 +2,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { WorkflowActionForm } from '../src/components/OrderWorkflowPanel';
-import { workflowTasks, type WorkflowOrder } from '../src/utils/orderWorkflow';
+import { workflowTasks, type WorkflowEvent, type WorkflowOrder } from '../src/utils/orderWorkflow';
 
 const delivered: WorkflowOrder = {
   id: '577', code: 'ORD-TEST', userId: 7, advisor: 'Test operator', version: 1,
@@ -29,5 +29,55 @@ describe('current post-delivery followup', () => {
   });
   it('excludes orders delivered prior to the post-delivery followup cutoff (postDeliveryFinalized)', () => {
     expect(workflowTasks({ ...delivered, postDeliveryFinalized: true }, [], '2026-11-05')).toEqual([]);
+  });
+  it('stops all remaining post-delivery milestones ONLY when partStatus is installed_ok', () => {
+    const makeEvent = (task: WorkflowEvent['task'], overrides: Partial<WorkflowEvent> = {}): WorkflowEvent => ({
+      id: task,
+      task,
+      outcome: 'completed',
+      actorId: 7,
+      actorName: 'Darrel Machado',
+      createdAt: '2026-11-01T16:00:00Z',
+      notes: 'OK',
+      evidence: 'OK',
+      nextDueDate: null,
+      nextAction: null,
+      blockedBy: null,
+      scheduledAt: null,
+      contactResult: null,
+      partStatus: null,
+      ...overrides,
+    });
+    const baseStages: WorkflowEvent[] = (['quote', 'ack', 'prepare', 'delivery'] as const).map((task) => makeEvent(task));
+
+    // Day 3 verified installed_ok -> no Day 7, no Day 14
+    const closedAtDay3: WorkflowEvent[] = [
+      ...baseStages,
+      makeEvent('post_3', {
+        createdAt: '2026-11-05T16:00:00Z',
+        notes: 'Pieza instalada y funcionando',
+        contactResult: 'answered',
+        partStatus: 'installed_ok',
+      }),
+    ];
+    expect(workflowTasks(delivered, closedAtDay3, '2026-11-10')).toEqual([]);
+
+    // Day 3 verified not_installed -> Day 7 is still required
+    const notInstalledAtDay3: WorkflowEvent[] = closedAtDay3.map((e) =>
+      e.task === 'post_3' ? { ...e, partStatus: 'not_installed' } : e,
+    );
+    expect(workflowTasks(delivered, notInstalledAtDay3, '2026-11-10')[0]?.task).toBe('post_7');
+
+    // Day 7 verified installed_ok -> no Day 14
+    const closedAtDay7: WorkflowEvent[] = [
+      ...notInstalledAtDay3,
+      makeEvent('post_7', {
+        createdAt: '2026-11-09T16:00:00Z',
+        notes: 'Ya quedó instalada y probada',
+        contactResult: 'answered',
+        partStatus: 'installed_ok',
+      }),
+    ];
+    expect(workflowTasks(delivered, closedAtDay7, '2026-11-16')).toEqual([]);
   });
 });

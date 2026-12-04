@@ -4,6 +4,7 @@ import {
   closeOrphanedPbxCalls,
   listActiveIncomingCalls,
   parseCallerLanguageAndName,
+  parsePbxExtensions,
   readPbxSettings,
   recordPbxExtensionPresence,
   recordPbxHeartbeat,
@@ -519,10 +520,13 @@ export const createPbxAmiManager = (
                 "SELECT DISTINCT pbx_extension FROM users WHERE deleted_at IS NULL AND pbx_extension IS NOT NULL AND TRIM(pbx_extension) <> ''",
               ).then(([extRows]) => {
                 if (client.destroyed) return;
+                const polledExts = new Set<string>();
                 for (const r of extRows) {
-                  const ext = String(r.pbx_extension || '').trim();
-                  if (/^\d{2,5}$/.test(ext)) {
-                    client.write(`Action: ExtensionState\r\nExten: ${ext}\r\nContext: from-internal\r\nActionID: extstate-${ext}\r\n\r\n`);
+                  for (const ext of parsePbxExtensions(r.pbx_extension)) {
+                    if (/^\d{2,5}$/.test(ext) && !polledExts.has(ext)) {
+                      polledExts.add(ext);
+                      client.write(`Action: ExtensionState\r\nExten: ${ext}\r\nContext: from-internal\r\nActionID: extstate-${ext}\r\n\r\n`);
+                    }
                   }
                 }
               }).catch(() => {});

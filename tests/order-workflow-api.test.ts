@@ -340,6 +340,9 @@ describe('workflow API transactional enforcement', () => {
     const closure = connection.execute.mock.calls.find(call => String(call[0]).includes('followup_closed_at'));
     expect(String(closure?.[0])).toContain('followup_closed_reason');
     expect(closure?.[1]).toEqual([7, '901']);
+    const voidPenalty = connection.execute.mock.calls.find(call => String(call[0]).includes("UPDATE order_penalties") && String(call[0]).includes("status='void'"));
+    expect(voidPenalty).toBeDefined();
+    expect(voidPenalty?.[1]).toEqual(['901']);
     expect(connection.commit).toHaveBeenCalledOnce();
   });
   it('rejects missing channel, contradictory message results and missing warning before writing', async () => {

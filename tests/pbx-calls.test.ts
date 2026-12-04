@@ -10,6 +10,7 @@ import {
   listPbxCallLogs,
   listPbxDailyAnalytics,
   normalizePhoneDigits,
+  parsePbxExtensions,
   readPbxSettings,
   recordPbxExtensionPresence,
   recordPbxHeartbeat,
@@ -433,5 +434,160 @@ describe('pbxCalls helpers', () => {
       workdayElapsedSeconds: 14400,
       availabilityPct: 50,
     });
+  });
+
+  it('includes Moises Rossell (301) and consolidates Darrel Machado multi-extensions (202, 302, 401, 1000) without self-rejection double counts', async () => {
+    expect(parsePbxExtensions('202, 302, 401, 1000')).toEqual(['202', '302', '401', '1000']);
+    expect(parsePbxExtensions('301')).toEqual(['301']);
+    expect(parsePbxExtensions('202; 302 / 202')).toEqual(['202', '302']);
+
+    const { pool } = createMockPool((sql) => {
+      if (sql.includes('FROM users')) {
+        return [
+          { id: 1, name: 'Douglas Villalobos', pbx_extension: '501', role: 'admin' },
+          { id: 4, name: 'Darrel Machado', pbx_extension: '202, 302, 401, 1000', role: 'operator' },
+          { id: 8, name: 'Moises Rossell', pbx_extension: '301', role: 'operator' },
+        ];
+      }
+      if (sql.includes('answered_by_ext, rejected_by_exts')) {
+        return [
+          // Call 1: Inbound answered by Darrel on 202 while his own 302 & 1000 stopped ringing (must NOT count as rejection for Darrel!)
+          {
+            direction: 'inbound',
+            status: 'ended',
+            caller_number: '+19195550001',
+            destination: '600',
+            answered_by_ext: '202',
+            rejected_by_exts: '302,1000',
+            billsec_seconds: 60,
+            duration_seconds: 65,
+            started_at: '2026-12-04T14:10:00.000Z',
+            answered_at: '2026-12-04T14:10:05.000Z',
+          },
+          // Call 2: Outbound call placed by Darrel from ext 1000
+          {
+            direction: 'outbound',
+            status: 'ended',
+            caller_number: '1000',
+            destination: '+19195550002',
+            answered_by_ext: null,
+            rejected_by_exts: null,
+            billsec_seconds: 90,
+            duration_seconds: 95,
+            started_at: '2026-12-04T14:20:00.000Z',
+            answered_at: '2026-12-04T14:20:05.000Z',
+          },
+          // Call 3: Missed call directed to Darrel's ext 401
+          {
+            direction: 'inbound',
+            status: 'missed',
+            caller_number: '+19195550003',
+            destination: '401',
+            answered_by_ext: null,
+            rejected_by_exts: null,
+            billsec_seconds: 0,
+            duration_seconds: 18,
+            started_at: '2026-12-04T14:25:00.000Z',
+            answered_at: null,
+          },
+          // Call 4: Inbound call answered by Moises Rossell on ext 301 (Darrel rejected on 202 & 302 -> only 1 rejection for Darrel)
+          {
+            direction: 'inbound',
+            status: 'ended',
+            caller_number: '+19195550004',
+            destination: '600',
+            answered_by_ext: '301',
+            rejected_by_exts: '202,302',
+            billsec_seconds: 120,
+            duration_seconds: 125,
+            started_at: '2026-12-04T14:30:00.000Z',
+            answered_at: '2026-12-04T14:30:05.000Z',
+          },
+          // Call 5: Outbound call by Moises Rossell on ext 301
+          {
+            direction: 'outbound',
+            status: 'ended',
+            caller_number: '301',
+            destination: '+19195550005',
+            answered_by_ext: null,
+            rejected_by_exts: null,
+            billsec_seconds: 40,
+            duration_seconds: 44,
+            started_at: '2026-12-04T14:40:00.000Z',
+            answered_at: '2026-12-04T14:40:04.000Z',
+          },
+        ];
+      }
+      return [];
+    });
+
+    const analytics = await listPbxDailyAnalytics(pool, 7, '2026-12-01', '2026-12-04');
+
+    const moises = analytics.employeePerformance.find((e) => e.userName === 'Moises Rossell');
+    expect(moises).toBeDefined();
+    expect(moises).toMatchObject({
+      userId: 8,
+      pbxExtension: '301',
+      pbxExtensions: ['301'],
+      analyticsRole: 'call_center',
+      receivedCount: 1,
+      answeredCount: 1,
+      missedCount: 0,
+      rejectedCount: 0,
+      outboundCount: 1,
+      outboundAnsweredCount: 1,
+      answerRate: 100,
+      totalTalkSeconds: 160,
+      avgTalkSeconds: 80,
+    });
+
+    const darrel = analytics.employeePerformance.find((e) => e.userName === 'Darrel Machado');
+    expect(darrel).toBeDefined();
+    expect(darrel).toMatchObject({
+      userId: 4,
+      pbxExtension: '202, 302, 401, 1000',
+      pbxExtensions: ['202', '302', '401', '1000'],
+      analyticsRole: 'call_center',
+      receivedCount: 3, // Call 1 (answered on 202) + Call 3 (missed on 401) + Call 4 (rejected once on 202/302)
+      answeredCount: 1,
+      missedCount: 1,
+      rejectedCount: 1, // Deduplicated across 202 & 302 on Call 4, and NOT penalized on Call 1
+      outboundCount: 1,
+      outboundAnsweredCount: 1,
+      totalTalkSeconds: 150, // 60 + 90
+      avgTalkSeconds: 75,
+    });
+    expect(darrel!.extensionBreakdown.map((s) => s.extension)).toEqual(['202', '302', '401', '1000']);
+    expect(darrel!.extensionBreakdown.find((s) => s.extension === '202')).toMatchObject({ answeredCount: 1, rejectedCount: 1 });
+    expect(darrel!.extensionBreakdown.find((s) => s.extension === '1000')).toMatchObject({ outboundCount: 1, totalTalkSeconds: 90 });
+    expect(darrel!.extensionBreakdown.find((s) => s.extension === '401')).toMatchObject({ missedCount: 1 });
+
+    // Call log directory maps all 4 Darrel extensions + Moises 301
+    const logs = await listPbxCallLogs(pool, { date: '2026-12-04' });
+    expect(logs.extensionUsers).toMatchObject({
+      '202': 'Darrel Machado',
+      '302': 'Darrel Machado',
+      '401': 'Darrel Machado',
+      '1000': 'Darrel Machado',
+      '301': 'Moises Rossell',
+      '501': 'Douglas Villalobos',
+    });
+
+    // Presence report groups Darrel's 4 extensions consecutively, then Moises 301, then Admin 501, then unassigned 502
+    const presence = await getPbxExtensionsPresenceReport(
+      pool,
+      '2026-12-04',
+      { '202': 'online', '302': 'offline', '401': 'offline', '1000': 'online', '301': 'online', '501': 'offline', '502': 'online' },
+      new Date('2026-12-04T15:00:00.000Z'),
+    );
+    expect(presence.extensions.map((e) => `${e.extension}:${e.userName}`)).toEqual([
+      '202:Darrel Machado',
+      '302:Darrel Machado',
+      '401:Darrel Machado',
+      '1000:Darrel Machado',
+      '301:Moises Rossell',
+      '501:Douglas Villalobos',
+      '502:Ext. 502',
+    ]);
   });
 });

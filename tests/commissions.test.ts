@@ -95,7 +95,7 @@ describe('Employee Commissions & Salary Protection', () => {
     expect(isDuringPbxBusinessHours(middleOfNight)).toBe(false);
   });
 
-  it('exempts internal numbers, 169014, and 9844004618 from generating call penalties', () => {
+  it('exempts internal numbers, 169014, 9844004618, and 4356607634 from generating call penalties', () => {
     const knownExtensions = new Set(['201', '202', '204', '501']);
 
     // 169014 internal line / test number
@@ -108,6 +108,12 @@ describe('Employee Commissions & Salary Protection', () => {
     expect(isExemptFromCallPenalties('+19844004618', 'English:+19844004618', 'inbound', knownExtensions)).toBe(true);
     expect(isExemptFromCallPenalties('19844004618', null, 'inbound', knownExtensions)).toBe(true);
     expect(isExemptFromCallPenalties('(984) 400-4618', null, 'inbound', knownExtensions)).toBe(true);
+
+    // 4356607634 internal line in various formats
+    expect(isExemptFromCallPenalties('4356607634', null, 'inbound', knownExtensions)).toBe(true);
+    expect(isExemptFromCallPenalties('+14356607634', 'English:+14356607634', 'inbound', knownExtensions)).toBe(true);
+    expect(isExemptFromCallPenalties('14356607634', null, 'inbound', knownExtensions)).toBe(true);
+    expect(isExemptFromCallPenalties('(435) 660-7634', null, 'inbound', knownExtensions)).toBe(true);
 
     // Internal extensions & internal direction
     expect(isExemptFromCallPenalties('204', null, 'inbound', knownExtensions)).toBe(true);

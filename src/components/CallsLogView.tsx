@@ -98,10 +98,8 @@ interface EmployeeDailyBreakdown {
   avgTalkSeconds: number;
 }
 
-interface EmployeeCallPerformance {
-  userId: number | null;
-  userName: string;
-  pbxExtension: string;
+interface ExtensionSubBreakdown {
+  extension: string;
   receivedCount: number;
   answeredCount: number;
   missedCount: number;
@@ -111,6 +109,24 @@ interface EmployeeCallPerformance {
   answerRate: number;
   totalTalkSeconds: number;
   avgTalkSeconds: number;
+}
+
+interface EmployeeCallPerformance {
+  userId: number | null;
+  userName: string;
+  pbxExtension: string;
+  pbxExtensions?: string[];
+  analyticsRole?: 'call_center' | 'admin_support';
+  receivedCount: number;
+  answeredCount: number;
+  missedCount: number;
+  rejectedCount: number;
+  outboundCount: number;
+  outboundAnsweredCount: number;
+  answerRate: number;
+  totalTalkSeconds: number;
+  avgTalkSeconds: number;
+  extensionBreakdown?: ExtensionSubBreakdown[];
   dailyBreakdown?: EmployeeDailyBreakdown[];
 }
 
@@ -1702,27 +1718,52 @@ export const CallsLogView: React.FC<CallsLogViewProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--border-subtle)]">
-                    {employeePerformance.map((emp) => (
-                      <tr
-                        key={emp.pbxExtension}
-                        onClick={() => {
-                          setSelectedEmployeeExt(emp.pbxExtension);
-                          setAnalyticsSubView('daily_employee');
-                        }}
-                        className="cursor-pointer hover:bg-[var(--bg-surface)]/70 transition"
-                      >
-                        <td className="px-3.5 py-2.5 font-bold text-[var(--text-heading)]">{emp.userName}</td>
-                        <td className="px-3 py-2.5 font-mono text-[var(--text-secondary)]">Ext. {emp.pbxExtension}</td>
-                        <td className="px-3 py-2.5 font-mono font-bold text-[var(--text-heading)]">{emp.receivedCount ?? 0}</td>
-                        <td className="px-3 py-2.5 font-mono font-bold text-emerald-600 dark:text-emerald-400">{emp.answeredCount ?? 0}</td>
-                        <td className="px-3 py-2.5 font-mono font-bold text-rose-600 dark:text-rose-400">{emp.missedCount ?? 0}</td>
-                        <td className="px-3 py-2.5 font-mono font-bold text-amber-600 dark:text-amber-400">{emp.rejectedCount ?? 0}</td>
-                        <td className="px-3 py-2.5 font-mono font-bold text-cyan-600 dark:text-cyan-400">{emp.outboundCount ?? 0}</td>
-                        <td className="px-3 py-2.5 font-mono font-semibold text-[var(--text-secondary)]">{emp.answerRate ?? 0}%</td>
-                        <td className="px-3 py-2.5 font-mono text-[var(--text-secondary)]">{formatDuration(emp.totalTalkSeconds ?? 0)}</td>
-                        <td className="px-3.5 py-2.5 text-right font-mono text-[var(--text-secondary)]">{formatDuration(emp.avgTalkSeconds ?? 0)}</td>
-                      </tr>
-                    ))}
+                    {employeePerformance.map((emp) => {
+                      const extList = emp.pbxExtensions && emp.pbxExtensions.length > 0
+                        ? emp.pbxExtensions
+                        : [emp.pbxExtension];
+                      return (
+                        <tr
+                          key={emp.pbxExtension}
+                          onClick={() => {
+                            setSelectedEmployeeExt(emp.pbxExtension);
+                            setAnalyticsSubView('daily_employee');
+                          }}
+                          className="cursor-pointer hover:bg-[var(--bg-surface)]/70 transition"
+                        >
+                          <td className="px-3.5 py-2.5 font-bold text-[var(--text-heading)]">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span>{emp.userName}</span>
+                              {emp.analyticsRole === 'admin_support' && (
+                                <span className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9.5px] font-semibold text-[var(--text-muted)]">
+                                  Apoyo gerencial
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-3 py-2.5 font-mono text-[var(--text-secondary)]">
+                            <div className="flex flex-wrap items-center gap-1">
+                              {extList.map((ext) => (
+                                <span
+                                  key={ext}
+                                  className="inline-flex rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10.5px] font-bold text-[var(--text-heading)]"
+                                >
+                                  {ext}
+                                </span>
+                              ))}
+                            </div>
+                          </td>
+                          <td className="px-3 py-2.5 font-mono font-bold text-[var(--text-heading)]">{emp.receivedCount ?? 0}</td>
+                          <td className="px-3 py-2.5 font-mono font-bold text-emerald-600 dark:text-emerald-400">{emp.answeredCount ?? 0}</td>
+                          <td className="px-3 py-2.5 font-mono font-bold text-rose-600 dark:text-rose-400">{emp.missedCount ?? 0}</td>
+                          <td className="px-3 py-2.5 font-mono font-bold text-amber-600 dark:text-amber-400">{emp.rejectedCount ?? 0}</td>
+                          <td className="px-3 py-2.5 font-mono font-bold text-cyan-600 dark:text-cyan-400">{emp.outboundCount ?? 0}</td>
+                          <td className="px-3 py-2.5 font-mono font-semibold text-[var(--text-secondary)]">{emp.answerRate ?? 0}%</td>
+                          <td className="px-3 py-2.5 font-mono text-[var(--text-secondary)]">{formatDuration(emp.totalTalkSeconds ?? 0)}</td>
+                          <td className="px-3.5 py-2.5 text-right font-mono text-[var(--text-secondary)]">{formatDuration(emp.avgTalkSeconds ?? 0)}</td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                   <tfoot className="border-t-2 border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 text-xs font-black">
                     <tr>
@@ -1796,6 +1837,44 @@ export const CallsLogView: React.FC<CallsLogViewProps> = ({
                               </div>
                             );
                           })}
+                        </div>
+                      </div>
+                    )}
+
+                    {emp.extensionBreakdown && emp.extensionBreakdown.length > 1 && (
+                      <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2">
+                        <p className="text-[11px] font-black uppercase tracking-wider text-[var(--text-muted)]">
+                          Desglose por Extensión ({emp.extensionBreakdown.map((s) => s.extension).join(' · ')})
+                        </p>
+                        <div className="overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/40">
+                          <table className="w-full text-left text-[11px]">
+                            <thead className="border-b border-[var(--border-subtle)] text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                              <tr>
+                                <th className="px-3 py-2">Ext.</th>
+                                <th className="px-2.5 py-2">Recibidas</th>
+                                <th className="px-2.5 py-2">Contestadas</th>
+                                <th className="px-2.5 py-2">Perdidas</th>
+                                <th className="px-2.5 py-2">Rechazadas</th>
+                                <th className="px-2.5 py-2">Realizadas</th>
+                                <th className="px-2.5 py-2">% Atención</th>
+                                <th className="px-3 py-2 text-right">Tiempo hablado</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-[var(--border-subtle)] font-mono">
+                              {emp.extensionBreakdown.map((sub) => (
+                                <tr key={sub.extension}>
+                                  <td className="px-3 py-1.5 font-bold text-[var(--text-heading)]">Ext. {sub.extension}</td>
+                                  <td className="px-2.5 py-1.5 font-bold text-[var(--text-heading)]">{sub.receivedCount}</td>
+                                  <td className="px-2.5 py-1.5 font-bold text-emerald-600 dark:text-emerald-400">{sub.answeredCount}</td>
+                                  <td className="px-2.5 py-1.5 font-bold text-rose-600 dark:text-rose-400">{sub.missedCount}</td>
+                                  <td className="px-2.5 py-1.5 font-bold text-amber-600 dark:text-amber-400">{sub.rejectedCount}</td>
+                                  <td className="px-2.5 py-1.5 font-bold text-cyan-600 dark:text-cyan-400">{sub.outboundCount}</td>
+                                  <td className="px-2.5 py-1.5 text-[var(--text-secondary)]">{sub.answerRate}%</td>
+                                  <td className="px-3 py-1.5 text-right text-[var(--text-secondary)]">{formatDuration(sub.totalTalkSeconds)}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
                         </div>
                       </div>
                     )}

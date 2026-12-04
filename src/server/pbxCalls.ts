@@ -125,10 +125,24 @@ export interface PbxEmployeeDailyBreakdown {
   avgTalkSeconds: number;
 }
 
+export interface PbxExtensionSubBreakdown {
+  extension: string;
+  receivedCount: number;
+  answeredCount: number;
+  missedCount: number;
+  rejectedCount: number;
+  outboundCount: number;
+  outboundAnsweredCount: number;
+  answerRate: number;
+  totalTalkSeconds: number;
+  avgTalkSeconds: number;
+}
+
 export interface PbxEmployeeCallPerformance {
   userId: number | null;
   userName: string;
   pbxExtension: string;
+  pbxExtensions: string[];
   analyticsRole: 'call_center' | 'admin_support';
   receivedCount: number;
   answeredCount: number;
@@ -139,6 +153,7 @@ export interface PbxEmployeeCallPerformance {
   answerRate: number;
   totalTalkSeconds: number;
   avgTalkSeconds: number;
+  extensionBreakdown: PbxExtensionSubBreakdown[];
   dailyBreakdown: PbxEmployeeDailyBreakdown[];
 }
 
@@ -762,25 +777,55 @@ const summarizeCallRows = (rows: RowDataPacket[]): PbxCallSummary => {
   };
 };
 
+export const parsePbxExtensions = (value: string | null | undefined): string[] => {
+  if (!value) return [];
+  const tokens = String(value)
+    .split(/[,;\s/|]+/)
+    .map((token) => token.trim())
+    .filter((token) => /^\d{2,6}$/.test(token));
+  return [...new Set(tokens)];
+};
+
+interface PbxDirectoryUser {
+  userId: number;
+  name: string;
+  role: string;
+  extensions: string[];
+}
+
 const loadPbxExtensionDirectory = async (
   pool: Pool,
-): Promise<{ byExt: Record<string, { userId: number; name: string }>; namesByExt: Record<string, string> }> => {
+): Promise<{
+  byExt: Record<string, PbxDirectoryUser>;
+  namesByExt: Record<string, string>;
+  users: PbxDirectoryUser[];
+}> => {
   try {
     const [rows] = await pool.query<RowDataPacket[]>(
-      "SELECT id, name, pbx_extension FROM users WHERE deleted_at IS NULL AND pbx_extension IS NOT NULL AND TRIM(pbx_extension) <> ''",
+      "SELECT id, name, pbx_extension, role FROM users WHERE deleted_at IS NULL AND pbx_extension IS NOT NULL AND TRIM(pbx_extension) <> ''",
     );
-    const byExt: Record<string, { userId: number; name: string }> = {};
+    const byExt: Record<string, PbxDirectoryUser> = {};
     const namesByExt: Record<string, string> = {};
+    const users: PbxDirectoryUser[] = [];
     for (const r of rows) {
-      const ext = String(r.pbx_extension || '').trim();
+      const extensions = parsePbxExtensions(r.pbx_extension);
       const name = String(r.name || '').trim();
-      if (!ext || !name) continue;
-      byExt[ext] = { userId: Number(r.id), name };
-      namesByExt[ext] = name;
+      if (!extensions.length || !name) continue;
+      const entry: PbxDirectoryUser = {
+        userId: Number(r.id),
+        name,
+        role: String(r.role || '').trim().toLowerCase(),
+        extensions,
+      };
+      users.push(entry);
+      for (const ext of extensions) {
+        byExt[ext] = entry;
+        namesByExt[ext] = name;
+      }
     }
-    return { byExt, namesByExt };
+    return { byExt, namesByExt, users };
   } catch {
-    return { byExt: {}, namesByExt: {} };
+    return { byExt: {}, namesByExt: {}, users: [] };
   }
 };
 
@@ -1016,7 +1061,7 @@ export const listPbxDailyAnalytics = async (
     });
   }
 
-  const { byExt } = await loadPbxExtensionDirectory(pool);
+  const { byExt, users: dirUsers } = await loadPbxExtensionDirectory(pool);
   const { endUtc: rangeEndUtc } = getUtcRangeForPbxDate(endDate);
   const [perfCallRows] = await pool.query<RowDataPacket[]>(
     `SELECT direction, status, caller_number, destination, answered_by_ext, rejected_by_exts,
@@ -1034,10 +1079,22 @@ export const listPbxDailyAnalytics = async (
     cursor = shiftPbxDate(cursor, -1);
   }
 
+  interface InternalDayStats {
+    receivedCount: number;
+    answeredCount: number;
+    missedCount: number;
+    rejectedCount: number;
+    outboundCount: number;
+    outboundAnsweredCount: number;
+    totalTalkSeconds: number;
+  }
+
   interface InternalPerfBucket {
+    ownerKey: string;
     userId: number | null;
     userName: string;
     pbxExtension: string;
+    pbxExtensions: string[];
     analyticsRole: 'call_center' | 'admin_support';
     receivedCount: number;
     answeredCount: number;
@@ -1046,32 +1103,11 @@ export const listPbxDailyAnalytics = async (
     outboundCount: number;
     outboundAnsweredCount: number;
     totalTalkSeconds: number;
-    dailyMap: Map<string, {
-      receivedCount: number;
-      answeredCount: number;
-      missedCount: number;
-      rejectedCount: number;
-      outboundCount: number;
-      outboundAnsweredCount: number;
-      totalTalkSeconds: number;
-    }>;
+    extMap: Map<string, InternalDayStats>;
+    dailyMap: Map<string, InternalDayStats>;
   }
 
-  // Solo 3 extensiones activas para analíticas:
-  // - Asesores de call center: Darrel y Favio
-  // - Administrador / Gerente: Ext. 501 (apoyo, sin obligación de contestar)
-  const ADMIN_SUPPORT_EXT = '501';
-  const activeRoleByExt = new Map<string, 'call_center' | 'admin_support'>();
-  activeRoleByExt.set(ADMIN_SUPPORT_EXT, 'admin_support');
-  for (const [ext, info] of Object.entries(byExt)) {
-    if (ext === ADMIN_SUPPORT_EXT) continue;
-    if (/\b(darrel|favio)\b/i.test(info.name || '')) {
-      activeRoleByExt.set(ext, 'call_center');
-    }
-  }
-
-  const perfMap = new Map<string, InternalPerfBucket>();
-  const createEmptyDay = () => ({
+  const createEmptyStats = (): InternalDayStats => ({
     receivedCount: 0,
     answeredCount: 0,
     missedCount: 0,
@@ -1081,20 +1117,39 @@ export const listPbxDailyAnalytics = async (
     totalTalkSeconds: 0,
   });
 
-  const ensurePerf = (ext: string): InternalPerfBucket | null => {
-    const role = activeRoleByExt.get(ext);
-    if (!role) return null;
-    const existing = perfMap.get(ext);
-    if (existing) return existing;
-    const dailyMap = new Map<string, ReturnType<typeof createEmptyDay>>();
+  // Agrupación por empleado (soporta múltiples extensiones por asesor, p. ej. Darrel: 202, 302, 401, 1000; Moises: 301)
+  // - Asesores activos con extensión PBX (excluyendo vendedor_yarda y la extensión gerencial 501): call_center
+  // - Administrador / Gerente (Ext. 501): admin_support (apoyo, sin obligación de contestar)
+  const ADMIN_SUPPORT_EXT = '501';
+  const perfMap = new Map<string, InternalPerfBucket>();
+  const ownerKeyByExt = new Map<string, string>();
+
+  const createBucket = (params: {
+    ownerKey: string;
+    userId: number | null;
+    userName: string;
+    extensions: string[];
+    analyticsRole: 'call_center' | 'admin_support';
+  }): InternalPerfBucket => {
+    const sortedExts = [...new Set(params.extensions)].sort((a, b) =>
+      a.localeCompare(b, undefined, { numeric: true }),
+    );
+    const dailyMap = new Map<string, InternalDayStats>();
     for (const d of rangeDates) {
-      dailyMap.set(d, createEmptyDay());
+      dailyMap.set(d, createEmptyStats());
     }
-    const created: InternalPerfBucket = {
-      userId: byExt[ext]?.userId ?? null,
-      userName: byExt[ext]?.name || (ext === ADMIN_SUPPORT_EXT ? 'Administrador / Gerente' : `Ext. ${ext}`),
-      pbxExtension: ext,
-      analyticsRole: role,
+    const extMap = new Map<string, InternalDayStats>();
+    for (const ext of sortedExts) {
+      extMap.set(ext, createEmptyStats());
+      ownerKeyByExt.set(ext, params.ownerKey);
+    }
+    const bucket: InternalPerfBucket = {
+      ownerKey: params.ownerKey,
+      userId: params.userId,
+      userName: params.userName,
+      pbxExtension: sortedExts.join(', '),
+      pbxExtensions: sortedExts,
+      analyticsRole: params.analyticsRole,
       receivedCount: 0,
       answeredCount: 0,
       missedCount: 0,
@@ -1102,26 +1157,70 @@ export const listPbxDailyAnalytics = async (
       outboundCount: 0,
       outboundAnsweredCount: 0,
       totalTalkSeconds: 0,
+      extMap,
       dailyMap,
     };
-    perfMap.set(ext, created);
-    return created;
+    perfMap.set(params.ownerKey, bucket);
+    return bucket;
   };
 
-  for (const ext of activeRoleByExt.keys()) {
-    ensurePerf(ext);
+  for (const user of dirUsers) {
+    if (user.role === 'vendedor_yarda') continue;
+    const isAdminSupport = user.extensions.includes(ADMIN_SUPPORT_EXT) || user.role === 'admin';
+    if (isAdminSupport) {
+      const adminExts = user.extensions.includes(ADMIN_SUPPORT_EXT) ? user.extensions : [...user.extensions];
+      createBucket({
+        ownerKey: `user:${user.userId}`,
+        userId: user.userId,
+        userName: user.name,
+        extensions: adminExts,
+        analyticsRole: 'admin_support',
+      });
+    } else {
+      createBucket({
+        ownerKey: `user:${user.userId}`,
+        userId: user.userId,
+        userName: user.name,
+        extensions: user.extensions,
+        analyticsRole: 'call_center',
+      });
+    }
   }
+
+  if (!ownerKeyByExt.has(ADMIN_SUPPORT_EXT)) {
+    createBucket({
+      ownerKey: `ext:${ADMIN_SUPPORT_EXT}`,
+      userId: byExt[ADMIN_SUPPORT_EXT]?.userId ?? null,
+      userName: byExt[ADMIN_SUPPORT_EXT]?.name || 'Administrador / Gerente',
+      extensions: [ADMIN_SUPPORT_EXT],
+      analyticsRole: 'admin_support',
+    });
+  }
+
+  const getBucketByExt = (ext: string): InternalPerfBucket | null => {
+    const ownerKey = ownerKeyByExt.get(ext);
+    return ownerKey ? (perfMap.get(ownerKey) ?? null) : null;
+  };
 
   const ensureDay = (bucket: InternalPerfBucket, dateKey: string) => {
     let day = bucket.dailyMap.get(dateKey);
     if (!day) {
-      day = createEmptyDay();
+      day = createEmptyStats();
       bucket.dailyMap.set(dateKey, day);
     }
     return day;
   };
 
-  const isExtensionToken = (val: string) => Boolean(val && activeRoleByExt.has(val));
+  const ensureExtStats = (bucket: InternalPerfBucket, ext: string) => {
+    let stats = bucket.extMap.get(ext);
+    if (!stats) {
+      stats = createEmptyStats();
+      bucket.extMap.set(ext, stats);
+    }
+    return stats;
+  };
+
+  const isExtensionToken = (val: string) => Boolean(val && ownerKeyByExt.has(val));
 
   for (const row of perfCallRows) {
     const dateKey = row.started_at ? getPbxBusinessDate(new Date(row.started_at)) : today;
@@ -1139,62 +1238,96 @@ export const listPbxDailyAnalytics = async (
         : isExtensionToken(answeredExt)
           ? answeredExt
           : '';
-      const p = outExt ? ensurePerf(outExt) : null;
+      const p = outExt ? getBucketByExt(outExt) : null;
       if (p) {
         const day = ensureDay(p, dateKey);
+        const extStats = ensureExtStats(p, outExt);
         p.outboundCount += 1;
         day.outboundCount += 1;
+        extStats.outboundCount += 1;
         const wasAnswered = Boolean(row.answered_at) || Number(row.billsec_seconds || 0) > 0;
         if (wasAnswered) {
           p.outboundAnsweredCount += 1;
           day.outboundAnsweredCount += 1;
+          extStats.outboundAnsweredCount += 1;
           p.totalTalkSeconds += talkSeconds;
           day.totalTalkSeconds += talkSeconds;
+          extStats.totalTalkSeconds += talkSeconds;
         }
       }
       continue;
     }
 
-    // Inbound or internal call
+    // Inbound or internal call (deduplicated by employee ownerKey across multiple extensions)
+    const involvedOwners = new Set<string>();
     const involvedExts = new Set<string>();
+    let answeredOwnerKey: string | null = null;
+
     if (answeredExt && (st === 'answered' || st === 'ended')) {
-      const p = ensurePerf(answeredExt);
+      const p = getBucketByExt(answeredExt);
       if (p) {
         const day = ensureDay(p, dateKey);
+        const extStats = ensureExtStats(p, answeredExt);
         p.answeredCount += 1;
         day.answeredCount += 1;
+        extStats.answeredCount += 1;
         p.totalTalkSeconds += talkSeconds;
         day.totalTalkSeconds += talkSeconds;
+        extStats.totalTalkSeconds += talkSeconds;
+        answeredOwnerKey = p.ownerKey;
+        involvedOwners.add(p.ownerKey);
         involvedExts.add(answeredExt);
       }
     }
 
+    const rejectedOwners = new Set<string>();
     for (const rej of rejectedExts) {
-      const p = ensurePerf(rej);
-      if (p) {
+      const p = getBucketByExt(rej);
+      if (!p) continue;
+      // Si el mismo asesor contestó la llamada en otra de sus extensiones (p. ej. 202 vs 302/1000),
+      // no contar como rechazo ni doble recibida.
+      if (answeredOwnerKey && p.ownerKey === answeredOwnerKey) continue;
+      if (!rejectedOwners.has(p.ownerKey)) {
         const day = ensureDay(p, dateKey);
         p.rejectedCount += 1;
         day.rejectedCount += 1;
+        rejectedOwners.add(p.ownerKey);
+        involvedOwners.add(p.ownerKey);
+      }
+      if (!involvedExts.has(rej)) {
+        const extStats = ensureExtStats(p, rej);
+        extStats.rejectedCount += 1;
         involvedExts.add(rej);
       }
     }
 
-    if (st === 'missed' && isExtensionToken(destExt) && !involvedExts.has(destExt)) {
-      const p = ensurePerf(destExt);
-      if (p) {
+    if (st === 'missed' && isExtensionToken(destExt)) {
+      const p = getBucketByExt(destExt);
+      if (p && !involvedOwners.has(p.ownerKey)) {
         const day = ensureDay(p, dateKey);
+        const extStats = ensureExtStats(p, destExt);
         p.missedCount += 1;
         day.missedCount += 1;
+        extStats.missedCount += 1;
+        involvedOwners.add(p.ownerKey);
         involvedExts.add(destExt);
       }
     }
 
-    for (const ext of involvedExts) {
-      const p = ensurePerf(ext);
+    for (const ownerKey of involvedOwners) {
+      const p = perfMap.get(ownerKey);
       if (p) {
         const day = ensureDay(p, dateKey);
         p.receivedCount += 1;
         day.receivedCount += 1;
+      }
+    }
+
+    for (const ext of involvedExts) {
+      const p = getBucketByExt(ext);
+      if (p) {
+        const extStats = ensureExtStats(p, ext);
+        extStats.receivedCount += 1;
       }
     }
   }
@@ -1202,6 +1335,22 @@ export const listPbxDailyAnalytics = async (
   const employeePerformance: PbxEmployeeCallPerformance[] = [...perfMap.values()]
     .map((p) => {
       const totalConversations = p.answeredCount + p.outboundAnsweredCount;
+      const extensionBreakdown: PbxExtensionSubBreakdown[] = p.pbxExtensions.map((ext) => {
+        const s = p.extMap.get(ext) || createEmptyStats();
+        const extConvs = s.answeredCount + s.outboundAnsweredCount;
+        return {
+          extension: ext,
+          receivedCount: s.receivedCount,
+          answeredCount: s.answeredCount,
+          missedCount: s.missedCount,
+          rejectedCount: s.rejectedCount,
+          outboundCount: s.outboundCount,
+          outboundAnsweredCount: s.outboundAnsweredCount,
+          answerRate: s.receivedCount > 0 ? Math.round((s.answeredCount / s.receivedCount) * 100) : 0,
+          totalTalkSeconds: s.totalTalkSeconds,
+          avgTalkSeconds: extConvs > 0 ? Math.round(s.totalTalkSeconds / extConvs) : 0,
+        };
+      });
       const dailyBreakdown: PbxEmployeeDailyBreakdown[] = [...p.dailyMap.entries()]
         .sort(([a], [b]) => b.localeCompare(a))
         .map(([date, d]) => {
@@ -1223,6 +1372,7 @@ export const listPbxDailyAnalytics = async (
         userId: p.userId,
         userName: p.userName,
         pbxExtension: p.pbxExtension,
+        pbxExtensions: p.pbxExtensions,
         analyticsRole: p.analyticsRole,
         receivedCount: p.receivedCount,
         answeredCount: p.answeredCount,
@@ -1233,6 +1383,7 @@ export const listPbxDailyAnalytics = async (
         answerRate: p.receivedCount > 0 ? Math.round((p.answeredCount / p.receivedCount) * 100) : 0,
         totalTalkSeconds: p.totalTalkSeconds,
         avgTalkSeconds: totalConversations > 0 ? Math.round(p.totalTalkSeconds / totalConversations) : 0,
+        extensionBreakdown,
         dailyBreakdown,
       };
     })
@@ -1241,6 +1392,7 @@ export const listPbxDailyAnalytics = async (
       || (b.answeredCount + b.outboundCount) - (a.answeredCount + a.outboundCount)
       || b.receivedCount - a.receivedCount
       || b.rejectedCount - a.rejectedCount
+      || a.userName.localeCompare(b.userName)
       || a.pbxExtension.localeCompare(b.pbxExtension),
     );
 
@@ -1405,6 +1557,13 @@ export const getPbxExtensionsPresenceReport = async (
     const aAssigned = a.userId !== null ? 0 : 1;
     const bAssigned = b.userId !== null ? 0 : 1;
     if (aAssigned !== bAssigned) return aAssigned - bAssigned;
+    if (aAssigned === 0 && bAssigned === 0) {
+      const aAdmin = (byExt[a.extension]?.role === 'admin' || a.extension === '501') ? 1 : 0;
+      const bAdmin = (byExt[b.extension]?.role === 'admin' || b.extension === '501') ? 1 : 0;
+      if (aAdmin !== bAdmin) return aAdmin - bAdmin;
+      const nameCmp = a.userName.localeCompare(b.userName);
+      if (nameCmp !== 0) return nameCmp;
+    }
     return a.extension.localeCompare(b.extension, undefined, { numeric: true });
   });
 

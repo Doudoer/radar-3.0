@@ -383,12 +383,12 @@ const UserEditModal: React.FC<UserEditModalProps> = React.memo(({
               </label>
 
               <label className="text-xs text-slate-300 font-mono uppercase text-[10px] block">
-                Extensión PBX (Issabel / PortSIP)
+                Extensión(es) PBX (Issabel / PortSIP)
                 <input
                   type="text"
                   value={draft.pbx_extension}
-                  onChange={(e) => setDraft({ ...draft, pbx_extension: e.target.value.replace(/[^0-9]/g, '').slice(0, 8) })}
-                  placeholder="Ej. 501, 202, 204"
+                  onChange={(e) => setDraft({ ...draft, pbx_extension: e.target.value.replace(/[^0-9,\s]/g, '').slice(0, 64) })}
+                  placeholder="Ej. 301 o 202, 302, 401, 1000"
                   className="mt-1 w-full rounded-xl border border-cyan-500/30 bg-[#040814] px-3.5 py-2 text-sm text-white outline-none focus:border-cyan-400 font-mono"
                 />
               </label>
@@ -787,12 +787,12 @@ const UserCreateModal: React.FC<UserCreateModalProps> = React.memo(({
           </label>
 
           <label className="text-xs text-slate-300 font-mono uppercase text-[10px]">
-            Extensión PBX (Issabel / PortSIP)
+            Extensión(es) PBX (Issabel / PortSIP)
             <input
               type="text"
               value={draft.pbx_extension}
-              onChange={(e) => setDraft({ ...draft, pbx_extension: e.target.value.replace(/[^0-9]/g, '').slice(0, 8) })}
-              placeholder="Ej. 501, 202, 204"
+              onChange={(e) => setDraft({ ...draft, pbx_extension: e.target.value.replace(/[^0-9,\s]/g, '').slice(0, 64) })}
+              placeholder="Ej. 301 o 202, 302, 401, 1000"
               className="mt-1 w-full rounded-xl border border-cyan-500/30 bg-[#040814] px-3.5 py-2 text-sm text-white outline-none focus:border-cyan-400 font-mono"
             />
           </label>

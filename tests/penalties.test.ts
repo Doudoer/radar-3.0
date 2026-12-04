@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type { Pool } from 'mysql2/promise';
 import {
   PENALTY_PERCENT_PER_UNIT,
   latestCutoff,
@@ -10,6 +11,7 @@ import {
   readyPieceAccrual,
   summarizePenalties,
 } from '../src/utils/penalties';
+import { syncPenalties } from '../src/server/penalties';
 
 const DELIVERED_MONDAY = '2026-11-09T16:00:00.000Z';
 const SATURDAY_CUTOFF = new Date('2026-11-15T00:00:00.000Z');
@@ -139,5 +141,41 @@ describe('piezas listas y reclamos', () => {
       asOf: SATURDAY_CUTOFF,
       paused: [{ from: SATURDAY_CUTOFF.toISOString(), to: SUNDAY_CUTOFF.toISOString() }],
     })).toBe(1);
+  });
+
+  it('anula amonestaciones post-entrega pendientes y excluye órdenes con pieza instalada correctamente (installed_ok)', async () => {
+    const executedSql: string[] = [];
+    const queriedSql: string[] = [];
+    const pool = {
+      query: vi.fn(async (sql: string) => {
+        queriedSql.push(sql.replace(/\s+/g, ' ').trim());
+        if (sql.includes("setting_key IN ('penalties.enabled'")) {
+          return [[
+            { setting_key: 'penalties.enabled', setting_value: '1' },
+            { setting_key: 'penalties.accrual_since', setting_value: '2026-11-01T00:00:00.000Z' },
+          ], []];
+        }
+        return [[], []];
+      }),
+      execute: vi.fn(async (sql: string) => {
+        executedSql.push(sql.replace(/\s+/g, ' ').trim());
+        return [{ affectedRows: 1 }, []];
+      }),
+    } as unknown as Pool;
+
+    await syncPenalties(pool, new Date('2026-12-04T15:00:00.000Z'));
+
+    // Auto-voids pending post_delivery penalties when installed_ok or followup_closed_at is set
+    const voidQuery = executedSql.find((s) => s.includes("SET p.status = 'void'") && s.includes("p.source = 'post_delivery'"));
+    expect(voidQuery).toBeDefined();
+    expect(voidQuery).toContain("e.task LIKE 'post_%'");
+    expect(voidQuery).toContain("e.part_status = 'installed_ok'");
+    expect(voidQuery).toContain("df.part_status = 'installed_ok'");
+
+    // Excludes any post_% installed_ok (Día 3, Día 7 o Día 14) and order_delivery_followups installed_ok from generating penalties
+    const postSelect = queriedSql.find((s) => s.includes('FROM orders o') && s.includes("LOWER(TRIM(o.status))='entregado'"));
+    expect(postSelect).toBeDefined();
+    expect(postSelect).toContain("e.task LIKE 'post_%' AND e.part_status='installed_ok'");
+    expect(postSelect).toContain("df.part_status='installed_ok'");
   });
 });

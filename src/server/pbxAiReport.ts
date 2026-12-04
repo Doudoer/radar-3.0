@@ -141,6 +141,7 @@ export const generatePbxAiCallReport = async (
   const mapEmployeeForPrompt = (emp: PbxEmployeeCallPerformance) => ({
     nombre: emp.userName,
     extension: emp.pbxExtension,
+    extensiones: emp.pbxExtensions,
     rol: emp.analyticsRole === 'admin_support'
       ? 'Administrador / Gerente (SIN obligación de contestar; solo apoyo/gestión)'
       : 'Asesor de Call Center (responsable principal de llamadas)',
@@ -153,6 +154,19 @@ export const generatePbxAiCallReport = async (
     tasaAtencionPct: emp.answerRate,
     tiempoTotalHablado: formatDurationShort(emp.totalTalkSeconds),
     promedioConversacion: formatDurationShort(emp.avgTalkSeconds),
+    ...(emp.extensionBreakdown && emp.extensionBreakdown.length > 1
+      ? {
+          desglosePorExtension: emp.extensionBreakdown.map((sub) => ({
+            extension: sub.extension,
+            recibidas: sub.receivedCount,
+            contestadas: sub.answeredCount,
+            perdidas: sub.missedCount,
+            rechazadas: sub.rejectedCount,
+            realizadas: sub.outboundCount,
+            tiempoHablado: formatDurationShort(sub.totalTalkSeconds),
+          })),
+        }
+      : {}),
     diasConActividad: (emp.dailyBreakdown || [])
       .filter((d) => d.receivedCount > 0 || d.outboundCount > 0 || d.missedCount > 0 || d.rejectedCount > 0)
       .map((d) => ({
@@ -165,12 +179,16 @@ export const generatePbxAiCallReport = async (
       })),
   });
 
+  const advisorNamesSummary = callCenterAdvisors.length > 0
+    ? callCenterAdvisors.map((e) => `${e.userName} (Ext. ${e.pbxExtension})`).join(', ')
+    : 'los asesores de call center activos';
+
   const promptPayload = {
     periodo: periodLabel,
     rangoFechas: { inicio: analytics.startDate, fin: analytics.endDate },
     horarioLaboral: '8:00 AM - 5:00 PM Carolina del Norte',
     reglaOperativa: {
-      asesoresCallCenter: 'Darrel y Favio son los únicos 2 asesores del call center; las métricas de rendimiento y analíticas deben referenciarse sobre ellos.',
+      asesoresCallCenter: `Los asesores de call center evaluados son: ${advisorNamesSummary}. Sus métricas consolidadas (incluyendo múltiples extensiones cuando aplique) son la referencia principal de desempeño.`,
       administradorExt501: 'La extensión 501 corresponde al Administrador/Gerente. No está en obligación de contestar llamadas; las llamadas que atienda o realice se toman en cuenta como apoyo o cobertura gerencial en el balance global.',
     },
     resumenPbx: {
@@ -213,10 +231,10 @@ export const generatePbxAiCallReport = async (
     'Tu tarea es redactar un informe ejecutivo en español claro, directo y accionable para el administrador sobre el desempeño telefónico del equipo.',
     'Reglas operativas obligatorias:',
     '1. Usa ÚNICAMENTE los números reales entregados en el JSON; nunca inventes cifras ni fechas.',
-    '2. Solo existen 2 asesores de call center evaluados por productividad y carga de trabajo: Darrel y Favio. Todas las analíticas, comparativas y referencias de desempeño del call center deben centrarse en ellos dos.',
+    `2. Los asesores de call center evaluados por productividad y carga de trabajo son: ${advisorNamesSummary}. Todas las analíticas, comparativas y referencias de desempeño del call center deben centrarse en ellos (consolidando todas las extensiones asignadas a cada asesor).`,
     '3. La extensión 501 pertenece al Administrador / Gerente, quien NO está en obligación de contestar llamadas. NUNCA lo califiques como "Atención" o "Crítico" ni lo penalices por tener pocas o cero llamadas.',
     '4. Sin embargo, SÍ debes tomar en cuenta las llamadas contestadas o realizadas por la extensión 501 dentro del análisis global (como apoyo gerencial, cobertura o desborde cuando los asesores estuvieron ocupados o no contestaron) para explicar el total real del PBX.',
-    '5. En employeeInsights, evalúa rigurosamente a Darrel y Favio (recibidas, contestadas, perdidas, rechazadas, realizadas y tiempo hablado). Si incluyes a la extensión 501, usa calificación "Bueno" o "Excelente" destacando únicamente su aporte como apoyo gerencial.',
+    `5. En employeeInsights, evalúa rigurosamente a cada asesor activo (${advisorNamesSummary}) considerando recibidas, contestadas, perdidas, rechazadas, realizadas y tiempo hablado. Si incluyes a la extensión 501, usa calificación "Bueno" o "Excelente" destacando únicamente su aporte como apoyo gerencial.`,
     '6. Incluye resumen ejecutivo conciso, puntos destacados, alertas críticas enfocadas en los asesores, análisis por empleado y recomendaciones prácticas.',
   ].join('\n');
 

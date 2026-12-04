@@ -198,7 +198,7 @@ export async function listCustomerConversations(
          FROM pbx_call_logs
         WHERE client_id IS NULL
           AND CHAR_LENGTH(caller_number) >= 7
-          AND caller_number NOT IN ('169014', '9844004618')
+          AND caller_number NOT IN ('169014', '9844004618', '+19844004618', '19844004618', '4356607634', '+14356607634', '14356607634')
         ORDER BY started_at DESC
         LIMIT 200`,
     );

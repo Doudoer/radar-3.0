@@ -2034,6 +2034,7 @@ const server = createServer(async (request, response) => {
         LEFT JOIN users u ON u.id = o.user_id
         WHERE o.deleted_at IS NULL
           AND (o.status = 'Entregado' OR o.status = 'entregado')
+          AND o.followup_closed_at IS NULL
           AND o.created_at < '2026-10-21 04:00:00'
           AND o.delivered_at > '2026-11-07 20:05:52'
           AND (? = 'admin' OR o.user_id = ?)
@@ -2094,8 +2095,11 @@ const server = createServer(async (request, response) => {
         if (!isEligibleForDeliveryFollowup(deliveryDateVal)) continue;
         const daysSinceDelivery = deliveryDateVal ? Math.max(0, businessDaysBetween(deliveryDateVal, now)) : 0;
 
-        // If part is confirmed installed and tested OK, follow-up cycle is complete!
-        if (lastFollowup && lastFollowup.partStatus === 'installed_ok') {
+        // If part is confirmed installed and tested OK on any follow-up, follow-up cycle is complete!
+        if (
+          (lastFollowup && lastFollowup.partStatus === 'installed_ok')
+          || orderFollowups.some((f) => f.part_status === 'installed_ok')
+        ) {
           continue;
         }
 
@@ -2290,6 +2294,24 @@ const server = createServer(async (request, response) => {
             data.notes,
           ]
         );
+
+        if (data.partStatus === 'installed_ok' && ['answered', 'sms_replied'].includes(data.callResult)) {
+          await connection.execute(
+            `UPDATE orders
+                SET followup_closed_at = COALESCE(followup_closed_at, CURRENT_TIMESTAMP),
+                    followup_closed_by = COALESCE(followup_closed_by, ?),
+                    followup_closed_reason = COALESCE(followup_closed_reason, 'installed_ok')
+              WHERE id = ?`,
+            [authenticatedClaims?.sub ? Number(authenticatedClaims.sub) : null, targetOrderId]
+          );
+          await connection.execute(
+            `UPDATE order_penalties
+                SET status = 'void',
+                    notes = COALESCE(notes, 'Seguimiento cerrado: pieza instalada y funcionando correctamente')
+              WHERE order_id = ? AND source = 'post_delivery' AND status = 'pending'`,
+            [targetOrderId]
+          );
+        }
 
         // Also record in call_register for system-wide call reporting and history
         const clientFullName = [orderRow.first_name, orderRow.last_name].filter(Boolean).join(' ') || 'Cliente';

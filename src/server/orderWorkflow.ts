@@ -1558,6 +1558,13 @@ export async function handleWorkflowRequest(
            WHERE id=?`,
           [Number(claims.sub), order.id],
         );
+        await connection.execute(
+          `UPDATE order_penalties
+              SET status='void',
+                  notes=COALESCE(notes, 'Seguimiento cerrado: pieza instalada y funcionando correctamente')
+            WHERE order_id=? AND source='post_delivery' AND status='pending'`,
+          [order.id],
+        );
       }
       events.push({
         ...action, id: eventId, actorId: Number(claims.sub), actorName, createdAt: new Date().toISOString(),

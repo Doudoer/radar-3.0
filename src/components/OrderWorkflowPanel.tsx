@@ -1727,6 +1727,18 @@ export const OrderWorkflowPanel: React.FC<{ orderId: string; view?: 'workflow' |
         const assignee = workflowTaskAssignee(detail.order, 'post_3');
         const deliveredDateStr = detail.order.deliveredAt ? workflowDate(detail.order.deliveredAt) : null;
         const autoFinalized = Boolean(detail.order.postDeliveryFinalized);
+        const installedOkEvent = [...detail.events]
+          .reverse()
+          .find(event => event.task.startsWith('post_') && event.outcome === 'completed' && event.partStatus === 'installed_ok');
+        const closedByInstalledOk = !autoFinalized && Boolean(installedOkEvent || detail.order.followupClosedAt);
+        const installedOkMilestoneLabel = installedOkEvent?.task === 'post_3'
+          ? 'Día 3'
+          : installedOkEvent?.task === 'post_7'
+            ? 'Día 7'
+            : installedOkEvent?.task === 'post_14'
+              ? 'Día 14'
+              : null;
+        const closedDateStr = installedOkEvent?.createdAt || detail.order.followupClosedAt || null;
         return (
           <div className="space-y-4">
             {autoFinalized && (
@@ -1747,6 +1759,31 @@ export const OrderWorkflowPanel: React.FC<{ orderId: string; view?: 'workflow' |
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 px-3 py-1 text-xs font-bold text-emerald-500">
                   <span aria-hidden="true" className="material-symbols-outlined text-[14px]">verified</span>
                   <span>Finalizado por sistema</span>
+                </span>
+              </div>
+            )}
+
+            {closedByInstalledOk && (
+              <div className="rounded-2xl border border-emerald-500/40 bg-emerald-500/10 p-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <span className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-500 flex items-center justify-center shrink-0">
+                    <span aria-hidden="true" className="material-symbols-outlined text-[22px]">verified</span>
+                  </span>
+                  <div className="space-y-0.5">
+                    <strong className="text-sm font-bold text-[var(--text-primary)] block">
+                      Seguimiento post-entrega cerrado · Pieza instalada y funcionando
+                    </strong>
+                    <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                      La pieza fue verificada instalada y funcionando al 100%
+                      {installedOkMilestoneLabel ? ` en ${installedOkMilestoneLabel}` : ''}
+                      {closedDateStr ? ` (${new Date(closedDateStr).toLocaleDateString('es-MX', { dateStyle: 'medium' })})` : ''}.
+                      {' '}Ya no requiere días adicionales de verificación ni generará amonestaciones a los asesores.
+                    </p>
+                  </div>
+                </div>
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 px-3 py-1 text-xs font-bold text-emerald-500">
+                  <span aria-hidden="true" className="material-symbols-outlined text-[14px]">check_circle</span>
+                  <span>Sin amonestaciones</span>
                 </span>
               </div>
             )}
@@ -1803,7 +1840,8 @@ export const OrderWorkflowPanel: React.FC<{ orderId: string; view?: 'workflow' |
               {postMilestones.map((m, idx) => {
                 const doneEvent = [...detail.events].reverse().find(event => event.task === m.id && event.outcome === 'completed');
                 const latestAttempt = [...detail.events].reverse().find(event => event.task === m.id);
-                const isDone = Boolean(doneEvent) || autoFinalized;
+                const waivedByInstalledOk = !doneEvent && closedByInstalledOk;
+                const isDone = Boolean(doneEvent) || autoFinalized || waivedByInstalledOk;
                 const isCurrent = !isDone && task?.task === m.id;
                 const targetDate = deliveredDateStr ? shiftWorkflowDate(deliveredDateStr, m.day) : null;
                 return (
@@ -1853,10 +1891,18 @@ export const OrderWorkflowPanel: React.FC<{ orderId: string; view?: 'workflow' |
                             {isDone ? 'check_circle' : isCurrent ? 'pending_actions' : 'schedule'}
                           </span>
                           <span>
-                            {doneEvent ? 'Verificado' : autoFinalized ? 'Finalizado por sistema' : isCurrent ? 'En seguimiento' : 'Pendiente'}
+                            {doneEvent
+                              ? 'Verificado'
+                              : waivedByInstalledOk
+                                ? 'No requerido · Cerrado'
+                                : autoFinalized
+                                  ? 'Finalizado por sistema'
+                                  : isCurrent
+                                    ? 'En seguimiento'
+                                    : 'Pendiente'}
                           </span>
                         </span>
-                        {targetDate && (
+                        {targetDate && !waivedByInstalledOk && (
                           <span className="text-[11px] font-mono text-[var(--text-secondary)]">
                             Meta: {targetDate}
                           </span>
@@ -1880,6 +1926,23 @@ export const OrderWorkflowPanel: React.FC<{ orderId: string; view?: 'workflow' |
                             <dd className="font-mono text-[11px] text-[var(--text-primary)]">
                               {new Date(doneEvent.createdAt).toLocaleDateString('es', { timeZone: 'America/New_York' })}
                             </dd>
+                          </div>
+                        </dl>
+                      ) : waivedByInstalledOk ? (
+                        <dl className="text-xs space-y-1.5 rounded-xl bg-[var(--bg-card)]/70 border border-[var(--border-color)] p-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <dt className="text-[11px] text-[var(--text-secondary)]">Estado</dt>
+                            <dd className="font-bold text-emerald-500">Sin verificación adicional</dd>
+                          </div>
+                          <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--border-color)]">
+                            <dt className="text-[11px] text-[var(--text-secondary)]">Motivo</dt>
+                            <dd className="font-semibold text-[var(--text-primary)] truncate">
+                              Instalada y funcionando{installedOkMilestoneLabel ? ` (${installedOkMilestoneLabel})` : ''}
+                            </dd>
+                          </div>
+                          <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--border-color)]">
+                            <dt className="text-[11px] text-[var(--text-secondary)]">Amonestaciones</dt>
+                            <dd className="font-semibold text-emerald-500">Exenta (0 cobros)</dd>
                           </div>
                         </dl>
                       ) : autoFinalized ? (
