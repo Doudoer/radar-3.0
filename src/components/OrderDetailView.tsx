@@ -15,6 +15,7 @@ import { OrderWorkflowPanel } from './OrderWorkflowPanel';
 import { OrderPaymentsModal } from './OrderPayments';
 import { OrderAftersalesPanel } from './OrderAftersales';
 import { CancelOrderModal } from './CancelOrderModal';
+import { OrderArchiveSecurityModal, OrderSecurityModalMode } from './OrderArchiveSecurityModal';
 import { VaultUnlockModal } from './VaultUnlockModal';
 import { useFeedback } from './FeedbackProvider';
 import { PrintLabelButton } from './PrintLabelButton';
@@ -24,6 +25,8 @@ interface OrderDetailViewProps {
   order: Order;
   onBack: () => void;
   onUpdateOrder?: (updatedOrder: Order) => Promise<Order | void>;
+  onOrderArchived?: (updatedOrder: Order) => void;
+  onOrderDeleted?: (orderId: string) => void;
   onCreateClaim?: (orderId: string, reason: string) => Promise<void>;
   currentUser?: { id?: number; name?: string; email?: string; role?: string } | null;
   userRole?: 'admin' | 'operador' | 'vendedor_yarda' | string;
@@ -37,6 +40,8 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
   order,
   onBack,
   onUpdateOrder,
+  onOrderArchived,
+  onOrderDeleted,
   onCreateClaim,
   currentUser,
   userRole,
@@ -222,6 +227,7 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
   // Revert from listo_retiro to pagado (Super Admin + WhatsApp OTP)
   const [isRevertToPaidModalOpen, setIsRevertToPaidModalOpen] = useState(false);
   const [isCancelOrderModalOpen, setIsCancelOrderModalOpen] = useState(false);
+  const [archiveSecurityMode, setArchiveSecurityMode] = useState<OrderSecurityModalMode | null>(null);
   const [revertReason, setRevertReason] = useState('');
   const [revertCode, setRevertCode] = useState('');
   const [revertLoading, setRevertLoading] = useState(false);
@@ -1104,7 +1110,39 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
                     </button>
                   )}
 
-                  {/* Super Admin: Cancelar Orden (Zona destructiva / contingencia) */}
+                  {/* Super Admin: Archivar / Eliminar Archivada / Cancelar Orden */}
+                  {isSuperAdmin && order.status !== 'archivado' && (
+                    <>
+                      <div className="my-1 border-t border-cyan-500/20" />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMoreActions(false);
+                          setArchiveSecurityMode('archive');
+                        }}
+                        className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-mono font-bold text-amber-300 hover:bg-amber-500/20 hover:text-amber-200 transition-colors text-left cursor-pointer"
+                      >
+                        <span aria-hidden="true" className="material-symbols-outlined text-[16px] text-amber-400">archive</span>
+                        <span>Archivar Orden</span>
+                      </button>
+                    </>
+                  )}
+                  {isSuperAdmin && order.status === 'archivado' && (
+                    <>
+                      <div className="my-1 border-t border-cyan-500/20" />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMoreActions(false);
+                          setArchiveSecurityMode('delete_archived');
+                        }}
+                        className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-mono font-bold text-red-400 hover:bg-red-500/20 hover:text-red-300 transition-colors text-left cursor-pointer"
+                      >
+                        <span aria-hidden="true" className="material-symbols-outlined text-[16px] text-red-400">delete_forever</span>
+                        <span>Eliminar Archivada</span>
+                      </button>
+                    </>
+                  )}
                   {isSuperAdmin && order.status !== 'cancelado' && (
                     <>
                       <div className="my-1 border-t border-cyan-500/20" />
@@ -2467,6 +2505,24 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
             if (onUpdateOrder) {
               await onUpdateOrder(updatedOrder);
             }
+          }}
+          onToast={handleToast}
+        />
+      )}
+
+      {/* Modal: Archivar / Eliminar Orden Archivada (Super Admin + OTP WhatsApp / TOTP / Respaldo) */}
+      {isSuperAdmin && archiveSecurityMode && (
+        <OrderArchiveSecurityModal
+          order={order}
+          mode={archiveSecurityMode}
+          isOpen={true}
+          isSuperAdmin={isSuperAdmin}
+          onClose={() => setArchiveSecurityMode(null)}
+          onOrderArchived={(updatedOrder) => {
+            onOrderArchived?.(updatedOrder);
+          }}
+          onOrderDeleted={(deletedOrderId) => {
+            onOrderDeleted?.(deletedOrderId);
           }}
           onToast={handleToast}
         />

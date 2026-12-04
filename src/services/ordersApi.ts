@@ -67,4 +67,27 @@ export const ordersApi = {
       `/orders/${orderId}/cancel-admin`,
       { method: 'POST', body: JSON.stringify(payload) }
     ),
+  requestArchiveOrderOtp: (orderId: string | number, payload: { reason: string }) =>
+    request<{ ok: boolean; message: string; cooldownSeconds: number; targetPhoneMasked?: string }>(
+      `/orders/${orderId}/archive-admin/request-otp`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  archiveOrderAdmin: (orderId: string | number, payload: { code: string; reason: string; version?: number }) =>
+    request<{ ok: boolean; message: string; newStatus: string; verificationMethod?: string; order?: Order | null }>(
+      `/orders/${orderId}/archive-admin`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  requestDeleteArchivedOrderOtp: (orderId: string | number, payload: { reason: string }) =>
+    request<{ ok: boolean; message: string; cooldownSeconds: number; targetPhoneMasked?: string }>(
+      `/orders/${orderId}/delete-archived/request-otp`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  deleteArchivedOrderAdmin: (
+    orderId: string | number,
+    payload: { code: string; reason: string; confirmOrderCode: string; version?: number }
+  ) =>
+    request<{ ok: boolean; message: string; orderId: string; orderCode?: string; verificationMethod?: string }>(
+      `/orders/${orderId}/delete-archived`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
 };

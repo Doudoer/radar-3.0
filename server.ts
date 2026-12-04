@@ -13,6 +13,7 @@ import { beginIdempotentRequest, finishIdempotentRequest, cents, fail, recordPay
 import { handleFinanceRequest } from './src/server/finance';
 import { handleAnalyticsRequest } from './src/server/analytics';
 import { enforceWorkflowUpdate, handleWorkflowRequest, recordWorkflowReopening } from './src/server/orderWorkflow';
+import { handleOrderArchiveSecurityRequest } from './src/server/orderArchiveSecurity';
 import { assertPaymentAccess, enforceCollectionUpdate, handlePaymentRequest } from './src/server/orderPayments';
 import { assertOrderMutationAccess } from './src/server/orderAccess';
 import { handleAftersalesRequest, parseStoredJson } from './src/server/aftersales';
@@ -2917,6 +2918,14 @@ const server = createServer(async (request, response) => {
         connection.release();
       }
     }
+
+    if (await handleOrderArchiveSecurityRequest(request, response, pathname, authenticatedClaims, {
+      pool,
+      wasender,
+      broadcastRealtimeEvent,
+      purgeOrderFiles,
+      getOrders,
+    })) return;
 
     const inventoryLinkId = pathname.match(/^\/api\/orders\/(\d+)\/inventory$/)?.[1];
     if (request.method === 'POST' && inventoryLinkId) {

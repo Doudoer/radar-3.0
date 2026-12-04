@@ -281,6 +281,13 @@ export const useRadarData = (authenticated: boolean, role?: string) => {
     setDatabaseMessage(null);
   };
 
+  const removeOrder = (orderId: string) => {
+    if (!authenticatedRef.current || sessionRef.current.generation !== sessionGeneration) return;
+    setOrders((previousOrders) => previousOrders.filter((order) => order.id !== orderId));
+    setSelectedOrderId((current) => (current === orderId ? null : current));
+    setDatabaseMessage(null);
+  };
+
   const refreshCustomers = async () => {
     const generation = generationRef.current;
       const response = await apiFetch('/customers');
@@ -311,6 +318,7 @@ export const useRadarData = (authenticated: boolean, role?: string) => {
     searchYardOrders,
     replaceOrder,
     prependOrder,
+    removeOrder,
     refreshCustomers,
     fetchAllData,
   };

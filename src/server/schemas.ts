@@ -368,6 +368,38 @@ export const cancelOrderSchema = z.object({
   version: z.number().int().positive().optional(),
 });
 
+const securityCodeSchema = z
+  .string()
+  .trim()
+  .refine(
+    (val) => {
+      const clean = val.replace(/[\s-]/g, '');
+      return /^[0-9]{6}$/.test(clean) || /^[a-zA-Z0-9]{8}$/.test(clean);
+    },
+    { message: 'El código de seguridad debe tener 6 dígitos (WhatsApp/Authenticator) o ser un código de respaldo de 8 caracteres' }
+  );
+
+export const archiveOrderOtpRequestSchema = z.object({
+  reason: z.string().trim().min(5, 'Explica el motivo del archivado (mínimo 5 caracteres)').max(500),
+});
+
+export const archiveOrderSchema = z.object({
+  code: securityCodeSchema,
+  reason: z.string().trim().min(5, 'Explica el motivo del archivado (mínimo 5 caracteres)').max(500),
+  version: z.number().int().positive().optional(),
+});
+
+export const deleteArchivedOrderOtpRequestSchema = z.object({
+  reason: z.string().trim().min(5, 'Explica el motivo de la eliminación (mínimo 5 caracteres)').max(500),
+});
+
+export const deleteArchivedOrderSchema = z.object({
+  code: securityCodeSchema,
+  reason: z.string().trim().min(5, 'Explica el motivo de la eliminación (mínimo 5 caracteres)').max(500),
+  confirmOrderCode: z.string().trim().min(1, 'Debes confirmar el código de la orden').max(80),
+  version: z.number().int().positive().optional(),
+});
+
 const isoDateSchema = z
   .string()
   .trim()

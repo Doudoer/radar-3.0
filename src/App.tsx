@@ -111,6 +111,7 @@ export default function App() {
     setDatabaseMessage,
     replaceOrder,
     prependOrder,
+    removeOrder,
     refreshCustomers,
     fetchAllData,
     yardCounts,
@@ -689,6 +690,9 @@ export default function App() {
                 onExport={handleOpenExport}
                 onStatusRequest={handleOpenStatusRequest}
                 onUpdateStatus={handleStatusUpdate}
+                userRole={userRole}
+                onOrderArchived={replaceOrder}
+                onOrderDeleted={removeOrder}
                 onRefresh={handleTableRefresh}
                 isRefreshing={isRefreshing}
                 lastSyncedAt={lastSyncedAt}
@@ -820,6 +824,11 @@ export default function App() {
                 order={selectedOrder}
                 onBack={() => handleNavigate('ordenes')}
                 onUpdateOrder={handleUpdateOrder}
+                onOrderArchived={replaceOrder}
+                onOrderDeleted={(deletedOrderId) => {
+                  removeOrder(deletedOrderId);
+                  handleNavigate('ordenes');
+                }}
                 onCreateClaim={createOrderClaim}
                 currentUser={authUser}
                 userRole={userRole}

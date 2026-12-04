@@ -3,6 +3,7 @@ import { Order, OrderStatus, OrderSegmentView } from '../types';
 import { InventoryAvailabilityBadge } from './OrderInventoryAvailability';
 import { formatYardReadyElapsed, isYardReadyAlert, yardReadyAgeMinutes } from '../utils/yardAlerts';
 import { useFeedback } from './FeedbackProvider';
+import { OrderArchiveSecurityModal, OrderSecurityModalMode } from './OrderArchiveSecurityModal';
 
 interface OrdersTableViewProps {
   orders: Order[];
@@ -12,6 +13,9 @@ interface OrdersTableViewProps {
   onExport: () => void;
   onStatusRequest: () => void;
   onUpdateStatus?: (orderId: string, newStatus: OrderStatus) => void;
+  userRole?: string;
+  onOrderArchived?: (order: Order) => void;
+  onOrderDeleted?: (orderId: string) => void;
   onRefresh?: () => void;
   isRefreshing?: boolean;
   lastSyncedAt?: Date | null;
@@ -56,7 +60,10 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = React.memo(({
   onEditOrder,
   onExport,
   onStatusRequest,
-  onUpdateStatus,
+  onUpdateStatus: _onUpdateStatus,
+  userRole,
+  onOrderArchived,
+  onOrderDeleted,
   onRefresh,
   isRefreshing = false,
   lastSyncedAt,
@@ -64,7 +71,9 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = React.memo(({
   initialFromDate = '',
   initialToDate = '',
 }) => {
-  const { confirm } = useFeedback();
+  const { toast } = useFeedback();
+  const isSuperAdmin = userRole === 'admin';
+  const [securityModal, setSecurityModal] = useState<{ order: Order; mode: OrderSecurityModalMode } | null>(null);
   const [segmentView, setSegmentView] = useState<OrderSegmentView>('active');
   const [isArchivedView, setIsArchivedView] = useState(false);
   const [showFilters, setShowFilters] = useState<boolean>(() => {
@@ -86,16 +95,20 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = React.memo(({
     });
   };
 
-  const handleArchiveOrder = async (order: Order) => {
-    if (!onUpdateStatus) return;
-    const confirmed = await confirm({
-      title: `¿Archivar la orden ${order.code}?`,
-      message: 'Dejará de aparecer en las vistas activas. Podrás recuperarla desde "Ver archivadas".',
-      confirmLabel: 'Archivar',
-      tone: 'danger',
-    });
-    if (!confirmed) return;
-    onUpdateStatus(order.id, 'archivado');
+  const handleOpenArchiveModal = (order: Order) => {
+    if (!isSuperAdmin) {
+      toast({ title: 'Solo el Super Administrador puede archivar órdenes con código de seguridad.', tone: 'info' });
+      return;
+    }
+    setSecurityModal({ order, mode: 'archive' });
+  };
+
+  const handleOpenDeleteArchivedModal = (order: Order) => {
+    if (!isSuperAdmin) {
+      toast({ title: 'Solo el Super Administrador puede eliminar órdenes archivadas con código de seguridad.', tone: 'info' });
+      return;
+    }
+    setSecurityModal({ order, mode: 'delete_archived' });
   };
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [operatorFilter, setOperatorFilter] = useState<string>('all');
@@ -1658,17 +1671,33 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = React.memo(({
                               <span aria-hidden="true" className="material-symbols-outlined text-[16px] text-[var(--brand)]">edit</span>
                               <span>Editar Orden</span>
                             </button>
-                            <button
-                              disabled={order.status === 'archivado' || !onUpdateStatus}
-                              onClick={() => {
-                                setActiveActionMenu(null);
-                                handleArchiveOrder(order);
-                              }}
-                              className="w-full px-4 py-2 hover:bg-amber-500/15 text-amber-300 flex items-center gap-2.5 cursor-pointer font-bold border-t border-[var(--border-subtle)] disabled:cursor-not-allowed disabled:opacity-40 transition"
-                            >
-                              <span aria-hidden="true" className="material-symbols-outlined text-[16px]">archive</span>
-                              <span>Archivar</span>
-                            </button>
+                            {order.status !== 'archivado' ? (
+                              <button
+                                disabled={!isSuperAdmin}
+                                title={isSuperAdmin ? 'Archivar orden con código de seguridad' : 'Solo Super Admin con código de seguridad'}
+                                onClick={() => {
+                                  setActiveActionMenu(null);
+                                  handleOpenArchiveModal(order);
+                                }}
+                                className="w-full px-4 py-2 hover:bg-amber-500/15 text-amber-300 flex items-center gap-2.5 cursor-pointer font-bold border-t border-[var(--border-subtle)] disabled:cursor-not-allowed disabled:opacity-40 transition"
+                              >
+                                <span aria-hidden="true" className="material-symbols-outlined text-[16px]">archive</span>
+                                <span>Archivar</span>
+                              </button>
+                            ) : (
+                              <button
+                                disabled={!isSuperAdmin}
+                                title={isSuperAdmin ? 'Eliminar orden archivada con código de seguridad' : 'Solo Super Admin con código de seguridad'}
+                                onClick={() => {
+                                  setActiveActionMenu(null);
+                                  handleOpenDeleteArchivedModal(order);
+                                }}
+                                className="w-full px-4 py-2 hover:bg-red-500/15 text-red-400 flex items-center gap-2.5 cursor-pointer font-bold border-t border-[var(--border-subtle)] disabled:cursor-not-allowed disabled:opacity-40 transition"
+                              >
+                                <span aria-hidden="true" className="material-symbols-outlined text-[16px]">delete_forever</span>
+                                <span>Eliminar archivada</span>
+                              </button>
+                            )}
                           </div>
                         )}
                       </div>
@@ -1984,17 +2013,33 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = React.memo(({
                             <span aria-hidden="true" className="material-symbols-outlined text-[16px] text-cyan-400">edit</span>
                             <span>Editar Orden</span>
                           </button>
-                          <button
-                            disabled={order.status === 'archivado' || !onUpdateStatus}
-                            onClick={() => {
-                              setActiveActionMenu(null);
-                              void handleArchiveOrder(order);
-                            }}
-                            className="w-full px-4 py-2 hover:bg-amber-500/15 text-amber-300 flex items-center gap-2.5 cursor-pointer font-bold border-t border-[var(--border-subtle)] disabled:cursor-not-allowed disabled:opacity-40 transition"
-                          >
-                            <span aria-hidden="true" className="material-symbols-outlined text-[16px]">archive</span>
-                            <span>Archivar</span>
-                          </button>
+                          {order.status !== 'archivado' ? (
+                            <button
+                              disabled={!isSuperAdmin}
+                              title={isSuperAdmin ? 'Archivar orden con código de seguridad' : 'Solo Super Admin con código de seguridad'}
+                              onClick={() => {
+                                setActiveActionMenu(null);
+                                handleOpenArchiveModal(order);
+                              }}
+                              className="w-full px-4 py-2 hover:bg-amber-500/15 text-amber-300 flex items-center gap-2.5 cursor-pointer font-bold border-t border-[var(--border-subtle)] disabled:cursor-not-allowed disabled:opacity-40 transition"
+                            >
+                              <span aria-hidden="true" className="material-symbols-outlined text-[16px]">archive</span>
+                              <span>Archivar</span>
+                            </button>
+                          ) : (
+                            <button
+                              disabled={!isSuperAdmin}
+                              title={isSuperAdmin ? 'Eliminar orden archivada con código de seguridad' : 'Solo Super Admin con código de seguridad'}
+                              onClick={() => {
+                                setActiveActionMenu(null);
+                                handleOpenDeleteArchivedModal(order);
+                              }}
+                              className="w-full px-4 py-2 hover:bg-red-500/15 text-red-400 flex items-center gap-2.5 cursor-pointer font-bold border-t border-[var(--border-subtle)] disabled:cursor-not-allowed disabled:opacity-40 transition"
+                            >
+                              <span aria-hidden="true" className="material-symbols-outlined text-[16px]">delete_forever</span>
+                              <span>Eliminar archivada</span>
+                            </button>
+                          )}
                         </div>
                       )}
                     </td>
@@ -2152,6 +2197,23 @@ export const OrdersTableView: React.FC<OrdersTableViewProps> = React.memo(({
           </div>
         </div>
       </div>
+
+      {securityModal && isSuperAdmin && (
+        <OrderArchiveSecurityModal
+          order={securityModal.order}
+          mode={securityModal.mode}
+          isOpen={true}
+          isSuperAdmin={isSuperAdmin}
+          onClose={() => setSecurityModal(null)}
+          onOrderArchived={(updatedOrder) => {
+            onOrderArchived?.(updatedOrder);
+          }}
+          onOrderDeleted={(deletedOrderId) => {
+            onOrderDeleted?.(deletedOrderId);
+          }}
+          onToast={(msg) => toast({ title: msg, tone: 'success' })}
+        />
+      )}
     </div>
   );
 });

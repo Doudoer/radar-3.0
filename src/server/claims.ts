@@ -21,7 +21,7 @@ export const getClaims = async () => {  const [rows] = await pool.query<RowDataP
     LEFT JOIN orders o ON o.id = cl.order_id
     LEFT JOIN customers c ON c.id = o.customer_id
     LEFT JOIN users u ON u.id = cl.assigned_user_id
-    WHERE cl.deleted_at IS NULL
+    WHERE cl.deleted_at IS NULL AND (o.id IS NULL OR o.deleted_at IS NULL)
     ORDER BY cl.created_at DESC
   `);
 

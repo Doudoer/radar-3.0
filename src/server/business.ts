@@ -83,8 +83,8 @@ export function validateOrder(order: Payload, previous?: RowDataPacket, role = '
       const assigned = order.userId ?? previous.user_id;
       if (financialChange || Number(assigned) !== Number(previous.user_id) ||
           Boolean(order.isYardSale) !== Boolean(previous.is_yard_sale) ||
-          (changedStatus && (order.status === 'cancelado' || ['cancelado', 'archivado'].includes(oldStatus!)))) {
-        fail(403, 'Solo administración puede cambiar finanzas, asignación, cancelación o reactivación');
+          (changedStatus && (['cancelado', 'archivado'].includes(order.status!) || ['cancelado', 'archivado'].includes(oldStatus!)))) {
+        fail(403, 'Solo administración puede cambiar finanzas, asignación, archivado, cancelación o reactivación');
       }
       if (previous.delivered_at && order.deliveredAt &&
           new Date(previous.delivered_at).getTime() !== Date.parse(order.deliveredAt)) {
@@ -126,11 +126,17 @@ export async function syncInventory(connection: PoolConnection, orderId: number,
   );
   if (!parts[0]) fail(404, 'Pieza de inventario no encontrada');
   const [other] = await connection.query<RowDataPacket[]>(
-    "SELECT id FROM orders WHERE inventory_part_id=? AND id<>? AND deleted_at IS NULL AND status NOT IN ('Cancelado','Reembolsado') LIMIT 1",
+    "SELECT id FROM orders WHERE inventory_part_id=? AND id<>? AND deleted_at IS NULL AND status NOT IN ('Cancelado','Reembolsado','Archivado') LIMIT 1",
     [inventoryPartId, orderId],
   );
   if (other.length) fail(409, 'Esta pieza ya está reservada o vendida en otra orden');
-  const nextStatus = status === 'cancelado' ? 'disponible' : status === 'entregado' ? 'vendido' : 'reservado';
+  const nextStatus = status === 'cancelado'
+    ? 'disponible'
+    : status === 'entregado'
+      ? 'vendido'
+      : status === 'archivado'
+        ? (parts[0].status === 'vendido' ? 'vendido' : 'disponible')
+        : 'reservado';
   if (parts[0].status === 'vendido' && nextStatus === 'reservado') fail(409, 'La pieza ya fue vendida');
   await connection.execute(
     "UPDATE inventory_parts SET status=?, sold_at=IF(?='vendido',COALESCE(sold_at,UTC_TIMESTAMP()),sold_at) WHERE id=?",

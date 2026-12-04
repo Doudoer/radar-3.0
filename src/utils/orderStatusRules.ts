@@ -24,13 +24,13 @@ export const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
 };
 
 export const ORDER_STATUS_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
-  cotizacion: ['espera_confirmacion', 'pagado', 'reclamo', 'solicitud_reembolso', 'cancelado'],
-  espera_confirmacion: ['cotizacion', 'pagado', 'reclamo', 'solicitud_reembolso', 'cancelado'],
-  pagado: ['en_preparacion', 'listo_despacho', 'listo_retiro', 'entregado', 'espera_confirmacion', 'cotizacion', 'reclamo', 'solicitud_reembolso', 'cancelado'],
-  en_preparacion: ['listo_despacho', 'listo_retiro', 'entregado', 'pagado', 'espera_confirmacion', 'cotizacion', 'reclamo', 'solicitud_reembolso', 'cancelado'],
-  listo_despacho: ['en_camino', 'entregado', 'en_preparacion', 'espera_confirmacion', 'pagado', 'reclamo', 'solicitud_reembolso', 'cancelado'],
-  listo_retiro: ['entregado', 'pagado', 'espera_confirmacion', 'cotizacion', 'reclamo', 'solicitud_reembolso', 'cancelado'],
-  en_camino: ['entregado', 'listo_despacho', 'reclamo', 'solicitud_reembolso', 'cancelado'],
+  cotizacion: ['espera_confirmacion', 'pagado', 'reclamo', 'solicitud_reembolso', 'cancelado', 'archivado'],
+  espera_confirmacion: ['cotizacion', 'pagado', 'reclamo', 'solicitud_reembolso', 'cancelado', 'archivado'],
+  pagado: ['en_preparacion', 'listo_despacho', 'listo_retiro', 'entregado', 'espera_confirmacion', 'cotizacion', 'reclamo', 'solicitud_reembolso', 'cancelado', 'archivado'],
+  en_preparacion: ['listo_despacho', 'listo_retiro', 'entregado', 'pagado', 'espera_confirmacion', 'cotizacion', 'reclamo', 'solicitud_reembolso', 'cancelado', 'archivado'],
+  listo_despacho: ['en_camino', 'entregado', 'en_preparacion', 'espera_confirmacion', 'pagado', 'reclamo', 'solicitud_reembolso', 'cancelado', 'archivado'],
+  listo_retiro: ['entregado', 'pagado', 'espera_confirmacion', 'cotizacion', 'reclamo', 'solicitud_reembolso', 'cancelado', 'archivado'],
+  en_camino: ['entregado', 'listo_despacho', 'reclamo', 'solicitud_reembolso', 'cancelado', 'archivado'],
   entregado: ['reclamo', 'en_preparacion', 'solicitud_reembolso', 'archivado'],
   reclamo: [
     'en_preparacion',
@@ -47,14 +47,14 @@ export const ORDER_STATUS_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   solicitud_reembolso: ['reembolsado', 'archivado', 'pagado', 'cotizacion', 'reclamo', 'cancelado'],
   reembolsado: ['archivado'],
   archivado: ['cotizacion'],
-  cancelado: ['cotizacion', 'pagado', 'en_preparacion', 'solicitud_reembolso'],
-  en_diagnostico: ['espera_confirmacion', 'pagado', 'reclamo', 'solicitud_reembolso', 'cancelado'],
-  en_reparacion: ['listo_despacho', 'listo_retiro', 'entregado', 'pagado', 'espera_confirmacion', 'cotizacion', 'reclamo', 'solicitud_reembolso', 'cancelado'],
-  listo_pago: ['en_preparacion', 'listo_despacho', 'listo_retiro', 'entregado', 'espera_confirmacion', 'cotizacion', 'reclamo', 'solicitud_reembolso', 'cancelado'],
-  detenido_pieza: ['en_preparacion', 'pagado', 'entregado', 'espera_confirmacion', 'cotizacion', 'reclamo', 'solicitud_reembolso', 'cancelado'],
-  en_proceso: ['listo_despacho', 'listo_retiro', 'entregado', 'pagado', 'espera_confirmacion', 'cotizacion', 'reclamo', 'solicitud_reembolso', 'cancelado'],
-  facturado: ['en_preparacion', 'listo_despacho', 'listo_retiro', 'entregado', 'espera_confirmacion', 'cotizacion', 'reclamo', 'solicitud_reembolso', 'cancelado'],
-  pendiente_aprobacion: ['cotizacion', 'pagado', 'reclamo', 'solicitud_reembolso', 'cancelado'],
+  cancelado: ['cotizacion', 'pagado', 'en_preparacion', 'solicitud_reembolso', 'archivado'],
+  en_diagnostico: ['espera_confirmacion', 'pagado', 'reclamo', 'solicitud_reembolso', 'cancelado', 'archivado'],
+  en_reparacion: ['listo_despacho', 'listo_retiro', 'entregado', 'pagado', 'espera_confirmacion', 'cotizacion', 'reclamo', 'solicitud_reembolso', 'cancelado', 'archivado'],
+  listo_pago: ['en_preparacion', 'listo_despacho', 'listo_retiro', 'entregado', 'espera_confirmacion', 'cotizacion', 'reclamo', 'solicitud_reembolso', 'cancelado', 'archivado'],
+  detenido_pieza: ['en_preparacion', 'pagado', 'entregado', 'espera_confirmacion', 'cotizacion', 'reclamo', 'solicitud_reembolso', 'cancelado', 'archivado'],
+  en_proceso: ['listo_despacho', 'listo_retiro', 'entregado', 'pagado', 'espera_confirmacion', 'cotizacion', 'reclamo', 'solicitud_reembolso', 'cancelado', 'archivado'],
+  facturado: ['en_preparacion', 'listo_despacho', 'listo_retiro', 'entregado', 'espera_confirmacion', 'cotizacion', 'reclamo', 'solicitud_reembolso', 'cancelado', 'archivado'],
+  pendiente_aprobacion: ['cotizacion', 'pagado', 'reclamo', 'solicitud_reembolso', 'cancelado', 'archivado'],
 };
 
 export const getAllowedNextStatuses = (status: OrderStatus) => ORDER_STATUS_TRANSITIONS[status] || [];
@@ -66,4 +66,4 @@ export const requiresStatusAuthorization = (from: OrderStatus, to: OrderStatus) 
   from === 'solicitud_reembolso' && (to === 'pagado' || to === 'cotizacion');
 
 export const requiresAdminForOrderStatusChange = (from: OrderStatus, to: OrderStatus) =>
-  to === 'cancelado' || requiresStatusAuthorization(from, to) || ['archivado', 'cancelado'].includes(from) || (from === 'listo_retiro' && to === 'pagado');
+  to === 'cancelado' || to === 'archivado' || requiresStatusAuthorization(from, to) || ['archivado', 'cancelado'].includes(from) || (from === 'listo_retiro' && to === 'pagado');

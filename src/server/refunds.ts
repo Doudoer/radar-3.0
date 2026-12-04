@@ -49,6 +49,7 @@ export const handleRefundsListRequest = async (
     FROM refund_requests r
     LEFT JOIN orders o ON o.id = r.order_id
     LEFT JOIN customers c ON c.id = o.customer_id
+    WHERE r.deleted_at IS NULL AND (o.id IS NULL OR o.deleted_at IS NULL)
     ORDER BY r.created_at DESC
   `);
   sendJson(response, 200, rows.map(mapRefundRow));
