@@ -517,12 +517,13 @@ export const createPbxAmiManager = (
               client.write('Action: PJSIPShowEndpoints\r\n\r\n');
               client.write('Action: SIPpeers\r\n\r\n');
               void pool.query<import('mysql2/promise').RowDataPacket[]>(
-                "SELECT name, pbx_extension FROM users WHERE deleted_at IS NULL AND pbx_extension IS NOT NULL AND TRIM(pbx_extension) <> ''",
+                "SELECT name, pbx_extension, pbx_extensions FROM users WHERE deleted_at IS NULL AND ((pbx_extension IS NOT NULL AND TRIM(pbx_extension) <> '') OR (pbx_extensions IS NOT NULL AND TRIM(pbx_extensions) <> ''))",
               ).then(([extRows]) => {
                 if (client.destroyed) return;
                 const polledExts = new Set<string>();
                 for (const r of extRows) {
-                  for (const ext of resolveUserPbxExtensions(r.name, r.pbx_extension)) {
+                  const rawExt = (r.pbx_extensions && String(r.pbx_extensions).trim()) ? r.pbx_extensions : r.pbx_extension;
+                  for (const ext of resolveUserPbxExtensions(r.name, rawExt)) {
                     if (/^\d{2,5}$/.test(ext) && !polledExts.has(ext)) {
                       polledExts.add(ext);
                       client.write(`Action: ExtensionState\r\nExten: ${ext}\r\nContext: from-internal\r\nActionID: extstate-${ext}\r\n\r\n`);

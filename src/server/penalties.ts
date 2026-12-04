@@ -516,14 +516,15 @@ export const syncPenalties = async (pool: Pool, now = new Date()): Promise<void>
     );
 
     const [extUserRows] = await pool.query<RowDataPacket[]>(
-      `SELECT id, name, pbx_extension, role FROM users
-        WHERE deleted_at IS NULL AND pbx_extension IS NOT NULL AND pbx_extension <> ''`,
+      `SELECT id, name, pbx_extension, pbx_extensions, role FROM users
+        WHERE deleted_at IS NULL AND ((pbx_extension IS NOT NULL AND pbx_extension <> '') OR (pbx_extensions IS NOT NULL AND pbx_extensions <> ''))`,
     );
     const userByExt = new Map<string, number>();
     const allKnownExtensions = new Set<string>();
     const callCenterAdvisorSet = new Set<number>();
     for (const ur of extUserRows) {
-      const exts = resolveUserPbxExtensions(ur.name, ur.pbx_extension);
+      const rawExt = (ur.pbx_extensions && String(ur.pbx_extensions).trim()) ? ur.pbx_extensions : ur.pbx_extension;
+      const exts = resolveUserPbxExtensions(ur.name, rawExt);
       const uId = Number(ur.id);
       for (const ext of exts) {
         userByExt.set(ext, uId);

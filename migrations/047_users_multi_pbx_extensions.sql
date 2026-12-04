@@ -1,1 +1,1 @@
-ALTER TABLE users MODIFY COLUMN pbx_extension VARCHAR(120) NULL;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS pbx_extensions VARCHAR(120) NULL AFTER pbx_extension;

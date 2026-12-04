@@ -25,7 +25,7 @@ import { matchOrderInventory } from './src/utils/inventoryMatching';
 import { filterInventory, inventoryCsv } from './src/utils/inventoryExport';
 import { financeVaultExpiry, lockFinanceVault, revokeFinanceVaults, unlockFinanceVault } from './src/server/financeVault';
 import { businessDate, businessDaysBetween, isEligibleForDeliveryFollowup } from './src/server/businessTime';
-import { getExpectedPbxWebhookSecret, getPbxExtensionsPresenceReport, listActiveIncomingCalls, listPbxCallLogs, listPbxDailyAnalytics, readPbxSettings, recordPbxHeartbeat, sanitizePbxSettingsForClient, startPbxDailyRolloverScheduler, upsertPbxCallEvent, verifyPbxWebhookSecret, writePbxSettings } from './src/server/pbxCalls';
+import { getExpectedPbxWebhookSecret, getPbxExtensionsPresenceReport, listActiveIncomingCalls, listPbxCallLogs, listPbxDailyAnalytics, parsePbxExtensions, readPbxSettings, recordPbxHeartbeat, resolveUserPbxExtensions, sanitizePbxSettingsForClient, startPbxDailyRolloverScheduler, upsertPbxCallEvent, verifyPbxWebhookSecret, writePbxSettings } from './src/server/pbxCalls';
 import { generatePbxAiCallReport } from './src/server/pbxAiReport';
 import { listCustomerConversations, getCustomerTimeline, addCustomerConversationNote } from './src/server/customerCommunications';
 import { getPbxCallRecordingDiskInfo, runPbxCallQaByUniqueId, savePbxCallRecordingAndAnalyze } from './src/server/pbxAudioQa';
@@ -1489,11 +1489,19 @@ const server = createServer(async (request, response) => {
       }
 
       let passwordClause = '';
+      const profilePbxParsed = payload.pbx_extension !== undefined ? parsePbxExtensions(payload.pbx_extension) : null;
+      const profilePbxPrimary = payload.pbx_extension !== undefined
+        ? (profilePbxParsed && profilePbxParsed.length ? profilePbxParsed[0] : (payload.pbx_extension ? payload.pbx_extension.trim().slice(0, 16) : null))
+        : null;
+      const profilePbxFull = payload.pbx_extension !== undefined
+        ? (profilePbxParsed && profilePbxParsed.length ? profilePbxParsed.join(', ') : (payload.pbx_extension ? payload.pbx_extension.trim().slice(0, 120) : null))
+        : null;
       const params: (string | number | null)[] = [
         payload.name,
         payload.email.toLowerCase(),
         payload.phone ? payload.phone.trim() : null,
-        payload.pbx_extension !== undefined ? (payload.pbx_extension ? payload.pbx_extension.trim() : null) : null,
+        profilePbxPrimary,
+        profilePbxFull,
         payload.avatar_url ? payload.avatar_url.trim() : null,
       ];
 
@@ -1508,7 +1516,7 @@ const server = createServer(async (request, response) => {
       params.push(currentUserId);
 
       await pool.execute(
-        `UPDATE users SET name = ?, email = ?, phone = ?, pbx_extension = COALESCE(?, pbx_extension), avatar_url = ? ${passwordClause}, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`,
+        `UPDATE users SET name = ?, email = ?, phone = ?, pbx_extension = COALESCE(?, pbx_extension), pbx_extensions = COALESCE(?, pbx_extensions), avatar_url = ? ${passwordClause}, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`,
         params
       );
       if (revokeSessions) {
@@ -1523,7 +1531,7 @@ const server = createServer(async (request, response) => {
       }
 
       const [rows] = await pool.query<RowDataPacket[]>(
-        'SELECT id, name, email, phone, pbx_extension, avatar_url, role, permissions, theme, active, created_at, updated_at FROM users WHERE id = ? AND deleted_at IS NULL LIMIT 1',
+        "SELECT id, name, email, phone, COALESCE(NULLIF(TRIM(pbx_extensions), ''), pbx_extension) AS pbx_extension, avatar_url, role, permissions, theme, active, created_at, updated_at FROM users WHERE id = ? AND deleted_at IS NULL LIMIT 1",
         [currentUserId]
       );
       if (!rows[0]) return sendJson(response, 404, { message: 'Usuario no encontrado' });
@@ -4212,34 +4220,38 @@ const server = createServer(async (request, response) => {
     if (request.method === 'GET' && pathname === '/api/users') {
       if (!requireRole(response, authenticatedClaims, 'admin', 'operator', 'dispatcher', 'rct', 'marketing', 'vendedor_yarda')) return;
       const [rows] = await pool.query<RowDataPacket[]>(
-        'SELECT id, name, email, phone, pbx_extension, avatar_url, role, permissions, theme, active, created_at, updated_at, weekly_salary, (pin_hash IS NOT NULL) AS has_pin FROM users WHERE deleted_at IS NULL ORDER BY name'
+        "SELECT id, name, email, phone, COALESCE(NULLIF(TRIM(pbx_extensions), ''), pbx_extension) AS pbx_extension, avatar_url, role, permissions, theme, active, created_at, updated_at, weekly_salary, (pin_hash IS NOT NULL) AS has_pin FROM users WHERE deleted_at IS NULL ORDER BY name"
       );
       const isAdmin = roleIs(authenticatedClaims, 'admin') || hasPermission(authenticatedClaims, 'users:manage');
       return sendJson(
         response,
         200,
-        rows.map(({ has_pin, ...row }) => isAdmin
-          ? {
-              ...row,
-              phone: row.phone || '',
-              pbx_extension: row.pbx_extension || '',
-              avatar_url: row.avatar_url || '',
-              permissions: parsePermissions(row.permissions),
-              hasPin: Boolean(has_pin),
-              weekly_salary: row.weekly_salary === null ? null : Number(row.weekly_salary),
-            }
-          : {
-              id: row.id,
-              name: row.name,
-              email: row.email,
-              pbx_extension: row.pbx_extension || '',
-              avatar_url: row.avatar_url || '',
-              role: row.role,
-              theme: row.theme,
-              active: row.active,
-              created_at: row.created_at,
-              updated_at: row.updated_at,
-            })
+        rows.map(({ has_pin, ...row }) => {
+          const resolvedExts = resolveUserPbxExtensions(row.name, row.pbx_extension);
+          const displayExt = resolvedExts.length ? resolvedExts.join(', ') : (row.pbx_extension || '');
+          return isAdmin
+            ? {
+                ...row,
+                phone: row.phone || '',
+                pbx_extension: displayExt,
+                avatar_url: row.avatar_url || '',
+                permissions: parsePermissions(row.permissions),
+                hasPin: Boolean(has_pin),
+                weekly_salary: row.weekly_salary === null ? null : Number(row.weekly_salary),
+              }
+            : {
+                id: row.id,
+                name: row.name,
+                email: row.email,
+                pbx_extension: displayExt,
+                avatar_url: row.avatar_url || '',
+                role: row.role,
+                theme: row.theme,
+                active: row.active,
+                created_at: row.created_at,
+                updated_at: row.updated_at,
+              };
+        })
       );
     }
 
@@ -4254,15 +4266,19 @@ const server = createServer(async (request, response) => {
         }
         pinHash = await bcrypt.hash(userData.pin, 12);
       }
+      const parsedCreateExts = parsePbxExtensions(userData.pbx_extension);
+      const createPbxPrimary = parsedCreateExts.length ? parsedCreateExts[0] : (userData.pbx_extension ? userData.pbx_extension.trim().slice(0, 16) : null);
+      const createPbxFull = parsedCreateExts.length ? parsedCreateExts.join(', ') : (userData.pbx_extension ? userData.pbx_extension.trim().slice(0, 120) : null);
       try {
         const [result] = await pool.execute<ResultSetHeader>(
-          `INSERT INTO users (name, email, phone, pbx_extension, avatar_url, password, pin_hash, role, permissions, active, weekly_salary)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO users (name, email, phone, pbx_extension, pbx_extensions, avatar_url, password, pin_hash, role, permissions, active, weekly_salary)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             userData.name,
             userData.email.toLowerCase(),
             userData.phone ? userData.phone.trim() : null,
-            userData.pbx_extension ? userData.pbx_extension.trim() : null,
+            createPbxPrimary,
+            createPbxFull,
             userData.avatar_url ? userData.avatar_url.trim() : null,
             passwordHash,
             pinHash,
@@ -4273,7 +4289,7 @@ const server = createServer(async (request, response) => {
           ]
         );
         const [rows] = await pool.query<RowDataPacket[]>(
-          'SELECT id, name, email, phone, pbx_extension, avatar_url, role, permissions, theme, active, created_at, updated_at, weekly_salary, (pin_hash IS NOT NULL) AS has_pin FROM users WHERE id = ? LIMIT 1',
+          "SELECT id, name, email, phone, COALESCE(NULLIF(TRIM(pbx_extensions), ''), pbx_extension) AS pbx_extension, avatar_url, role, permissions, theme, active, created_at, updated_at, weekly_salary, (pin_hash IS NOT NULL) AS has_pin FROM users WHERE id = ? LIMIT 1",
           [result.insertId]
         );
         void recordAuditLog(pool, {
@@ -4315,11 +4331,15 @@ const server = createServer(async (request, response) => {
         let passwordUpdateClause = '';
         let pinUpdateClause = '';
         let salaryUpdateClause = '';
+        const parsedUpdateExts = parsePbxExtensions(user.pbx_extension);
+        const updatePbxPrimary = parsedUpdateExts.length ? parsedUpdateExts[0] : (user.pbx_extension ? user.pbx_extension.trim().slice(0, 16) : null);
+        const updatePbxFull = parsedUpdateExts.length ? parsedUpdateExts.join(', ') : (user.pbx_extension ? user.pbx_extension.trim().slice(0, 120) : null);
         const params: (string | number | null)[] = [
           user.name,
           user.email.toLowerCase(),
           user.phone ? user.phone.trim() : null,
-          user.pbx_extension ? user.pbx_extension.trim() : null,
+          updatePbxPrimary,
+          updatePbxFull,
           user.avatar_url ? user.avatar_url.trim() : null,
           user.role,
           JSON.stringify(user.permissions),
@@ -4346,7 +4366,7 @@ const server = createServer(async (request, response) => {
         params.push(userId);
 
         await pool.execute(
-          `UPDATE users SET name = ?, email = ?, phone = ?, pbx_extension = ?, avatar_url = ?, role = ?, permissions = ?, active = ? ${salaryUpdateClause}${passwordUpdateClause}${pinUpdateClause}, session_version=session_version+1, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`,
+          `UPDATE users SET name = ?, email = ?, phone = ?, pbx_extension = ?, pbx_extensions = ?, avatar_url = ?, role = ?, permissions = ?, active = ? ${salaryUpdateClause}${passwordUpdateClause}${pinUpdateClause}, session_version=session_version+1, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`,
           params
         );
       } catch (error) {
@@ -4365,7 +4385,7 @@ const server = createServer(async (request, response) => {
       }
 
       const [rows] = await pool.query<RowDataPacket[]>(
-        'SELECT id, name, email, phone, pbx_extension, avatar_url, role, permissions, theme, active, created_at, updated_at, weekly_salary, (pin_hash IS NOT NULL) AS has_pin FROM users WHERE id = ? AND deleted_at IS NULL LIMIT 1',
+        "SELECT id, name, email, phone, COALESCE(NULLIF(TRIM(pbx_extensions), ''), pbx_extension) AS pbx_extension, avatar_url, role, permissions, theme, active, created_at, updated_at, weekly_salary, (pin_hash IS NOT NULL) AS has_pin FROM users WHERE id = ? AND deleted_at IS NULL LIMIT 1",
         [userId]
       );
       if (!rows[0]) return sendJson(response, 404, { message: 'Usuario no encontrado' });

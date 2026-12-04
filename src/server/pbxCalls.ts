@@ -815,14 +815,15 @@ const loadPbxExtensionDirectory = async (
 }> => {
   try {
     const [rows] = await pool.query<RowDataPacket[]>(
-      "SELECT id, name, pbx_extension, role FROM users WHERE deleted_at IS NULL AND pbx_extension IS NOT NULL AND TRIM(pbx_extension) <> ''",
+      "SELECT id, name, pbx_extension, pbx_extensions, role FROM users WHERE deleted_at IS NULL AND ((pbx_extension IS NOT NULL AND TRIM(pbx_extension) <> '') OR (pbx_extensions IS NOT NULL AND TRIM(pbx_extensions) <> ''))",
     );
     const byExt: Record<string, PbxDirectoryUser> = {};
     const namesByExt: Record<string, string> = {};
     const users: PbxDirectoryUser[] = [];
     for (const r of rows) {
       const name = String(r.name || '').trim();
-      const extensions = resolveUserPbxExtensions(name, r.pbx_extension);
+      const rawExt = (r.pbx_extensions && String(r.pbx_extensions).trim()) ? r.pbx_extensions : r.pbx_extension;
+      const extensions = resolveUserPbxExtensions(name, rawExt);
       if (!extensions.length || !name) continue;
       const entry: PbxDirectoryUser = {
         userId: Number(r.id),
