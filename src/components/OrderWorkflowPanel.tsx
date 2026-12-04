@@ -1835,150 +1835,146 @@ export const OrderWorkflowPanel: React.FC<{ orderId: string; view?: 'workflow' |
               </div>
             </div>
 
-            {/* 3 Post-Delivery Milestone Cards */}
-            <ol className="grid gap-3 sm:grid-cols-3">
-              {postMilestones.map((m, idx) => {
-                const doneEvent = [...detail.events].reverse().find(event => event.task === m.id && event.outcome === 'completed');
-                const latestAttempt = [...detail.events].reverse().find(event => event.task === m.id);
-                const waivedByInstalledOk = !doneEvent && closedByInstalledOk;
-                const isDone = Boolean(doneEvent) || autoFinalized || waivedByInstalledOk;
-                const isCurrent = !isDone && task?.task === m.id;
-                const targetDate = deliveredDateStr ? shiftWorkflowDate(deliveredDateStr, m.day) : null;
-                return (
-                  <li
-                    key={m.id}
-                    aria-current={isCurrent ? 'step' : undefined}
-                    className={`rounded-2xl p-4 border transition-all flex flex-col justify-between ${
-                      isDone
-                        ? 'bg-emerald-500/5 border-emerald-500/35 shadow-sm'
-                        : isCurrent
-                          ? 'bg-cyan-500/10 border-cyan-500/60 ring-1 ring-cyan-500/30 shadow-sm'
-                          : 'bg-[var(--bg-card-subtle)] border-[var(--border-color)] opacity-85'
-                    }`}
-                  >
-                    <div className="space-y-2.5">
-                      <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-[var(--border-color)]">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className={`w-7 h-7 rounded-xl text-xs font-black flex items-center justify-center shrink-0 border ${
-                            isDone
-                              ? 'bg-emerald-500/20 text-emerald-500 border-emerald-500/40'
-                              : isCurrent
-                                ? 'bg-cyan-500/20 text-cyan-400 border-cyan-500/50'
-                                : 'bg-[var(--bg-card)] text-[var(--text-secondary)] border-[var(--border-color)]'
-                          }`}>
-                            {idx + 1}
-                          </span>
-                          <strong className="text-sm font-bold text-[var(--text-primary)] truncate">{m.title}</strong>
-                        </div>
-                        <span aria-hidden="true" className={`material-symbols-outlined text-[18px] shrink-0 ${
-                          isDone ? 'text-emerald-500' : isCurrent ? 'text-cyan-400' : 'text-[var(--text-secondary)]'
-                        }`}>
-                          {m.icon}
-                        </span>
-                      </div>
-
-                      <div className="flex flex-wrap items-center justify-between gap-1.5">
-                        <span
-                          className={`inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-0.5 rounded-full border ${
-                            isDone
-                              ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-500'
-                              : isCurrent
-                                ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-400'
-                                : 'bg-[var(--bg-card)] border-[var(--border-color)] text-[var(--text-secondary)]'
-                          }`}
-                        >
-                          <span aria-hidden="true" className="material-symbols-outlined text-[14px]">
-                            {isDone ? 'check_circle' : isCurrent ? 'pending_actions' : 'schedule'}
-                          </span>
-                          <span>
-                            {doneEvent
-                              ? 'Verificado'
-                              : waivedByInstalledOk
-                                ? 'No requerido · Cerrado'
-                                : autoFinalized
-                                  ? 'Finalizado por sistema'
+            {/* Post-Delivery Milestone Cards (hide remaining steps once verified installed_ok) */}
+            {(() => {
+              const visibleMilestones = closedByInstalledOk
+                ? postMilestones.filter((m) =>
+                    detail.events.some((event) => event.task === m.id && event.outcome === 'completed'),
+                  )
+                : postMilestones;
+              if (visibleMilestones.length === 0) return null;
+              const gridColsClass =
+                visibleMilestones.length === 1
+                  ? 'sm:grid-cols-1 max-w-md'
+                  : visibleMilestones.length === 2
+                    ? 'sm:grid-cols-2'
+                    : 'sm:grid-cols-3';
+              return (
+                <ol className={`grid gap-3 ${gridColsClass}`}>
+                  {visibleMilestones.map((m, idx) => {
+                    const doneEvent = [...detail.events].reverse().find(event => event.task === m.id && event.outcome === 'completed');
+                    const latestAttempt = [...detail.events].reverse().find(event => event.task === m.id);
+                    const isDone = Boolean(doneEvent) || autoFinalized;
+                    const isCurrent = !isDone && task?.task === m.id;
+                    const targetDate = deliveredDateStr ? shiftWorkflowDate(deliveredDateStr, m.day) : null;
+                    return (
+                      <li
+                        key={m.id}
+                        aria-current={isCurrent ? 'step' : undefined}
+                        className={`rounded-2xl p-4 border transition-all flex flex-col justify-between ${
+                          isDone
+                            ? 'bg-emerald-500/5 border-emerald-500/35 shadow-sm'
+                            : isCurrent
+                              ? 'bg-cyan-500/10 border-cyan-500/60 ring-1 ring-cyan-500/30 shadow-sm'
+                              : 'bg-[var(--bg-card-subtle)] border-[var(--border-color)] opacity-85'
+                        }`}
+                      >
+                        <div className="space-y-2.5">
+                          <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-[var(--border-color)]">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className={`w-7 h-7 rounded-xl text-xs font-black flex items-center justify-center shrink-0 border ${
+                                isDone
+                                  ? 'bg-emerald-500/20 text-emerald-500 border-emerald-500/40'
                                   : isCurrent
-                                    ? 'En seguimiento'
-                                    : 'Pendiente'}
-                          </span>
-                        </span>
-                        {targetDate && !waivedByInstalledOk && (
-                          <span className="text-[11px] font-mono text-[var(--text-secondary)]">
-                            Meta: {targetDate}
-                          </span>
-                        )}
-                      </div>
+                                    ? 'bg-cyan-500/20 text-cyan-400 border-cyan-500/50'
+                                    : 'bg-[var(--bg-card)] text-[var(--text-secondary)] border-[var(--border-color)]'
+                              }`}>
+                                {idx + 1}
+                              </span>
+                              <strong className="text-sm font-bold text-[var(--text-primary)] truncate">{m.title}</strong>
+                            </div>
+                            <span aria-hidden="true" className={`material-symbols-outlined text-[18px] shrink-0 ${
+                              isDone ? 'text-emerald-500' : isCurrent ? 'text-cyan-400' : 'text-[var(--text-secondary)]'
+                            }`}>
+                              {m.icon}
+                            </span>
+                          </div>
 
-                      {doneEvent ? (
-                        <dl className="text-xs space-y-1.5 rounded-xl bg-[var(--bg-card)]/70 border border-[var(--border-color)] p-2.5">
-                          <div className="flex items-center justify-between gap-2">
-                            <dt className="text-[11px] text-[var(--text-secondary)]">Estado pieza</dt>
-                            <dd className="font-bold text-emerald-400">
-                              {doneEvent.partStatus ? PART_STATUS_LABELS[doneEvent.partStatus] || doneEvent.partStatus : 'Verificado'}
-                            </dd>
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <span
+                              className={`inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-0.5 rounded-full border ${
+                                isDone
+                                  ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-500'
+                                  : isCurrent
+                                    ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-400'
+                                    : 'bg-[var(--bg-card)] border-[var(--border-color)] text-[var(--text-secondary)]'
+                              }`}
+                            >
+                              <span aria-hidden="true" className="material-symbols-outlined text-[14px]">
+                                {isDone ? 'check_circle' : isCurrent ? 'pending_actions' : 'schedule'}
+                              </span>
+                              <span>
+                                {doneEvent
+                                  ? 'Verificado'
+                                  : autoFinalized
+                                    ? 'Finalizado por sistema'
+                                    : isCurrent
+                                      ? 'En seguimiento'
+                                      : 'Pendiente'}
+                              </span>
+                            </span>
+                            {targetDate && (
+                              <span className="text-[11px] font-mono text-[var(--text-secondary)]">
+                                Meta: {targetDate}
+                              </span>
+                            )}
                           </div>
-                          <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--border-color)]">
-                            <dt className="text-[11px] text-[var(--text-secondary)]">Atendió</dt>
-                            <dd className="font-semibold text-[var(--text-primary)] truncate">{doneEvent.actorName || 'Operador'}</dd>
-                          </div>
-                          <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--border-color)]">
-                            <dt className="text-[11px] text-[var(--text-secondary)]">Fecha</dt>
-                            <dd className="font-mono text-[11px] text-[var(--text-primary)]">
-                              {new Date(doneEvent.createdAt).toLocaleDateString('es', { timeZone: 'America/New_York' })}
-                            </dd>
-                          </div>
-                        </dl>
-                      ) : waivedByInstalledOk ? (
-                        <dl className="text-xs space-y-1.5 rounded-xl bg-[var(--bg-card)]/70 border border-[var(--border-color)] p-2.5">
-                          <div className="flex items-center justify-between gap-2">
-                            <dt className="text-[11px] text-[var(--text-secondary)]">Estado</dt>
-                            <dd className="font-bold text-emerald-500">Sin verificación adicional</dd>
-                          </div>
-                          <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--border-color)]">
-                            <dt className="text-[11px] text-[var(--text-secondary)]">Motivo</dt>
-                            <dd className="font-semibold text-[var(--text-primary)] truncate">
-                              Instalada y funcionando{installedOkMilestoneLabel ? ` (${installedOkMilestoneLabel})` : ''}
-                            </dd>
-                          </div>
-                          <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--border-color)]">
-                            <dt className="text-[11px] text-[var(--text-secondary)]">Amonestaciones</dt>
-                            <dd className="font-semibold text-emerald-500">Exenta (0 cobros)</dd>
-                          </div>
-                        </dl>
-                      ) : autoFinalized ? (
-                        <dl className="text-xs space-y-1.5 rounded-xl bg-[var(--bg-card)]/70 border border-[var(--border-color)] p-2.5">
-                          <div className="flex items-center justify-between gap-2">
-                            <dt className="text-[11px] text-[var(--text-secondary)]">Estado</dt>
-                            <dd className="font-bold text-emerald-500">Finalizado correctamente</dd>
-                          </div>
-                          <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--border-color)]">
-                            <dt className="text-[11px] text-[var(--text-secondary)]">Resolución</dt>
-                            <dd className="font-semibold text-[var(--text-primary)] truncate">Cierre automático del sistema</dd>
-                          </div>
-                          <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--border-color)]">
-                            <dt className="text-[11px] text-[var(--text-secondary)]">Entrega</dt>
-                            <dd className="font-mono text-[11px] text-[var(--text-primary)]">
-                              {detail.order.deliveredAt
-                                ? new Date(detail.order.deliveredAt).toLocaleDateString('es', { timeZone: 'America/New_York' })
-                                : 'Registrada'}
-                            </dd>
-                          </div>
-                        </dl>
-                      ) : (
-                        <div className="space-y-1.5">
-                          <p className="text-xs text-[var(--text-secondary)] leading-relaxed">{m.caption}</p>
-                          {latestAttempt && latestAttempt.outcome !== 'completed' && (
-                            <p className="text-[11px] font-medium text-amber-400 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1.5">
-                              Último intento ({latestAttempt.outcome === 'no_response' ? 'Sin respuesta' : latestAttempt.outcome === 'blocked' ? 'En espera / Taller' : 'Incidencia'}): próxima revisión {latestAttempt.nextDueDate || 'pendiente'}
-                            </p>
+
+                          {doneEvent ? (
+                            <dl className="text-xs space-y-1.5 rounded-xl bg-[var(--bg-card)]/70 border border-[var(--border-color)] p-2.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <dt className="text-[11px] text-[var(--text-secondary)]">Estado pieza</dt>
+                                <dd className="font-bold text-emerald-400">
+                                  {doneEvent.partStatus ? PART_STATUS_LABELS[doneEvent.partStatus] || doneEvent.partStatus : 'Verificado'}
+                                </dd>
+                              </div>
+                              <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--border-color)]">
+                                <dt className="text-[11px] text-[var(--text-secondary)]">Atendió</dt>
+                                <dd className="font-semibold text-[var(--text-primary)] truncate">{doneEvent.actorName || 'Operador'}</dd>
+                              </div>
+                              <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--border-color)]">
+                                <dt className="text-[11px] text-[var(--text-secondary)]">Fecha</dt>
+                                <dd className="font-mono text-[11px] text-[var(--text-primary)]">
+                                  {new Date(doneEvent.createdAt).toLocaleDateString('es', { timeZone: 'America/New_York' })}
+                                </dd>
+                              </div>
+                            </dl>
+                          ) : autoFinalized ? (
+                            <dl className="text-xs space-y-1.5 rounded-xl bg-[var(--bg-card)]/70 border border-[var(--border-color)] p-2.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <dt className="text-[11px] text-[var(--text-secondary)]">Estado</dt>
+                                <dd className="font-bold text-emerald-500">Finalizado correctamente</dd>
+                              </div>
+                              <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--border-color)]">
+                                <dt className="text-[11px] text-[var(--text-secondary)]">Resolución</dt>
+                                <dd className="font-semibold text-[var(--text-primary)] truncate">Cierre automático del sistema</dd>
+                              </div>
+                              <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--border-color)]">
+                                <dt className="text-[11px] text-[var(--text-secondary)]">Entrega</dt>
+                                <dd className="font-mono text-[11px] text-[var(--text-primary)]">
+                                  {detail.order.deliveredAt
+                                    ? new Date(detail.order.deliveredAt).toLocaleDateString('es', { timeZone: 'America/New_York' })
+                                    : 'Registrada'}
+                                </dd>
+                              </div>
+                            </dl>
+                          ) : (
+                            <div className="space-y-1.5">
+                              <p className="text-xs text-[var(--text-secondary)] leading-relaxed">{m.caption}</p>
+                              {latestAttempt && latestAttempt.outcome !== 'completed' && (
+                                <p className="text-[11px] font-medium text-amber-400 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1.5">
+                                  Último intento ({latestAttempt.outcome === 'no_response' ? 'Sin respuesta' : latestAttempt.outcome === 'blocked' ? 'En espera / Taller' : 'Incidencia'}): próxima revisión {latestAttempt.nextDueDate || 'pendiente'}
+                                </p>
+                              )}
+                            </div>
                           )}
                         </div>
-                      )}
-                    </div>
-                  </li>
-                );
-              })}
-            </ol>
+                      </li>
+                    );
+                  })}
+                </ol>
+              );
+            })()}
           </div>
         );
       })()}
