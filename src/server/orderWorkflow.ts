@@ -13,6 +13,7 @@ import { fail, beginIdempotentRequest, finishIdempotentRequest } from './busines
 import { statusFromDatabase, statusToDatabase, toMysqlDateTime, warrantyFromRow } from './orders';
 import { isBalancePaymentMethod, settlementSchema } from '../utils/orderPayments';
 import { applyOrderSettlement, completeOrderDelivery } from './orderPayments';
+import { deleteR2Object, isR2ConfigComplete, readR2Settings } from './r2Storage';
 import { downpaymentSchema } from '../utils/downpaymentConfirmation';
 import { preparationSchema } from '../utils/orderPreparation';
 import { deliveryPhotosSchema } from '../utils/orderDelivery';
@@ -232,18 +233,39 @@ export async function performYardImagesCleanup(
 
   const deletedFiles: string[] = [];
   const uploadDir = path.resolve(process.cwd(), 'uploads');
+  const r2Config = await readR2Settings(connection).catch(() => null);
+  const canDeleteR2 = Boolean(r2Config && isR2ConfigComplete(r2Config));
 
   for (const imgUrl of images) {
     const filename = path.basename(imgUrl);
     if (/^[a-zA-Z0-9._-]+$/.test(filename) && !filename.includes('..')) {
-      const filePath = path.join(uploadDir, filename);
-      try {
-        if (existsSync(filePath)) {
-          await fs.unlink(filePath);
-          deletedFiles.push(filename);
+      let deletedFromR2 = false;
+      if (canDeleteR2 && r2Config) {
+        try {
+          const [metaRows] = await connection.query<RowDataPacket[]>(
+            'SELECT storage_provider, storage_key FROM uploaded_files WHERE filename=? AND order_id=?',
+            [filename, orderId],
+          );
+          if (metaRows[0]?.storage_provider === 'r2' && metaRows[0]?.storage_key) {
+            await deleteR2Object(r2Config, String(metaRows[0].storage_key));
+            deletedFiles.push(filename);
+            deletedFromR2 = true;
+          }
+        } catch (err) {
+          console.warn(`[YardCleanup] No se pudo borrar archivo R2 ${filename}:`, err);
         }
-      } catch (err) {
-        console.warn(`[YardCleanup] No se pudo borrar archivo físico ${filename}:`, err);
+      }
+
+      if (!deletedFromR2) {
+        const filePath = path.join(uploadDir, filename);
+        try {
+          if (existsSync(filePath)) {
+            await fs.unlink(filePath);
+            deletedFiles.push(filename);
+          }
+        } catch (err) {
+          console.warn(`[YardCleanup] No se pudo borrar archivo físico ${filename}:`, err);
+        }
       }
       try {
         await connection.execute('DELETE FROM uploaded_files WHERE filename=? AND order_id=?', [filename, orderId]);

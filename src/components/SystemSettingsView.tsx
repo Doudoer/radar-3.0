@@ -4,6 +4,7 @@ import { HEALTH_URL } from '../services/apiBase';
 import { useTheme } from '../hooks/useTheme';
 import { WasenderNotificationsManager } from './WasenderNotificationsManager';
 import { VaultUnlockModal } from './VaultUnlockModal';
+import { CloudflareR2SettingsCard } from './CloudflareR2SettingsCard';
 
 interface BackupItem {
   filename: string;
@@ -1038,7 +1039,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
           { id: 'pbx' as const, label: 'Central PBX y Llamadas', icon: 'call', show: isSuperAdmin, dot: pbxSettings?.healthStatus === 'online' ? 'bg-emerald-400' : pbxSettings?.healthStatus === 'error' ? 'bg-rose-400' : undefined },
           { id: 'penalties' as const, label: 'Amonestaciones', icon: 'notifications_active', show: isSuperAdmin, badge: evidenceItems.length > 0 ? evidenceItems.length : undefined },
           { id: 'backups' as const, label: 'Respaldos y Rollback', icon: 'database', show: isSuperAdmin },
-          { id: 'maintenance' as const, label: 'Mantenimiento', icon: 'cleaning_services', show: isSuperAdmin },
+          { id: 'maintenance' as const, label: 'Almacenamiento & Limpieza', icon: 'cloud_upload', show: isSuperAdmin },
         ]
           .filter((tab) => tab.show)
           .map((tab) => {
@@ -1542,7 +1543,10 @@ node scripts/issabel-ami-bridge.mjs`}
 
       {/* SUPER ADMIN: Automatic Storage Maintenance & File Retention */}
       {activeTab === 'maintenance' && isSuperAdmin && (
-        <div className="relative overflow-hidden rounded-3xl border border-cyan-500/25 bg-[#070c18]/90 p-5 shadow-[0_10px_30px_rgba(0,0,0,0.6)] backdrop-blur-2xl md:p-6 space-y-5">
+        <div className="space-y-6">
+          <CloudflareR2SettingsCard />
+
+          <div className="relative overflow-hidden rounded-3xl border border-cyan-500/25 bg-[#070c18]/90 p-5 shadow-[0_10px_30px_rgba(0,0,0,0.6)] backdrop-blur-2xl md:p-6 space-y-5">
           <div className="absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-transparent via-emerald-400 to-cyan-400" />
           <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between border-b border-cyan-500/15 pb-4">
             <div className="flex items-start gap-3">
@@ -1994,6 +1998,7 @@ MAINTENANCE_SECRET=&lt;SECRETO&gt; HOST=172.18.0.1 PORT=9898 python3 scripts/vps
               </button>
             </div>
           </div>
+        </div>
         </div>
       )}
 

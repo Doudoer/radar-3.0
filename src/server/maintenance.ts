@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Pool, RowDataPacket } from 'mysql2/promise';
 import { PBX_RECORDINGS_DIR } from './pbxAudioQa';
+import { deleteR2Object, isR2ConfigComplete, readR2Settings } from './r2Storage';
 
 export const UPLOADS_DIR = path.resolve(process.cwd(), 'uploads');
 export const BACKUPS_DIR = path.resolve(process.cwd(), 'backups');
@@ -369,6 +370,27 @@ export const purgeOrderFiles = async (
   const filenames = await collectFilenamesForOrder(pool, orderId);
   let filesDeleted = 0;
   let bytesFreed = 0;
+
+  // Delete cloud objects in Cloudflare R2 if any belong to this order
+  try {
+    const r2Config = await readR2Settings(pool);
+    if (isR2ConfigComplete(r2Config)) {
+      const [r2Rows] = await pool.query<RowDataPacket[]>(
+        `SELECT storage_key, size_bytes FROM uploaded_files
+         WHERE order_id = ? AND storage_provider = 'r2' AND storage_key IS NOT NULL`,
+        [orderId],
+      );
+      for (const row of r2Rows) {
+        const key = String(row.storage_key || '').trim();
+        if (!key) continue;
+        await deleteR2Object(r2Config, key).catch(() => {});
+        filesDeleted += 1;
+        bytesFreed += Number(row.size_bytes || 0);
+      }
+    }
+  } catch {
+    // Ignore if storage_provider column is not present yet
+  }
 
   for (const fn of filenames) {
     const safeName = path.basename(fn);

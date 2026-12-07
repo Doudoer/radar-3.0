@@ -96,6 +96,22 @@ import { getOrders, getYardOrders, getYardQueueCounts, YARD_QUEUE_MAX_LIMIT, map
 import { getUserPenaltySnapshot, readPenaltySettings, syncPenaltiesThrottled, writePenaltySettings, cleanExemptCallPenalties } from './src/server/penalties';
 import { recordDownpaymentCommission, recordDeliveryCommission, syncCommissionsSinceDate, COMMISSIONS_EFFECTIVE_DATE } from './src/server/commissions';
 import { autoApplyPendingMigrations } from './src/server/autoMigrate';
+import {
+  buildR2OrderObjectKey,
+  deleteR2Object,
+  getPublicR2Status,
+  getR2JobState,
+  getR2Object,
+  isR2Ready,
+  migrateLocalUploadsToR2,
+  normalizeR2Endpoint,
+  pauseR2Job,
+  putR2Object,
+  readR2Settings,
+  saveR2Settings,
+  startR2BackgroundJob,
+  testR2Connection,
+} from './src/server/r2Storage';
 import { getWeeklyPerformance } from './src/server/performance';
 import { getClaims, handleClaimsListRequest } from './src/server/claims';
 import { handleRefundsListRequest } from './src/server/refunds';
@@ -6030,24 +6046,40 @@ const server = createServer(async (request, response) => {
     }
 
     // ==========================================
-    // UPLOADS & FILE SERVING
+    // UPLOADS & FILE SERVING (Local + Cloudflare R2)
     // ==========================================
     if (['GET', 'HEAD'].includes(request.method || '') && pathname.startsWith('/uploads/')) {
       const filename = path.basename(pathname);
-      const filePath = path.resolve(process.cwd(), 'uploads', filename);
-      if (!existsSync(filePath)) {
-        return sendJson(response, 404, { message: 'Archivo no encontrado' });
-      }
       const ext = path.extname(filename).toLowerCase();
       const isImage = ['.jpg', '.jpeg', '.png', '.webp', '.gif'].includes(ext);
       const isAudio = ['.mp3', '.m4a', '.aac', '.ogg', '.oga', '.wav', '.webm'].includes(ext);
 
-      const [attachedOrders] = await pool.query<RowDataPacket[]>(
-        `SELECT o.user_id,o.status,o.delivered_at,
-          (SELECT MIN(created_at) FROM status_orders WHERE order_id=o.id AND LOWER(status)='entregado') AS delivery_log_at,
-          (SELECT advisor_id FROM order_followup_assignments WHERE order_id=o.id) AS followup_user_id
-          FROM uploaded_files f JOIN orders o ON o.id=f.order_id WHERE f.filename=?`, [filename]);
-      const attachedOrder = attachedOrders[0];
+      let fileMetaRows: RowDataPacket[] = [];
+      try {
+        const [rows] = await pool.query<RowDataPacket[]>(
+          `SELECT f.filename, f.content_type, f.storage_provider, f.storage_key, f.order_id,
+            o.user_id, o.status, o.delivered_at,
+            (SELECT MIN(created_at) FROM status_orders WHERE order_id=o.id AND LOWER(status)='entregado') AS delivery_log_at,
+            (SELECT advisor_id FROM order_followup_assignments WHERE order_id=o.id) AS followup_user_id
+            FROM uploaded_files f LEFT JOIN orders o ON o.id=f.order_id WHERE f.filename=?`,
+          [filename],
+        );
+        fileMetaRows = rows;
+      } catch {
+        // Fallback si aún no existe columna storage_provider/storage_key
+        const [rows] = await pool.query<RowDataPacket[]>(
+          `SELECT f.filename, f.content_type, f.order_id,
+            o.user_id, o.status, o.delivered_at,
+            (SELECT MIN(created_at) FROM status_orders WHERE order_id=o.id AND LOWER(status)='entregado') AS delivery_log_at,
+            (SELECT advisor_id FROM order_followup_assignments WHERE order_id=o.id) AS followup_user_id
+            FROM uploaded_files f LEFT JOIN orders o ON o.id=f.order_id WHERE f.filename=?`,
+          [filename],
+        );
+        fileMetaRows = rows;
+      }
+
+      const fileRow = fileMetaRows[0];
+      const attachedOrder = fileRow?.order_id ? fileRow : undefined;
 
       // Sensitive non-image files (e.g. PDFs, documents) require order access; images follow role scope
       if (!isImage) {
@@ -6075,8 +6107,41 @@ const server = createServer(async (request, response) => {
         '.wav': 'audio/wav',
         '.webm': 'audio/webm',
       };
+      const resolvedMime = mimeTypes[ext] || String(fileRow?.content_type || 'application/octet-stream');
+
+      // Serve directly from Cloudflare R2 when stored in cloud
+      if (fileRow?.storage_provider === 'r2' && fileRow?.storage_key) {
+        const r2Config = await readR2Settings(pool);
+        if (!r2Config.endpoint || !r2Config.bucket || !r2Config.accessKeyId || !r2Config.secretAccessKey) {
+          return sendJson(response, 503, { message: 'Cloudflare R2 no tiene credenciales configuradas para entregar este archivo.' });
+        }
+        const r2Object = await getR2Object(r2Config, String(fileRow.storage_key));
+        if (!r2Object) {
+          return sendJson(response, 404, { message: 'Archivo no encontrado en Cloudflare R2' });
+        }
+        const headers: Record<string, string> = {
+          'Content-Type': resolvedMime || r2Object.contentType,
+          'Content-Length': String(r2Object.contentLength),
+          'Cache-Control': isImage ? 'private, max-age=86400' : 'private, no-store',
+          'X-Content-Type-Options': 'nosniff',
+          'Content-Disposition': `${isImage || isAudio ? 'inline' : 'attachment'}; filename="${filename.replace(/"/g, '')}"`,
+        };
+        if (r2Object.etag) headers['ETag'] = r2Object.etag;
+        response.writeHead(200, headers);
+        if (request.method === 'HEAD') {
+          response.end();
+          return;
+        }
+        response.end(r2Object.body);
+        return;
+      }
+
+      const filePath = path.resolve(process.cwd(), 'uploads', filename);
+      if (!existsSync(filePath)) {
+        return sendJson(response, 404, { message: 'Archivo no encontrado' });
+      }
       response.writeHead(200, {
-        'Content-Type': mimeTypes[ext] || 'application/octet-stream',
+        'Content-Type': resolvedMime,
         'Cache-Control': isImage ? 'private, max-age=86400' : 'private, no-store',
         'X-Content-Type-Options': 'nosniff',
         'Content-Disposition': `${isImage || isAudio ? 'inline' : 'attachment'}; filename="${filename.replace(/"/g, '')}"`,
@@ -6092,13 +6157,15 @@ const server = createServer(async (request, response) => {
     if (request.method === 'POST' && pathname === '/api/upload') {
       if (!requireRole(response, authenticatedClaims, 'admin', 'operator', 'vendedor_yarda')) return;
       const data = uploadPayloadSchema.parse(await readBody(request, 15 * 1024 * 1024));
+      let attachedOrderCode: string | null = null;
       if (data.orderId) {
-        const [orders] = await pool.query<RowDataPacket[]>(`SELECT o.user_id,o.delivered_at,
+        const [orders] = await pool.query<RowDataPacket[]>(`SELECT o.order_code,o.user_id,o.delivered_at,
           (SELECT MIN(created_at) FROM status_orders WHERE order_id=o.id AND LOWER(status)='entregado') AS delivery_log_at,
           (SELECT advisor_id FROM order_followup_assignments WHERE order_id=o.id) AS followup_user_id
           FROM orders o WHERE o.id=? AND o.deleted_at IS NULL`, [data.orderId]);
         if (!orders[0]) return sendJson(response, 404, { message: 'Orden no encontrada' });
         assertPaymentAccess(orders[0], authenticatedClaims!, true);
+        attachedOrderCode = orders[0].order_code ? String(orders[0].order_code) : null;
       } else if (authenticatedClaims?.role === 'vendedor_yarda') {
         return sendJson(response, 403, { message: 'Selecciona una orden asignada para adjuntar el comprobante.' });
       }
@@ -6129,11 +6196,42 @@ const server = createServer(async (request, response) => {
         });
       }
 
-      const uploadDir = path.resolve(process.cwd(), 'uploads');
-      await fs.mkdir(uploadDir, { recursive: true });
-
       const safeBaseName = path.basename(data.filename).replace(/[^a-zA-Z0-9._-]/g, '_');
       const uniqueName = `${Date.now()}-${crypto.randomBytes(16).toString('hex')}-${safeBaseName.slice(-180)}`;
+
+      const r2Config = await readR2Settings(pool);
+      if (isR2Ready(r2Config)) {
+        // Carpeta con el número de orden del cliente dentro del bucket Cloudflare R2 (sin ocupar disco local)
+        const storageKey = buildR2OrderObjectKey({
+          orderCode: attachedOrderCode,
+          orderId: data.orderId,
+          filename: uniqueName,
+          prefix: r2Config.prefix,
+        });
+        await putR2Object(r2Config, storageKey, buffer, data.contentType);
+        try {
+          await pool.execute(
+            'INSERT INTO uploaded_files (filename,original_name,content_type,size_bytes,user_id,order_id,storage_provider,storage_key) VALUES (?,?,?,?,?,?,?,?)',
+            [uniqueName, data.filename, data.contentType, buffer.length, authenticatedClaims?.sub, data.orderId || null, 'r2', storageKey],
+          );
+        } catch (error) {
+          await deleteR2Object(r2Config, storageKey).catch(() => {});
+          throw error;
+        }
+
+        return sendJson(response, 201, {
+          ok: true,
+          url: `/uploads/${uniqueName}`,
+          filename: uniqueName,
+          size: buffer.length,
+          contentType: data.contentType,
+          storageProvider: 'r2',
+          storageKey,
+        });
+      }
+
+      const uploadDir = path.resolve(process.cwd(), 'uploads');
+      await fs.mkdir(uploadDir, { recursive: true });
       const targetPath = path.join(uploadDir, uniqueName);
       await fs.writeFile(targetPath, buffer, { mode: 0o600, flag: 'wx' });
       try {
@@ -6152,7 +6250,172 @@ const server = createServer(async (request, response) => {
         filename: uniqueName,
         size: buffer.length,
         contentType: data.contentType,
+        storageProvider: 'local',
       });
+    }
+
+    // ==========================================
+    // CLOUDFLARE R2 STORAGE CONFIGURATION (ADMIN)
+    // ==========================================
+    if (request.method === 'GET' && pathname === '/api/storage/r2') {
+      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      const status = await getPublicR2Status(pool);
+      return sendJson(response, 200, status);
+    }
+
+    if (request.method === 'PUT' && pathname === '/api/storage/r2') {
+      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      const body = await readBody(request);
+      const parsed = z.object({
+        enabled: z.boolean().optional(),
+        endpoint: z.string().max(400).optional(),
+        bucket: z.string().max(120).optional(),
+        accessKeyId: z.string().max(200).optional(),
+        secretAccessKey: z.string().max(300).optional(),
+        prefix: z.string().max(120).optional(),
+      }).parse(body);
+
+      const saved = await saveR2Settings(pool, parsed);
+      await recordAuditLog(pool, {
+        userId: authenticatedClaims?.sub ? Number(authenticatedClaims.sub) : null,
+        action: 'R2_STORAGE_SETTINGS_UPDATED',
+        resourceType: 'system',
+        details: {
+          enabled: saved.enabled,
+          bucket: saved.bucket,
+          endpoint: saved.endpoint,
+          prefix: saved.prefix,
+        },
+        ipAddress,
+      }).catch(() => {});
+
+      const status = await getPublicR2Status(pool);
+      return sendJson(response, 200, { ok: true, status });
+    }
+
+    if (request.method === 'POST' && pathname === '/api/storage/r2/test') {
+      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      const body = await readBody(request).catch(() => ({}));
+      const parsed = z.object({
+        endpoint: z.string().max(400).optional(),
+        bucket: z.string().max(120).optional(),
+        accessKeyId: z.string().max(200).optional(),
+        secretAccessKey: z.string().max(300).optional(),
+        prefix: z.string().max(120).optional(),
+      }).parse(body || {});
+
+      const current = await readR2Settings(pool);
+      const testBucket = (parsed.bucket?.trim() || current.bucket || 'archivos-rsy').trim();
+      const testConfig = {
+        ...current,
+        enabled: true,
+        bucket: testBucket,
+        endpoint: normalizeR2Endpoint(parsed.endpoint?.trim() || current.endpoint, testBucket),
+        accessKeyId: parsed.accessKeyId?.trim() || current.accessKeyId,
+        secretAccessKey: parsed.secretAccessKey?.trim() || current.secretAccessKey,
+        prefix: parsed.prefix !== undefined ? parsed.prefix.trim() : current.prefix,
+      };
+
+      const result = await testR2Connection(testConfig);
+      return sendJson(response, 200, {
+        ok: true,
+        message: `Conexión verificada con bucket "${result.bucket}" (${result.latencyMs} ms · subida, lectura y limpieza OK).`,
+        ...result,
+      });
+    }
+
+    if (request.method === 'POST' && pathname === '/api/storage/r2/migrate') {
+      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      const body = await readBody(request).catch(() => ({}));
+      const parsed = z.object({
+        dryRun: z.boolean().optional(),
+        deleteLocal: z.boolean().optional(),
+        batchSize: z.coerce.number().int().min(1).max(500).optional(),
+      }).parse(body || {});
+
+      const migration = await migrateLocalUploadsToR2(pool, {
+        dryRun: parsed.dryRun ?? false,
+        deleteLocal: parsed.deleteLocal ?? true,
+        batchSize: parsed.batchSize ?? 100,
+        triggeredByUserId: authenticatedClaims?.sub ? Number(authenticatedClaims.sub) : null,
+      });
+
+      if (!migration.dryRun) {
+        await recordAuditLog(pool, {
+          userId: authenticatedClaims?.sub ? Number(authenticatedClaims.sub) : null,
+          action: 'R2_STORAGE_MIGRATION_RUN',
+          resourceType: 'system',
+          details: {
+            bucket: migration.bucket,
+            deleteLocal: migration.deleteLocal,
+            migratedCount: migration.migratedCount,
+            migratedBytes: migration.migratedBytes,
+            deletedLocalCount: migration.deletedLocalCount,
+            missingOnDiskCount: migration.missingOnDiskCount,
+            failedCount: migration.failedCount,
+            remainingPendingCount: migration.remainingPendingCount,
+            foldersCount: migration.foldersTouched.length,
+          },
+          ipAddress,
+        }).catch(() => {});
+      }
+
+      const status = await getPublicR2Status(pool);
+      return sendJson(response, 200, { ok: migration.ok, migration, status });
+    }
+
+    if (request.method === 'GET' && pathname === '/api/storage/r2/job') {
+      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      const status = await getPublicR2Status(pool);
+      return sendJson(response, 200, { job: getR2JobState(), status });
+    }
+
+    if (request.method === 'POST' && pathname === '/api/storage/r2/job/start') {
+      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      const body = await readBody(request).catch(() => ({}));
+      const parsed = z.object({
+        mode: z.enum(['sync', 'verify_and_purge']),
+        deleteLocal: z.boolean().optional(),
+      }).parse(body || {});
+
+      const actorId = authenticatedClaims?.sub ? Number(authenticatedClaims.sub) : null;
+      const job = await startR2BackgroundJob(pool, {
+        mode: parsed.mode,
+        deleteLocal: parsed.deleteLocal ?? false,
+        triggeredByUserId: actorId,
+        onFinished: async (finalState) => {
+          await recordAuditLog(pool, {
+            userId: actorId,
+            action: finalState.mode === 'verify_and_purge' ? 'R2_STORAGE_LOCAL_PURGE_RUN' : 'R2_STORAGE_MIGRATION_RUN',
+            resourceType: 'system',
+            details: {
+              jobId: finalState.jobId,
+              mode: finalState.mode,
+              status: finalState.status,
+              bucket: finalState.bucket,
+              totalCount: finalState.totalCount,
+              processedCount: finalState.processedCount,
+              succeededCount: finalState.succeededCount,
+              succeededBytes: finalState.succeededBytes,
+              deletedLocalCount: finalState.deletedLocalCount,
+              freedBytes: finalState.freedBytes,
+              missingOnDiskCount: finalState.missingOnDiskCount,
+              missingInR2Count: finalState.missingInR2Count,
+              failedCount: finalState.failedCount,
+            },
+            ipAddress,
+          }).catch(() => {});
+        },
+      });
+
+      const status = await getPublicR2Status(pool);
+      return sendJson(response, 202, { ok: true, job, status });
+    }
+
+    if (request.method === 'POST' && pathname === '/api/storage/r2/job/pause') {
+      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      const job = pauseR2Job();
+      return sendJson(response, 200, { ok: true, job });
     }
 
     // ==========================================

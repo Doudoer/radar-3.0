@@ -49,6 +49,12 @@ services:
       PBX_WEBHOOK_SECRET: radar-desktop-pbx-test-secret
       PRINTER_TOKEN: ${PRINTER_TOKEN:-radar-desktop-printer-token}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      R2_ENABLED: ${R2_ENABLED:-false}
+      R2_ENDPOINT: ${R2_ENDPOINT:-}
+      R2_BUCKET: ${R2_BUCKET:-archivos-rsy}
+      R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-}
+      R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-}
+      R2_PREFIX: ${R2_PREFIX:-}
     volumes:
       - uploads:/app/uploads
       - app_backups:/app/backups
