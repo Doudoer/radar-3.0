@@ -108,7 +108,9 @@ import {
   pauseR2Job,
   putR2Object,
   readR2Settings,
+  runR2AutoSyncTick,
   saveR2Settings,
+  startR2AutoSyncScheduler,
   startR2BackgroundJob,
   testR2Connection,
 } from './src/server/r2Storage';
@@ -6213,26 +6215,43 @@ const server = createServer(async (request, response) => {
           prefix: r2Config.prefix,
           subfolder: data.subfolder,
         });
-        await putR2Object(r2Config, storageKey, buffer, data.contentType);
+        let uploadedDirectlyToR2 = false;
         try {
-          await pool.execute(
-            'INSERT INTO uploaded_files (filename,original_name,content_type,size_bytes,user_id,order_id,storage_provider,storage_key) VALUES (?,?,?,?,?,?,?,?)',
-            [uniqueName, data.filename, data.contentType, buffer.length, authenticatedClaims?.sub, data.orderId || null, 'r2', storageKey],
+          await putR2Object(r2Config, storageKey, buffer, data.contentType);
+          uploadedDirectlyToR2 = true;
+        } catch (r2Err) {
+          console.warn(
+            `[Upload] Fallo temporal subiendo directo a R2 (${storageKey}); guardando localmente para sincronización automática:`,
+            r2Err instanceof Error ? r2Err.message : r2Err,
           );
-        } catch (error) {
-          await deleteR2Object(r2Config, storageKey).catch(() => {});
-          throw error;
         }
 
-        return sendJson(response, 201, {
-          ok: true,
-          url: `/uploads/${uniqueName}`,
-          filename: uniqueName,
-          size: buffer.length,
-          contentType: data.contentType,
-          storageProvider: 'r2',
-          storageKey,
-        });
+        if (uploadedDirectlyToR2) {
+          try {
+            await pool.execute(
+              'INSERT INTO uploaded_files (filename,original_name,content_type,size_bytes,user_id,order_id,storage_provider,storage_key) VALUES (?,?,?,?,?,?,?,?)',
+              [uniqueName, data.filename, data.contentType, buffer.length, authenticatedClaims?.sub, data.orderId || null, 'r2', storageKey],
+            );
+          } catch (error) {
+            await deleteR2Object(r2Config, storageKey).catch(() => {});
+            throw error;
+          }
+
+          return sendJson(response, 201, {
+            ok: true,
+            url: `/uploads/${uniqueName}`,
+            filename: uniqueName,
+            size: buffer.length,
+            contentType: data.contentType,
+            storageProvider: 'r2',
+            storageKey,
+          });
+        }
+
+        // Respaldo temporal en disco + auto-sync en 10s si R2 tuvo un microcorte
+        setTimeout(() => {
+          void runR2AutoSyncTick(pool);
+        }, 10_000).unref?.();
       }
 
       const uploadDir = path.resolve(process.cwd(), 'uploads');
@@ -6880,6 +6899,7 @@ async function startServer() {
     startNotificationOutbox(pool, wasender);
     startPbxDailyRolloverScheduler(pool);
     startMaintenanceScheduler(pool, wasender);
+    startR2AutoSyncScheduler(pool);
     void pbxAmiManager.refresh();
   });
 }

@@ -269,7 +269,6 @@ export const saveR2Settings = async (
     );
   }
 
-  const nextEnabled = input.enabled !== undefined ? Boolean(input.enabled) : current.enabled;
   const nextAccessKey = input.accessKeyId !== undefined && input.accessKeyId.trim()
     ? input.accessKeyId.trim()
     : current.accessKeyId;
@@ -278,12 +277,20 @@ export const saveR2Settings = async (
     : current.secretAccessKey;
   const nextPrefix = input.prefix !== undefined ? input.prefix.trim().replace(/^\/+|\/+$/g, '') : current.prefix;
 
-  if (nextEnabled && !isR2ConfigComplete({
+  const wasComplete = isR2ConfigComplete(current);
+  const willBeComplete = isR2ConfigComplete({
     endpoint: nextEndpoint,
     bucket: nextBucket,
     accessKeyId: nextAccessKey,
     secretAccessKey: nextSecretKey,
-  })) {
+  });
+  const nextEnabled = input.enabled !== undefined
+    ? Boolean(input.enabled)
+    : (!wasComplete && willBeComplete)
+      ? true
+      : current.enabled;
+
+  if (nextEnabled && !willBeComplete) {
     throw Object.assign(
       new Error('Completa el Endpoint, Bucket, Access Key ID y Secret Access Key antes de activar Cloudflare R2.'),
       { statusCode: 400 },
@@ -1671,4 +1678,76 @@ export const startR2BackgroundJob = async (
 
   bgJobPromise = executeBackground();
   return getR2JobState();
+};
+
+// ==========================================
+// AUTOMATIC BACKGROUND R2 SYNC SCHEDULER
+// ==========================================
+
+let autoSyncRunning = false;
+
+export const runR2AutoSyncTick = async (
+  pool: Pool,
+  options?: {
+    uploadsDir?: string;
+    fetchImpl?: typeof fetch;
+    configOverride?: R2StorageConfig;
+  },
+): Promise<{ ran: boolean; migratedCount: number; deletedLocalCount: number; failedCount: number }> => {
+  if (autoSyncRunning || bgJobState.status === 'running' || activeR2MigrationPromise) {
+    return { ran: false, migratedCount: 0, deletedLocalCount: 0, failedCount: 0 };
+  }
+
+  const r2Config = options?.configOverride ?? (await readR2Settings(pool));
+  if (!isR2Ready(r2Config)) {
+    return { ran: false, migratedCount: 0, deletedLocalCount: 0, failedCount: 0 };
+  }
+
+  autoSyncRunning = true;
+  try {
+    const result = await migrateLocalUploadsToR2(pool, {
+      dryRun: false,
+      deleteLocal: true,
+      batchSize: 25,
+      uploadsDir: options?.uploadsDir,
+      fetchImpl: options?.fetchImpl,
+      configOverride: r2Config,
+    });
+    if (result.migratedCount > 0 || result.failedCount > 0) {
+      console.log(
+        `[R2 AutoSync] Subidos automáticamente: ${result.migratedCount} · Liberados locales: ${result.deletedLocalCount} · Errores: ${result.failedCount}`,
+      );
+    }
+    return {
+      ran: true,
+      migratedCount: result.migratedCount,
+      deletedLocalCount: result.deletedLocalCount,
+      failedCount: result.failedCount,
+    };
+  } catch (err) {
+    console.warn('[R2 AutoSync] Error en sincronización automática:', err instanceof Error ? err.message : err);
+    return { ran: false, migratedCount: 0, deletedLocalCount: 0, failedCount: 1 };
+  } finally {
+    autoSyncRunning = false;
+  }
+};
+
+export const startR2AutoSyncScheduler = (
+  pool: Pool,
+  intervalMs = 2 * 60 * 1000,
+): (() => void) => {
+  const initialTimer = setTimeout(() => {
+    void runR2AutoSyncTick(pool);
+  }, 15_000);
+  initialTimer.unref?.();
+
+  const periodicTimer = setInterval(() => {
+    void runR2AutoSyncTick(pool);
+  }, intervalMs);
+  periodicTimer.unref?.();
+
+  return () => {
+    clearTimeout(initialTimer);
+    clearInterval(periodicTimer);
+  };
 };

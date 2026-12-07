@@ -17,6 +17,7 @@ import {
   pauseR2Job,
   putR2Object,
   resetR2JobStateForTest,
+  runR2AutoSyncTick,
   signR2Request,
   startR2BackgroundJob,
   testR2Connection,
@@ -174,7 +175,7 @@ describe('Cloudflare R2 Storage (archivos-rsy)', () => {
     expect(html).toContain('Almacenamiento en la Nube · Cloudflare R2');
     expect(html).toContain('archivos-rsy/ORD-2026-0092/comprobante.jpg');
     expect(html).toContain('Probar conexión R2');
-    expect(html).toContain('Guardar configuración R2');
+    expect(html).toContain('Guardar y activar R2');
     expect(html).toContain('Paso 1: Sincronizar a R2');
     expect(html).toContain('Paso 2: Verificar en R2 y liberar disco');
     expect(html).toContain('Descargar imágenes del VPS (.ZIP)');
@@ -591,5 +592,58 @@ describe('Cloudflare R2 Storage (archivos-rsy)', () => {
     expect(bucket.has(okUrl)).toBe(true);
     expect(updatedKeys).toEqual([{ key: `ORD-2026-0092/yard/${misplacedImg}`, filename: misplacedImg }]);
     resetR2JobStateForTest();
+  });
+
+  it('runR2AutoSyncTick automatically syncs pending local uploads to R2 when enabled and skips when disabled', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'radar-r2-auto-'));
+    try {
+      const fn = '2100001-auto.jpg';
+      await fs.writeFile(path.join(tmpDir, fn), Buffer.from('auto-bytes'));
+      const uploaded = new Map<string, Buffer>();
+      const mockFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        uploaded.set(String(input), Buffer.from(init?.body as Uint8Array));
+        return new Response(null, { status: 200 });
+      }) as unknown as typeof fetch;
+
+      const mockPool = {
+        query: vi.fn(async (sql: string) => {
+          if (sql.includes("COALESCE(f.storage_provider, 'local') <> 'r2'")) {
+            return [[{
+              filename: fn,
+              original_name: 'auto.jpg',
+              content_type: 'image/jpeg',
+              size_bytes: 10,
+              order_id: 690,
+              order_code: 'ORD-2026-0092',
+            }]];
+          }
+          return [[]];
+        }),
+        execute: vi.fn(async () => [{}]),
+      } as unknown as Pool;
+
+      // Disabled -> skips cleanly
+      const skipped = await runR2AutoSyncTick(mockPool, {
+        uploadsDir: tmpDir,
+        fetchImpl: mockFetch,
+        configOverride: { ...sampleConfig, enabled: false },
+      });
+      expect(skipped.ran).toBe(false);
+      expect(uploaded.size).toBe(0);
+
+      // Enabled -> syncs automatically and frees local copy
+      const synced = await runR2AutoSyncTick(mockPool, {
+        uploadsDir: tmpDir,
+        fetchImpl: mockFetch,
+        configOverride: sampleConfig,
+      });
+      expect(synced.ran).toBe(true);
+      expect(synced.migratedCount).toBe(1);
+      expect(synced.deletedLocalCount).toBe(1);
+      expect(uploaded.size).toBe(1);
+      await expect(fs.stat(path.join(tmpDir, fn))).rejects.toThrow();
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });

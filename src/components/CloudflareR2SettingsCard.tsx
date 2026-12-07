@@ -124,11 +124,20 @@ export const CloudflareR2SettingsCard: React.FC = () => {
     event?.preventDefault();
     setSaving(true);
     setFeedback(null);
+    const autoActivateOnFirstConfig =
+      overrideEnabled === undefined &&
+      !status?.configured &&
+      Boolean(endpoint.trim() && (bucket.trim() || 'archivos-rsy') && accessKeyId.trim() && secretAccessKey.trim());
+    const effectiveEnabled = overrideEnabled !== undefined
+      ? overrideEnabled
+      : autoActivateOnFirstConfig
+        ? true
+        : enabled;
     try {
       const res = await apiFetch('/storage/r2', {
         method: 'PUT',
         body: JSON.stringify({
-          enabled: overrideEnabled !== undefined ? overrideEnabled : enabled,
+          enabled: effectiveEnabled,
           endpoint: endpoint.trim(),
           bucket: bucket.trim() || 'archivos-rsy',
           prefix: prefix.trim(),
@@ -145,9 +154,9 @@ export const CloudflareR2SettingsCard: React.FC = () => {
       setSecretAccessKey('');
       setFeedback({
         type: 'success',
-        text: (overrideEnabled ?? enabled)
-          ? `Cloudflare R2 activado. Las imágenes nuevas se guardarán en "${bucket.trim() || 'archivos-rsy'}/<NUMERO_ORDEN>/" sin usar disco local.`
-          : 'Configuración de Cloudflare R2 guardada (almacenamiento en la nube desactivado por ahora).',
+        text: effectiveEnabled
+          ? `Cloudflare R2 activado. Todas las imágenes nuevas suben automáticamente a "${bucket.trim() || 'archivos-rsy'}/<NUMERO_ORDEN>/" sin tocar el botón de sincronizar.`
+          : 'Configuración de Cloudflare R2 guardada (subida automática desactivada).',
       });
     } catch (err) {
       setFeedback({
@@ -388,6 +397,49 @@ export const CloudflareR2SettingsCard: React.FC = () => {
         </div>
       </div>
 
+      {/* Unmistakable Auto-Upload Status Banner */}
+      {status?.configured && !status?.ready && (
+        <div
+          role="alert"
+          className="rounded-2xl border border-amber-400/60 bg-amber-500/15 px-4 py-3 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="flex items-start gap-2.5 text-xs text-amber-200">
+            <span aria-hidden="true" className="material-symbols-outlined text-[20px] text-amber-300 shrink-0 mt-0.5">warning</span>
+            <div>
+              <p className="font-black text-amber-100">
+                La subida automática a Cloudflare R2 está APAGADA
+              </p>
+              <p className="mt-0.5 text-[11px] text-amber-200/90">
+                Por eso las imágenes nuevas siguen cayendo en disco local y requieren presionar Sincronizar. Actívala ahora para que suban directo a R2 al instante.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => {
+              setEnabled(true);
+              void handleSave(undefined, true);
+            }}
+            className="shrink-0 h-9 inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 px-4 text-xs font-black text-slate-950 disabled:opacity-50 cursor-pointer"
+          >
+            <span aria-hidden="true" className="material-symbols-outlined text-[16px]">cloud_done</span>
+            <span>Activar subida automática</span>
+          </button>
+        </div>
+      )}
+
+      {status?.ready && (
+        <div className="rounded-2xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-2.5 flex items-center gap-2.5 text-xs text-emerald-200">
+          <span aria-hidden="true" className="material-symbols-outlined text-[18px] text-emerald-400 shrink-0">cloud_done</span>
+          <span>
+            <strong>Subida automática a R2 ACTIVA:</strong> toda imagen nueva se guarda al instante en{' '}
+            <span className="font-mono text-emerald-300">{cleanBucket}/&lt;ORD-...&gt;/</span> (y Yard en{' '}
+            <span className="font-mono text-emerald-300">/yard/</span>) con auto-sincronización de respaldo cada 2 min.
+          </span>
+        </div>
+      )}
+
       {/* Live Storage Counters */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
         <div className="rounded-2xl border border-emerald-500/25 bg-[var(--bg-surface)] p-3.5">
@@ -556,7 +608,7 @@ export const CloudflareR2SettingsCard: React.FC = () => {
             <span aria-hidden="true" className={`material-symbols-outlined text-[16px] ${saving ? 'animate-spin' : ''}`}>
               {saving ? 'sync' : 'save'}
             </span>
-            <span>{saving ? 'Guardando…' : 'Guardar configuración R2'}</span>
+            <span>{saving ? 'Guardando…' : !status?.configured ? 'Guardar y activar R2' : 'Guardar configuración R2'}</span>
           </button>
         </div>
       </form>
