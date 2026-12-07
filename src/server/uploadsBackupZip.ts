@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { ServerResponse } from 'node:http';
 import type { Pool, RowDataPacket } from 'mysql2/promise';
 import {
+  collectYardReferenceFilenames,
   getR2Object,
   isR2ConfigComplete,
   readR2Settings,
@@ -186,6 +187,7 @@ export const collectUploadsForBackup = async (
   const uploadsDir = path.resolve(options.uploadsDir || path.resolve(process.cwd(), 'uploads'));
   const specs: UploadsBackupEntrySpec[] = [];
   const seenFilenames = new Set<string>();
+  const yardRefFiles = await collectYardReferenceFilenames(pool);
 
   // 1. Query tracked rows from uploaded_files with order_code
   let dbRows: RowDataPacket[] = [];
@@ -217,7 +219,11 @@ export const collectUploadsForBackup = async (
 
     const orderCode = row.order_code ? String(row.order_code) : null;
     const orderId = row.order_id !== undefined && row.order_id !== null ? Number(row.order_id) : null;
-    const folder = sanitizeOrderFolder(orderCode, orderId);
+    const baseFolder = sanitizeOrderFolder(orderCode, orderId);
+    const isYardRef =
+      yardRefFiles.has(filename) ||
+      (typeof row.storage_key === 'string' && /\/yard\//.test(row.storage_key));
+    const folder = isYardRef ? `${baseFolder}/yard` : baseFolder;
     const createdAt = row.created_at ? new Date(String(row.created_at)) : new Date();
     const mtime = Number.isNaN(createdAt.getTime()) ? new Date() : createdAt;
 

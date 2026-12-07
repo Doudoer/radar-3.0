@@ -25,6 +25,7 @@ import {
 } from '../src/server/r2Storage';
 import { CloudflareR2SettingsCard } from '../src/components/CloudflareR2SettingsCard';
 import { computeCrc32, streamUploadsBackupZip } from '../src/server/uploadsBackupZip';
+import { performYardImagesCleanup } from '../src/server/orderWorkflow';
 
 const sampleConfig: R2StorageConfig = {
   enabled: true,
@@ -81,6 +82,23 @@ describe('Cloudflare R2 Storage (archivos-rsy)', () => {
         prefix: '/produccion/',
       }),
     ).toBe('produccion/ORD-2026-0092/foto.jpg');
+
+    expect(
+      buildR2OrderObjectKey({
+        orderCode: 'ORD-2026-0092',
+        filename: 'motor-1.jpg',
+        subfolder: 'yard',
+      }),
+    ).toBe('ORD-2026-0092/yard/motor-1.jpg');
+
+    expect(
+      buildR2OrderObjectKey({
+        orderCode: 'ORD-2026-0092',
+        filename: 'transmision-1.jpg',
+        prefix: 'rsy',
+        subfolder: 'yard',
+      }),
+    ).toBe('rsy/ORD-2026-0092/yard/transmision-1.jpg');
   });
 
   it('signs requests with AWS Signature Version 4 for Cloudflare R2 (region auto)', () => {
@@ -161,6 +179,7 @@ describe('Cloudflare R2 Storage (archivos-rsy)', () => {
     expect(html).toContain('Paso 2: Verificar en R2 y liberar disco');
     expect(html).toContain('Descargar imágenes del VPS (.ZIP)');
     expect(html).toContain('Descargar respaldo completo (VPS + R2)');
+    expect(html).toContain('Resincronizar fotos de Yard');
   });
 
   it('migrates tracked and untracked local files into order folders, frees local disk only after success, and skips missing files', async () => {
@@ -471,5 +490,106 @@ describe('Cloudflare R2 Storage (archivos-rsy)', () => {
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('preserves Yard motor/transmission reference photos instead of deleting them on order ready/prepare', async () => {
+    const executeSpy = vi.fn();
+    const fakeConn = { execute: executeSpy, query: vi.fn() } as any;
+    const cleaned = await performYardImagesCleanup(
+      fakeConn,
+      690,
+      JSON.stringify({ referenceImages: ['/uploads/1900001-motor.jpg'] }),
+      'ORD-2026-0092',
+      { sub: 1, role: 'admin', username: 'admin' } as any,
+    );
+    expect(cleaned).toBe(0);
+    expect(executeSpy).not.toHaveBeenCalled();
+  });
+
+  it('resync_yard moves misplaced R2 Yard photos into <ORD-XXXX>/yard/ and skips already organized ones', async () => {
+    resetR2JobStateForTest();
+    const misplacedImg = '2000001-motor-old.jpg';
+    const alreadyOkImg = '2000002-trans-ok.jpg';
+
+    const oldUrl = `https://2f6e57190fcc2d34a6452b29dc2d08.r2.cloudflarestorage.com/archivos-rsy/ORD-2026-0092/${misplacedImg}`;
+    const newUrl = `https://2f6e57190fcc2d34a6452b29dc2d08.r2.cloudflarestorage.com/archivos-rsy/ORD-2026-0092/yard/${misplacedImg}`;
+    const okUrl = `https://2f6e57190fcc2d34a6452b29dc2d08.r2.cloudflarestorage.com/archivos-rsy/ORD-2026-0092/yard/${alreadyOkImg}`;
+
+    const bucket = new Map<string, Buffer>([
+      [oldUrl, Buffer.from('motor-photo-bytes')],
+      [okUrl, Buffer.from('trans-photo-bytes')],
+    ]);
+
+    const mockFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method || 'GET').toUpperCase();
+      if (method === 'GET') {
+        const data = bucket.get(url);
+        if (!data) return new Response('NotFound', { status: 404 });
+        return new Response(new Uint8Array(data), { status: 200, headers: { 'content-type': 'image/jpeg' } });
+      }
+      if (method === 'PUT') {
+        bucket.set(url, Buffer.from(init?.body as Uint8Array));
+        return new Response(null, { status: 200 });
+      }
+      if (method === 'DELETE') {
+        bucket.delete(url);
+        return new Response(null, { status: 204 });
+      }
+      return new Response('Unsupported', { status: 405 });
+    }) as unknown as typeof fetch;
+
+    const updatedKeys: Array<{ key: string; filename: string }> = [];
+    const mockPool = {
+      query: vi.fn(async (sql: string) => {
+        if (sql.includes('SELECT yard_compatibility FROM orders')) {
+          return [[{
+            yard_compatibility: JSON.stringify({
+              referenceImages: [`/uploads/${misplacedImg}`, `/uploads/${alreadyOkImg}`],
+            }),
+          }]];
+        }
+        return [[
+          {
+            filename: misplacedImg,
+            content_type: 'image/jpeg',
+            order_id: 690,
+            order_code: 'ORD-2026-0092',
+            storage_provider: 'r2',
+            storage_key: `ORD-2026-0092/${misplacedImg}`,
+          },
+          {
+            filename: alreadyOkImg,
+            content_type: 'image/jpeg',
+            order_id: 690,
+            order_code: 'ORD-2026-0092',
+            storage_provider: 'r2',
+            storage_key: `ORD-2026-0092/yard/${alreadyOkImg}`,
+          },
+        ]];
+      }),
+      execute: vi.fn(async (_sql: string, params: unknown[]) => {
+        updatedKeys.push({ key: String(params[0]), filename: String(params[2]) });
+        return [{}];
+      }),
+    } as unknown as Pool;
+
+    const started = await startR2BackgroundJob(mockPool, {
+      mode: 'resync_yard',
+      fetchImpl: mockFetch,
+      configOverride: sampleConfig,
+    });
+    expect(started.totalCount).toBe(1);
+
+    const done = await waitForActiveR2Job();
+    expect(done.status).toBe('completed');
+    expect(done.succeededCount).toBe(1);
+    expect(done.failedCount).toBe(0);
+    expect(done.foldersTouched).toEqual(['ORD-2026-0092/yard']);
+    expect(bucket.has(newUrl)).toBe(true);
+    expect(bucket.has(oldUrl)).toBe(false);
+    expect(bucket.has(okUrl)).toBe(true);
+    expect(updatedKeys).toEqual([{ key: `ORD-2026-0092/yard/${misplacedImg}`, filename: misplacedImg }]);
+    resetR2JobStateForTest();
   });
 });

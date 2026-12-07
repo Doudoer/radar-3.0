@@ -176,7 +176,7 @@ export const YardCompatibilityModal: React.FC<YardCompatibilityModalProps> = ({
       for (let i = 0; i < files.length; i++) {
         const file = files[i];
         setUploadProgress(`Subiendo imagen ${i + 1} de ${files.length}...`);
-        const url = await uploadOrderFile(order.id, file, false);
+        const url = await uploadOrderFile(order.id, file, false, 'yard');
         uploadedUrls.push(url);
       }
       setImages((prev) => [...prev, ...uploadedUrls]);

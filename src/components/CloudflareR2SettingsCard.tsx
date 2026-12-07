@@ -20,12 +20,13 @@ interface R2StatusResponse {
     pendingDiskBytes: number;
     r2LocalCopiesCount: number;
     r2LocalCopiesBytes: number;
+    yardPendingResyncCount?: number;
   };
 }
 
 interface R2BackgroundJobState {
   jobId: string | null;
-  mode: 'sync' | 'verify_and_purge' | null;
+  mode: 'sync' | 'verify_and_purge' | 'resync_yard' | null;
   status: 'idle' | 'running' | 'paused' | 'completed' | 'failed';
   deleteLocal: boolean;
   bucket: string;
@@ -67,7 +68,7 @@ export const CloudflareR2SettingsCard: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
-  const [startingJob, setStartingJob] = useState<'sync' | 'verify_and_purge' | null>(null);
+  const [startingJob, setStartingJob] = useState<'sync' | 'verify_and_purge' | 'resync_yard' | null>(null);
   const [simulating, setSimulating] = useState(false);
   const [downloadingZip, setDownloadingZip] = useState<'local' | 'all' | null>(null);
   const [dryRunSummary, setDryRunSummary] = useState<R2DryRunSummary | null>(null);
@@ -221,7 +222,7 @@ export const CloudflareR2SettingsCard: React.FC = () => {
     }
   };
 
-  const handleStartJob = async (mode: 'sync' | 'verify_and_purge') => {
+  const handleStartJob = async (mode: 'sync' | 'verify_and_purge' | 'resync_yard') => {
     setStartingJob(mode);
     setFeedback(null);
     setDryRunSummary(null);
@@ -230,7 +231,7 @@ export const CloudflareR2SettingsCard: React.FC = () => {
         method: 'POST',
         body: JSON.stringify({
           mode,
-          deleteLocal: mode === 'verify_and_purge' ? true : deleteImmediatelyInStep1,
+          deleteLocal: mode === 'verify_and_purge' ? true : mode === 'sync' ? deleteImmediatelyInStep1 : false,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -244,7 +245,9 @@ export const CloudflareR2SettingsCard: React.FC = () => {
             type: 'success',
             text: mode === 'sync'
               ? 'No se encontraron archivos físicos en disco pendientes de sincronizar.'
-              : 'No quedan copias locales por liberar en este servidor.',
+              : mode === 'resync_yard'
+                ? 'Todas las fotos de referencia de Yard ya están organizadas dentro de su subcarpeta /yard/ en Cloudflare R2.'
+                : 'No quedan copias locales por liberar en este servidor.',
           });
         }
       }
@@ -430,6 +433,9 @@ export const CloudflareR2SettingsCard: React.FC = () => {
           <p className="mt-1.5 text-[11px] font-mono font-bold text-[var(--text-heading)] break-all">
             {previewPath}
           </p>
+          <p className="mt-0.5 text-[10px] font-mono text-amber-300/90 break-all">
+            Yard: {cleanPrefix ? `${cleanBucket}/${cleanPrefix}/ORD-2026-0092/yard/motor.jpg` : `${cleanBucket}/ORD-2026-0092/yard/motor.jpg`}
+          </p>
         </div>
       </div>
 
@@ -594,7 +600,9 @@ export const CloudflareR2SettingsCard: React.FC = () => {
               <span className="text-xs font-black uppercase tracking-wider text-white">
                 {job.mode === 'verify_and_purge'
                   ? 'Paso 2 · Verificación en R2 y liberación de disco'
-                  : 'Paso 1 · Sincronización en segundo plano hacia R2'}
+                  : job.mode === 'resync_yard'
+                    ? 'Yard · Resincronizando fotos a subcarpeta /yard/'
+                    : 'Paso 1 · Sincronización en segundo plano hacia R2'}
                 {' · '}
                 {job.status === 'running'
                   ? job.cancelRequested ? 'Pausando…' : `${progressPct}%`
@@ -647,13 +655,13 @@ export const CloudflareR2SettingsCard: React.FC = () => {
 
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono text-slate-200">
             <span>Procesados: {job.processedCount} / {job.totalCount}</span>
-            {job.mode === 'sync' ? (
-              <span className="text-emerald-300">
-                Subidos: {job.succeededCount} ({formatBytes(job.succeededBytes)})
-              </span>
-            ) : (
+            {job.mode === 'verify_and_purge' ? (
               <span className="text-cyan-300">
                 Verificados y liberados: {job.deletedLocalCount} ({formatBytes(job.freedBytes)})
+              </span>
+            ) : (
+              <span className="text-emerald-300">
+                {job.mode === 'resync_yard' ? 'Reubicadas en /yard/' : 'Subidos'}: {job.succeededCount} ({formatBytes(job.succeededBytes)})
               </span>
             )}
             <span className="text-amber-300">Carpetas ORD: {job.foldersTouched.length}</span>
@@ -842,6 +850,36 @@ export const CloudflareR2SettingsCard: React.FC = () => {
               </button>
             </div>
           </div>
+        </div>
+
+        {/* Yard Photos Resync Row */}
+        <div className="rounded-2xl border border-indigo-500/30 bg-slate-900/75 p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1 rounded-full border border-indigo-400/40 bg-indigo-500/15 px-2.5 py-0.5 font-mono text-[10px] font-black uppercase text-indigo-300">
+                Yard · Motores y Transmisiones
+              </span>
+              <span className="font-mono text-[11px] font-bold text-slate-300">
+                {status?.stats.yardPendingResyncCount ?? 0} foto(s) por ubicar en <span className="text-indigo-300">/yard/</span>
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-400 leading-relaxed">
+              Mueve automáticamente las fotos de referencia de Yard (ya estén en R2 en la raíz de la orden o en disco local) a la subcarpeta <span className="font-mono text-indigo-300">{cleanBucket}/&lt;ORD-...&gt;/yard/</span> y las conserva permanentemente.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={startingJob !== null || isRunning || saving || testing || !status?.configured}
+            onClick={() => { void handleStartJob('resync_yard'); }}
+            className="shrink-0 h-9 inline-flex items-center justify-center gap-1.5 rounded-xl border border-indigo-400/50 bg-indigo-500/20 hover:bg-indigo-500/30 px-4 text-xs font-black text-indigo-200 disabled:opacity-45 cursor-pointer"
+          >
+            <span aria-hidden="true" className={`material-symbols-outlined text-[16px] ${startingJob === 'resync_yard' ? 'animate-spin' : ''}`}>
+              {startingJob === 'resync_yard' ? 'sync' : 'drive_file_move_rtl'}
+            </span>
+            <span>
+              {startingJob === 'resync_yard' ? 'Iniciando…' : 'Resincronizar fotos de Yard'}
+            </span>
+          </button>
         </div>
 
         {!status?.configured && (

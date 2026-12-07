@@ -225,6 +225,7 @@ export const uploadPayloadSchema = z.object({
     const encoded = value.replace(/^data:[^;,]+;base64,/, '');
     return encoded.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(encoded);
   }, 'Contenido base64 invalido'),
+  subfolder: z.enum(['yard']).optional(),
 });
 
 export const wasenderDispatchSchema = z.object({

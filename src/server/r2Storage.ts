@@ -32,6 +32,7 @@ export interface R2StoragePublicStatus {
     pendingDiskBytes: number;
     r2LocalCopiesCount: number;
     r2LocalCopiesBytes: number;
+    yardPendingResyncCount: number;
   };
 }
 
@@ -114,6 +115,7 @@ export const buildR2OrderObjectKey = (params: {
   orderId?: string | number | null;
   filename: string;
   prefix?: string | null;
+  subfolder?: string | null;
 }): string => {
   const folder = sanitizeOrderFolder(params.orderCode, params.orderId);
   const safeFilename = String(params.filename || '').replace(/^\/+/, '').replace(/\.\./g, '_');
@@ -124,8 +126,48 @@ export const buildR2OrderObjectKey = (params: {
     .map((seg) => seg.replace(/[^a-zA-Z0-9._-]/g, '_'))
     .filter(Boolean)
     .join('/');
+  const cleanSubfolder = String(params.subfolder || '')
+    .trim()
+    .replace(/^\/+|\/+$/g, '')
+    .split('/')
+    .map((seg) => seg.replace(/[^a-zA-Z0-9._-]/g, '_'))
+    .filter(Boolean)
+    .join('/');
 
-  return cleanPrefix ? `${cleanPrefix}/${folder}/${safeFilename}` : `${folder}/${safeFilename}`;
+  const parts = [cleanPrefix, folder, cleanSubfolder, safeFilename].filter(Boolean);
+  return parts.join('/');
+};
+
+/**
+ * Returns the set of filenames currently referenced as Yard motor/transmission
+ * reference photos (orders.yard_compatibility -> referenceImages).
+ */
+export const collectYardReferenceFilenames = async (pool: Pool): Promise<Set<string>> => {
+  const result = new Set<string>();
+  try {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      'SELECT yard_compatibility FROM orders WHERE yard_compatibility IS NOT NULL',
+    );
+    for (const row of rows) {
+      let parsed: any = null;
+      try {
+        parsed = typeof row.yard_compatibility === 'string'
+          ? JSON.parse(row.yard_compatibility)
+          : row.yard_compatibility;
+      } catch {
+        parsed = null;
+      }
+      const imgs = Array.isArray(parsed?.referenceImages) ? parsed.referenceImages : [];
+      for (const img of imgs) {
+        if (typeof img !== 'string') continue;
+        const fn = path.basename(img.trim());
+        if (fn && /^[a-zA-Z0-9._-]+$/.test(fn)) result.add(fn);
+      }
+    }
+  } catch {
+    // Ignore if orders.yard_compatibility does not exist in minimal test schemas
+  }
+  return result;
 };
 
 export const maskAccessKey = (key: string): string | null => {
@@ -286,16 +328,19 @@ export const getPublicR2Status = async (
   const resolvedUploads = path.resolve(uploadsDir);
   const r2Filenames = new Set<string>();
   const localFilenames = new Set<string>();
+  const yardRefFiles = await collectYardReferenceFilenames(pool);
+  let yardPendingResyncCount = 0;
 
   try {
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT filename, COALESCE(storage_provider, 'local') AS provider, COALESCE(size_bytes, 0) AS size_bytes
+      `SELECT filename, COALESCE(storage_provider, 'local') AS provider, storage_key, COALESCE(size_bytes, 0) AS size_bytes
        FROM uploaded_files`,
     );
     for (const row of rows) {
       const fn = path.basename(String(row.filename || ''));
       const size = Number(row.size_bytes || 0);
-      if (String(row.provider) === 'r2') {
+      const isR2 = String(row.provider) === 'r2';
+      if (isR2) {
         r2FilesCount += 1;
         r2TotalBytes += size;
         if (fn) r2Filenames.add(fn);
@@ -303,6 +348,12 @@ export const getPublicR2Status = async (
         localFilesCount += 1;
         localTotalBytes += size;
         if (fn) localFilenames.add(fn);
+      }
+      if (fn && yardRefFiles.has(fn)) {
+        const key = String(row.storage_key || '');
+        if (!isR2 || !/\/yard\//.test(key)) {
+          yardPendingResyncCount += 1;
+        }
       }
     }
   } catch {
@@ -361,6 +412,7 @@ export const getPublicR2Status = async (
       pendingDiskBytes,
       r2LocalCopiesCount,
       r2LocalCopiesBytes,
+      yardPendingResyncCount,
     },
   };
 };
@@ -781,6 +833,7 @@ export const migrateLocalUploadsToR2 = async (
     let processedWork = 0;
 
     // 1. Tracked rows in uploaded_files still stored locally
+    const yardRefFiles = await collectYardReferenceFilenames(pool);
     const [trackedRows] = await pool.query<RowDataPacket[]>(
       `SELECT f.filename, f.original_name, f.content_type, f.size_bytes, f.order_id, o.order_code
        FROM uploaded_files f
@@ -830,11 +883,13 @@ export const migrateLocalUploadsToR2 = async (
       }
 
       const orderCode = row.order_code ? String(row.order_code) : null;
+      const subfolder = yardRefFiles.has(filename) ? 'yard' : undefined;
       const storageKey = buildR2OrderObjectKey({
         orderCode,
         orderId: row.order_id ?? null,
         filename,
         prefix: r2Config.prefix,
+        subfolder,
       });
       const folder = sanitizeOrderFolder(orderCode, row.order_id ?? null);
       foldersSet.add(folder);
@@ -949,6 +1004,7 @@ export const migrateLocalUploadsToR2 = async (
         orderId: ref.orderId,
         filename,
         prefix: r2Config.prefix,
+        subfolder: yardRefFiles.has(filename) ? 'yard' : undefined,
       });
       foldersSet.add(sanitizeOrderFolder(ref.orderCode, ref.orderId));
       processedWork += 1;
@@ -1055,7 +1111,7 @@ export const migrateLocalUploadsToR2 = async (
 // BACKGROUND 2-STEP R2 SYNC & VERIFY/PURGE JOB MANAGER
 // ==========================================
 
-export type R2JobMode = 'sync' | 'verify_and_purge';
+export type R2JobMode = 'sync' | 'verify_and_purge' | 'resync_yard';
 export type R2JobStatus = 'idle' | 'running' | 'paused' | 'completed' | 'failed';
 
 export interface R2BackgroundJobState {
@@ -1150,6 +1206,18 @@ interface PurgeQueueItem {
   folder: string;
 }
 
+interface YardResyncQueueItem {
+  filename: string;
+  filePath: string;
+  contentType: string;
+  orderId: number | null;
+  orderCode: string | null;
+  currentProvider: 'r2' | 'local';
+  oldStorageKey: string | null;
+  targetStorageKey: string;
+  folder: string;
+}
+
 export const startR2BackgroundJob = async (
   pool: Pool,
   options: {
@@ -1186,9 +1254,11 @@ export const startR2BackgroundJob = async (
   // Pre-scan queue synchronously before returning 202 so UI immediately gets exact totalCount
   const syncQueue: SyncQueueItem[] = [];
   const purgeQueue: PurgeQueueItem[] = [];
+  const yardResyncQueue: YardResyncQueueItem[] = [];
   let preMissingOnDisk = 0;
 
   if (mode === 'sync') {
+    const yardRefFiles = await collectYardReferenceFilenames(pool);
     const [trackedRows] = await pool.query<RowDataPacket[]>(
       `SELECT f.filename, f.content_type, f.size_bytes, f.order_id, o.order_code
        FROM uploaded_files f
@@ -1211,6 +1281,7 @@ export const startR2BackgroundJob = async (
       }
       const orderCode = row.order_code ? String(row.order_code) : null;
       const orderId = row.order_id !== undefined && row.order_id !== null ? Number(row.order_id) : null;
+      const subfolder = yardRefFiles.has(filename) ? 'yard' : undefined;
       syncQueue.push({
         kind: 'tracked',
         filename,
@@ -1222,8 +1293,8 @@ export const startR2BackgroundJob = async (
           'application/octet-stream',
         orderId,
         orderCode,
-        storageKey: buildR2OrderObjectKey({ orderCode, orderId, filename, prefix: r2Config.prefix }),
-        folder: sanitizeOrderFolder(orderCode, orderId),
+        storageKey: buildR2OrderObjectKey({ orderCode, orderId, filename, prefix: r2Config.prefix, subfolder }),
+        folder: subfolder ? `${sanitizeOrderFolder(orderCode, orderId)}/${subfolder}` : sanitizeOrderFolder(orderCode, orderId),
       });
     }
 
@@ -1251,6 +1322,7 @@ export const startR2BackgroundJob = async (
       const stat = await fs.stat(filePath).catch(() => null);
       if (!stat || !stat.isFile()) continue;
       const ref = await findOrderRefForUntrackedFile(pool, filename);
+      const subfolder = yardRefFiles.has(filename) ? 'yard' : undefined;
       syncQueue.push({
         kind: 'untracked',
         filename,
@@ -1264,11 +1336,12 @@ export const startR2BackgroundJob = async (
           orderId: ref.orderId,
           filename,
           prefix: r2Config.prefix,
+          subfolder,
         }),
-        folder: sanitizeOrderFolder(ref.orderCode, ref.orderId),
+        folder: subfolder ? `${sanitizeOrderFolder(ref.orderCode, ref.orderId)}/${subfolder}` : sanitizeOrderFolder(ref.orderCode, ref.orderId),
       });
     }
-  } else {
+  } else if (mode === 'verify_and_purge') {
     // mode === 'verify_and_purge': only files already marked 'r2' that STILL exist locally on disk
     const [r2Rows] = await pool.query<RowDataPacket[]>(
       `SELECT f.filename, f.storage_key, f.order_id, o.order_code
@@ -1297,9 +1370,71 @@ export const startR2BackgroundJob = async (
         ),
       });
     }
+  } else {
+    // mode === 'resync_yard': ensure every Yard motor/transmission reference photo lives in <ORD-XXXX>/yard/<file> in R2
+    const yardRefFiles = await collectYardReferenceFilenames(pool);
+    if (yardRefFiles.size > 0) {
+      const [rows] = await pool.query<RowDataPacket[]>(
+        `SELECT f.filename, f.content_type, f.order_id,
+                COALESCE(f.storage_provider, 'local') AS storage_provider,
+                f.storage_key, o.order_code
+         FROM uploaded_files f
+         LEFT JOIN orders o ON o.id = f.order_id
+         ORDER BY f.created_at ASC`,
+      );
+      for (const row of rows) {
+        const filename = path.basename(String(row.filename || ''));
+        if (!filename || !yardRefFiles.has(filename)) continue;
+        const orderCode = row.order_code ? String(row.order_code) : null;
+        const orderId = row.order_id !== undefined && row.order_id !== null ? Number(row.order_id) : null;
+        const targetStorageKey = buildR2OrderObjectKey({
+          orderCode,
+          orderId,
+          filename,
+          prefix: r2Config.prefix,
+          subfolder: 'yard',
+        });
+        const currentProvider: 'r2' | 'local' = String(row.storage_provider) === 'r2' ? 'r2' : 'local';
+        const oldStorageKey = row.storage_key ? String(row.storage_key).trim() : null;
+
+        // Already stored in R2 at exact /yard/ target key -> skip
+        if (currentProvider === 'r2' && oldStorageKey === targetStorageKey) continue;
+
+        const filePath = path.resolve(uploadsDir, filename);
+        if (currentProvider === 'local') {
+          const stat = filePath.startsWith(uploadsDir + path.sep)
+            ? await fs.stat(filePath).catch(() => null)
+            : null;
+          if (!stat || !stat.isFile()) {
+            preMissingOnDisk += 1;
+            continue;
+          }
+        }
+
+        yardResyncQueue.push({
+          filename,
+          filePath,
+          contentType:
+            String(row.content_type || '').trim() ||
+            EXT_TO_MIME[path.extname(filename).toLowerCase()] ||
+            'image/jpeg',
+          orderId,
+          orderCode,
+          currentProvider,
+          oldStorageKey,
+          targetStorageKey,
+          folder: `${sanitizeOrderFolder(orderCode, orderId)}/yard`,
+        });
+      }
+    }
   }
 
-  const totalCount = mode === 'sync' ? syncQueue.length : purgeQueue.length;
+  const totalCount =
+    mode === 'sync'
+      ? syncQueue.length
+      : mode === 'verify_and_purge'
+        ? purgeQueue.length
+        : yardResyncQueue.length;
   const nowIso = new Date().toISOString();
 
   bgJobState = {
@@ -1392,7 +1527,7 @@ export const startR2BackgroundJob = async (
             bgJobState.processedCount += 1;
           }
         }
-      } else {
+      } else if (mode === 'verify_and_purge') {
         for (const item of purgeQueue) {
           if (bgJobState.cancelRequested) {
             bgJobState.status = 'paused';
@@ -1425,6 +1560,80 @@ export const startR2BackgroundJob = async (
           } catch (err) {
             bgJobState.failedCount += 1;
             const message = err instanceof Error ? err.message : 'Error verificando objeto en R2';
+            if (bgJobState.errors.length < 50) {
+              bgJobState.errors.push({ filename: item.filename, error: message });
+            }
+          } finally {
+            bgJobState.processedCount += 1;
+          }
+        }
+      } else {
+        // mode === 'resync_yard': move existing R2 Yard photos into /yard/ or upload local Yard photos to /yard/
+        for (const item of yardResyncQueue) {
+          if (bgJobState.cancelRequested) {
+            bgJobState.status = 'paused';
+            bgJobState.currentFile = null;
+            bgJobState.finishedAt = new Date().toISOString();
+            break;
+          }
+
+          bgJobState.currentFile = `${item.folder}/${item.filename}`;
+          try {
+            let buffer: Buffer | null = null;
+            let contentType = item.contentType;
+
+            if (item.currentProvider === 'r2' && item.oldStorageKey) {
+              const existingObj = await getR2Object(r2Config, item.oldStorageKey, fetchImpl);
+              if (existingObj) {
+                buffer = existingObj.body;
+                if (existingObj.contentType && existingObj.contentType !== 'application/octet-stream') {
+                  contentType = existingObj.contentType;
+                }
+              }
+            }
+            if (!buffer) {
+              const stat = item.filePath.startsWith(uploadsDir + path.sep)
+                ? await fs.stat(item.filePath).catch(() => null)
+                : null;
+              if (stat?.isFile()) {
+                buffer = await fs.readFile(item.filePath);
+              }
+            }
+            if (!buffer) {
+              bgJobState.missingInR2Count += 1;
+              bgJobState.failedCount += 1;
+              if (bgJobState.errors.length < 50) {
+                bgJobState.errors.push({
+                  filename: item.filename,
+                  error: 'No se encontró la foto de Yard ni en R2 ni en disco local.',
+                });
+              }
+              continue;
+            }
+
+            // 1. Upload into <ORD-XXXX>/yard/<filename>
+            await putR2Object(r2Config, item.targetStorageKey, buffer, contentType, fetchImpl);
+
+            // 2. Update DB pointer atomically
+            await pool.execute(
+              `UPDATE uploaded_files
+               SET storage_provider = 'r2', storage_key = ?, size_bytes = ?
+               WHERE filename = ?`,
+              [item.targetStorageKey, buffer.length, item.filename],
+            );
+
+            // 3. Remove old misplaced R2 object ONLY after new key + DB update succeeded
+            if (item.currentProvider === 'r2' && item.oldStorageKey && item.oldStorageKey !== item.targetStorageKey) {
+              await deleteR2Object(r2Config, item.oldStorageKey, fetchImpl).catch(() => {});
+            }
+
+            foldersSet.add(item.folder);
+            bgJobState.foldersTouched = Array.from(foldersSet).sort();
+            bgJobState.succeededCount += 1;
+            bgJobState.succeededBytes += buffer.length;
+          } catch (err) {
+            bgJobState.failedCount += 1;
+            const message = err instanceof Error ? err.message : 'Error resincronizando foto de Yard';
             if (bgJobState.errors.length < 50) {
               bgJobState.errors.push({ filename: item.filename, error: message });
             }

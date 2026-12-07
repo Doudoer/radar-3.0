@@ -6211,6 +6211,7 @@ const server = createServer(async (request, response) => {
           orderId: data.orderId,
           filename: uniqueName,
           prefix: r2Config.prefix,
+          subfolder: data.subfolder,
         });
         await putR2Object(r2Config, storageKey, buffer, data.contentType);
         try {
@@ -6378,7 +6379,7 @@ const server = createServer(async (request, response) => {
       if (!requireRole(response, authenticatedClaims, 'admin')) return;
       const body = await readBody(request).catch(() => ({}));
       const parsed = z.object({
-        mode: z.enum(['sync', 'verify_and_purge']),
+        mode: z.enum(['sync', 'verify_and_purge', 'resync_yard']),
         deleteLocal: z.boolean().optional(),
       }).parse(body || {});
 
@@ -6390,7 +6391,11 @@ const server = createServer(async (request, response) => {
         onFinished: async (finalState) => {
           await recordAuditLog(pool, {
             userId: actorId,
-            action: finalState.mode === 'verify_and_purge' ? 'R2_STORAGE_LOCAL_PURGE_RUN' : 'R2_STORAGE_MIGRATION_RUN',
+            action: finalState.mode === 'verify_and_purge'
+              ? 'R2_STORAGE_LOCAL_PURGE_RUN'
+              : finalState.mode === 'resync_yard'
+                ? 'R2_STORAGE_YARD_RESYNC_RUN'
+                : 'R2_STORAGE_MIGRATION_RUN',
             resourceType: 'system',
             details: {
               jobId: finalState.jobId,
