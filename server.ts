@@ -112,6 +112,10 @@ import {
   startR2BackgroundJob,
   testR2Connection,
 } from './src/server/r2Storage';
+import {
+  collectUploadsForBackup,
+  handleUploadsBackupDownload,
+} from './src/server/uploadsBackupZip';
 import { getWeeklyPerformance } from './src/server/performance';
 import { getClaims, handleClaimsListRequest } from './src/server/claims';
 import { handleRefundsListRequest } from './src/server/refunds';
@@ -6416,6 +6420,31 @@ const server = createServer(async (request, response) => {
       if (!requireRole(response, authenticatedClaims, 'admin')) return;
       const job = pauseR2Job();
       return sendJson(response, 200, { ok: true, job });
+    }
+
+    if (request.method === 'GET' && pathname === '/api/storage/uploads-backup.zip') {
+      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      request.setTimeout(300_000);
+      const parsedUrl = new URL(request.url || '/', 'http://localhost');
+      const sourceParam = parsedUrl.searchParams.get('source') === 'all' ? 'all' : 'local';
+      const previewList = await collectUploadsForBackup(pool, { source: sourceParam });
+      if (previewList.length === 0) {
+        return sendJson(response, 404, {
+          message: sourceParam === 'all'
+            ? 'No hay archivos disponibles ni en el VPS ni en Cloudflare R2 para respaldar.'
+            : 'No hay archivos físicos en el disco local del VPS para respaldar.',
+        });
+      }
+
+      const summary = await handleUploadsBackupDownload(pool, response, sourceParam);
+      await recordAuditLog(pool, {
+        userId: authenticatedClaims?.sub ? Number(authenticatedClaims.sub) : null,
+        action: 'STORAGE_IMAGES_BACKUP_DOWNLOADED',
+        resourceType: 'system',
+        details: { ...summary },
+        ipAddress,
+      }).catch(() => {});
+      return;
     }
 
     // ==========================================

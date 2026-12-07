@@ -24,6 +24,7 @@ import {
   type R2StorageConfig,
 } from '../src/server/r2Storage';
 import { CloudflareR2SettingsCard } from '../src/components/CloudflareR2SettingsCard';
+import { computeCrc32, streamUploadsBackupZip } from '../src/server/uploadsBackupZip';
 
 const sampleConfig: R2StorageConfig = {
   enabled: true,
@@ -158,6 +159,8 @@ describe('Cloudflare R2 Storage (archivos-rsy)', () => {
     expect(html).toContain('Guardar configuración R2');
     expect(html).toContain('Paso 1: Sincronizar a R2');
     expect(html).toContain('Paso 2: Verificar en R2 y liberar disco');
+    expect(html).toContain('Descargar imágenes del VPS (.ZIP)');
+    expect(html).toContain('Descargar respaldo completo (VPS + R2)');
   });
 
   it('migrates tracked and untracked local files into order folders, frees local disk only after success, and skips missing files', async () => {
@@ -393,6 +396,79 @@ describe('Cloudflare R2 Storage (archivos-rsy)', () => {
       expect(pauseR2Job().status).toBe('completed');
     } finally {
       resetR2JobStateForTest();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('streams a spec-compliant ZIP backup of VPS local and R2 uploads organized by order folder', async () => {
+    // Official IEEE 802.3 CRC-32 check value
+    expect(computeCrc32(Buffer.from('123456789', 'utf8'))).toBe(0xcbf43926);
+
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'radar-zip-bak-'));
+    try {
+      const localImg = '1900001-comprobante.jpg';
+      const untrackedImg = 'avatar-extra.png';
+      const r2OnlyImg = '1900002-cloud-only.jpg';
+      await fs.writeFile(path.join(tmpDir, localImg), Buffer.from('local-jpeg-data'));
+      await fs.writeFile(path.join(tmpDir, untrackedImg), Buffer.from('untracked-png-data'));
+
+      const mockFetch = vi.fn(async () => new Response(Buffer.from('r2-jpeg-data'), {
+        status: 200,
+        headers: { 'content-type': 'image/jpeg' },
+      })) as unknown as typeof fetch;
+
+      const mockPool = {
+        query: vi.fn(async () => [[
+          {
+            filename: localImg,
+            size_bytes: 15,
+            order_id: 690,
+            order_code: 'ORD-2026-0092',
+            storage_provider: 'local',
+            storage_key: null,
+            created_at: '2026-12-07T10:00:00.000Z',
+          },
+          {
+            filename: r2OnlyImg,
+            size_bytes: 12,
+            order_id: 685,
+            order_code: 'ORD-2026-6073',
+            storage_provider: 'r2',
+            storage_key: `ORD-2026-6073/${r2OnlyImg}`,
+            created_at: '2026-12-07T11:00:00.000Z',
+          },
+        ]]),
+      } as unknown as Pool;
+
+      // 1. VPS local-only backup
+      const localChunks: Buffer[] = [];
+      const localSummary = await streamUploadsBackupZip(
+        mockPool,
+        (chunk) => { localChunks.push(chunk); },
+        { source: 'local', uploadsDir: tmpDir },
+      );
+      const localZip = Buffer.concat(localChunks);
+      expect(localSummary.filesCount).toBe(2);
+      expect(localSummary.foldersCount).toBe(2);
+      expect(localZip.readUInt32LE(0)).toBe(0x04034b50); // Local File Header signature
+      expect(localZip.includes(Buffer.from(`ORD-2026-0092/${localImg}`))).toBe(true);
+      expect(localZip.includes(Buffer.from(`general/${untrackedImg}`))).toBe(true);
+      expect(localZip.includes(Buffer.from('manifest.json'))).toBe(true);
+      expect(localZip.includes(Buffer.from(r2OnlyImg))).toBe(false);
+
+      // 2. Full backup (VPS + R2)
+      const allChunks: Buffer[] = [];
+      const allSummary = await streamUploadsBackupZip(
+        mockPool,
+        (chunk) => { allChunks.push(chunk); },
+        { source: 'all', uploadsDir: tmpDir, fetchImpl: mockFetch, r2ConfigOverride: sampleConfig },
+      );
+      const allZip = Buffer.concat(allChunks);
+      expect(allSummary.filesCount).toBe(3);
+      expect(allSummary.foldersCount).toBe(3);
+      expect(allZip.includes(Buffer.from(`ORD-2026-6073/${r2OnlyImg}`))).toBe(true);
+      expect(allZip.includes(Buffer.from('r2-jpeg-data'))).toBe(true);
+    } finally {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
   });

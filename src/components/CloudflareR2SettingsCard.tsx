@@ -69,6 +69,7 @@ export const CloudflareR2SettingsCard: React.FC = () => {
   const [testing, setTesting] = useState(false);
   const [startingJob, setStartingJob] = useState<'sync' | 'verify_and_purge' | null>(null);
   const [simulating, setSimulating] = useState(false);
+  const [downloadingZip, setDownloadingZip] = useState<'local' | 'all' | null>(null);
   const [dryRunSummary, setDryRunSummary] = useState<R2DryRunSummary | null>(null);
   const [deleteImmediatelyInStep1, setDeleteImmediatelyInStep1] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -266,6 +267,48 @@ export const CloudflareR2SettingsCard: React.FC = () => {
       }
     } catch {
       // ignore
+    }
+  };
+
+  const handleDownloadBackupZip = async (source: 'local' | 'all') => {
+    setDownloadingZip(source);
+    setFeedback(null);
+    try {
+      const res = await apiFetch(`/storage/uploads-backup.zip?source=${source}`);
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.message || 'No se pudo generar el respaldo ZIP de imágenes.');
+      }
+      const blob = await res.blob();
+      const disposition = res.headers.get('Content-Disposition') || '';
+      const nameMatch = disposition.match(/filename="([^"]+)"/i);
+      const fallbackName = source === 'all'
+        ? `respaldo-imagenes-radar-completo-${new Date().toISOString().slice(0, 10)}.zip`
+        : `respaldo-imagenes-radar-vps-${new Date().toISOString().slice(0, 10)}.zip`;
+      const downloadName = nameMatch?.[1] || fallbackName;
+
+      const url = URL.createObjectURL(blob);
+      try {
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = downloadName;
+        document.body.append(link);
+        link.click();
+        link.remove();
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+      setFeedback({
+        type: 'success',
+        text: `Respaldo descargado: "${downloadName}" (${formatBytes(blob.size)}) con carpetas por número de orden y manifest.json.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Error descargando el respaldo de imágenes.',
+      });
+    } finally {
+      setDownloadingZip(null);
     }
   };
 
@@ -643,6 +686,54 @@ export const CloudflareR2SettingsCard: React.FC = () => {
           )}
         </div>
       )}
+
+      {/* Local Computer ZIP Backup Card */}
+      <div className="rounded-2xl border border-cyan-500/30 bg-slate-950/60 p-4 space-y-3">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+          <div>
+            <h3 className="text-xs font-black uppercase tracking-wider text-white flex items-center gap-1.5">
+              <span aria-hidden="true" className="material-symbols-outlined text-[16px] text-cyan-400">folder_zip</span>
+              <span>Respaldo de Seguridad en tu Computador (.ZIP)</span>
+            </h3>
+            <p className="mt-1 text-[11px] text-slate-400 leading-relaxed">
+              Descarga una copia completa en tu PC/Mac organizada en carpetas <span className="font-mono text-cyan-300">ORD-XXXX/</span> (más <span className="font-mono text-slate-200">manifest.json</span>) sin borrar ni modificar nada en el servidor.
+            </p>
+          </div>
+          <span className="shrink-0 rounded-full border border-cyan-500/35 bg-cyan-500/12 px-2.5 py-0.5 font-mono text-[10px] font-bold text-cyan-300">
+            En disco VPS: {(status?.stats.pendingDiskCount ?? 0) + (status?.stats.r2LocalCopiesCount ?? 0)} archivo(s) · {formatBytes((status?.stats.pendingDiskBytes ?? 0) + (status?.stats.r2LocalCopiesBytes ?? 0))}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            disabled={downloadingZip !== null || isRunning}
+            onClick={() => { void handleDownloadBackupZip('local'); }}
+            className="h-9 inline-flex items-center gap-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 px-4 text-xs font-black text-slate-950 disabled:opacity-45 cursor-pointer"
+          >
+            <span aria-hidden="true" className={`material-symbols-outlined text-[16px] ${downloadingZip === 'local' ? 'animate-spin' : ''}`}>
+              {downloadingZip === 'local' ? 'sync' : 'download'}
+            </span>
+            <span>
+              {downloadingZip === 'local' ? 'Generando ZIP del VPS…' : 'Descargar imágenes del VPS (.ZIP)'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            disabled={downloadingZip !== null || isRunning}
+            onClick={() => { void handleDownloadBackupZip('all'); }}
+            className="h-9 inline-flex items-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/12 hover:bg-cyan-500/20 px-4 text-xs font-bold text-cyan-200 disabled:opacity-45 cursor-pointer"
+          >
+            <span aria-hidden="true" className={`material-symbols-outlined text-[16px] ${downloadingZip === 'all' ? 'animate-spin' : ''}`}>
+              {downloadingZip === 'all' ? 'sync' : 'cloud_download'}
+            </span>
+            <span>
+              {downloadingZip === 'all' ? 'Empaquetando VPS + R2…' : 'Descargar respaldo completo (VPS + R2)'}
+            </span>
+          </button>
+        </div>
+      </div>
 
       {/* 2-Step Safe Migration Section */}
       <div className="rounded-2xl border border-amber-500/25 bg-slate-950/60 p-4 space-y-4">
