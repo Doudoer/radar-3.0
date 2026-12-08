@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Search, SlidersHorizontal } from 'lucide-react';
 import { useI18n } from '../i18n/LanguageContext';
 import type { PartCategory, SalvagePart } from '../data/salvageData';
@@ -23,6 +23,8 @@ const CATEGORIES: PartCategory[] = [
 
 type SortOption = 'featured' | 'price-asc' | 'price-desc' | 'mileage-asc';
 
+const COLLAPSED_LIMIT = 6;
+
 export function PartsCatalogSection({
   onInspectPart,
   onAddToCart,
@@ -34,6 +36,7 @@ export function PartsCatalogSection({
   const [sortBy, setSortBy] = useState<SortOption>('featured');
   const [rawParts, setRawParts] = useState<PublicCatalogPart[]>([]);
   const [loading, setLoading] = useState(true);
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -83,6 +86,15 @@ export function PartsCatalogSection({
     return list;
   }, [parts, searchQuery, selectedCategory, sortBy]);
 
+  const hasQuery = searchQuery.trim().length > 0;
+  const visibleParts = hasQuery ? filteredParts : filteredParts.slice(0, COLLAPSED_LIMIT);
+  const hiddenCount = filteredParts.length - visibleParts.length;
+
+  const focusSearch = () => {
+    searchInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    searchInputRef.current?.focus({ preventScroll: true });
+  };
+
   return (
     <section id="parts" className="border-b border-white/10 bg-[#12100F] py-16 lg:py-20">
       <div className="mx-auto max-w-[1280px] px-6">
@@ -108,6 +120,7 @@ export function PartsCatalogSection({
               aria-hidden="true"
             />
             <input
+              ref={searchInputRef}
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
@@ -176,93 +189,110 @@ export function PartsCatalogSection({
             </button>
           </div>
         ) : (
-          <div className="mt-8 grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
-            {filteredParts.map((part) => {
-              const isJustAdded = justAddedId === part.id;
-              return (
-                <article
-                  key={part.id}
-                  className="group flex flex-col border border-white/10 bg-[#171413] transition-transform duration-150 hover:-translate-y-0.5 hover:border-white/25"
-                >
-                  <PartVisual part={part} className="aspect-[4/3] w-full border-b border-white/10" />
+          <>
+            <div className="mt-8 grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
+              {visibleParts.map((part) => {
+                const isJustAdded = justAddedId === part.id;
+                return (
+                  <article
+                    key={part.id}
+                    className="group flex flex-col border border-white/10 bg-[#171413] transition-transform duration-150 hover:-translate-y-0.5 hover:border-white/25"
+                  >
+                    <PartVisual part={part} className="aspect-[4/3] w-full border-b border-white/10" />
 
-                  <div className="flex flex-1 flex-col justify-between p-5">
-                    <div>
-                      <div className="flex items-center gap-2 text-xs text-neutral-400 tabular-nums">
-                        <span>{t.categoryLabels[part.category]}</span>
-                        {part.mileage > 0 && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span>
-                              {formatNumber(part.mileage)} {t.catalog.mileageUnit}
-                            </span>
-                          </>
-                        )}
-                        {part.grade && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="text-neutral-200">{t.gradeLabels[part.grade]}</span>
-                          </>
-                        )}
-                      </div>
-
-                      <h3 className="mt-2 font-display text-lg font-bold leading-snug text-white">
-                        {part.name}
-                      </h3>
-
-                      <p className="mt-1 text-sm text-neutral-300">{part.donorVehicle}</p>
-
-                      <div className="mt-3 flex items-center justify-between text-xs text-neutral-400">
-                        <span className="font-mono text-neutral-300">
-                          {part.oemNumber ? `OEM ${part.oemNumber}` : part.donorVin}
-                        </span>
-                        <span>{part.bayLocation}</span>
-                      </div>
-                    </div>
-
-                    <div className="mt-5 border-t border-white/10 pt-4">
-                      <div className="flex items-baseline justify-between gap-4">
-                        <div>
-                          <span className="font-display text-2xl font-extrabold text-white tabular-nums">
-                            {part.price > 0 ? formatPrice(part.price) : t.catalog.quoteLabel}
-                          </span>
-                          {part.coreDeposit > 0 && (
-                            <span className="ml-2 text-xs text-neutral-400 tabular-nums">
-                              +{formatPrice(part.coreDeposit)} {t.catalog.coreSuffix}
-                            </span>
+                    <div className="flex flex-1 flex-col justify-between p-5">
+                      <div>
+                        <div className="flex items-center gap-2 text-xs text-neutral-400 tabular-nums">
+                          <span>{t.categoryLabels[part.category]}</span>
+                          {part.mileage > 0 && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span>
+                                {formatNumber(part.mileage)} {t.catalog.mileageUnit}
+                              </span>
+                            </>
+                          )}
+                          {part.grade && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-neutral-200">{t.gradeLabels[part.grade]}</span>
+                            </>
                           )}
                         </div>
-                        <span className="text-xs text-neutral-400 tabular-nums">
-                          {t.catalog.inBay(part.stockQty)}
-                        </span>
+
+                        <h3 className="mt-2 font-display text-lg font-bold leading-snug text-white">
+                          {part.name}
+                        </h3>
+
+                        <p className="mt-1 text-sm text-neutral-300">{part.donorVehicle}</p>
+
+                        <div className="mt-3 flex items-center justify-between text-xs text-neutral-400">
+                          <span className="font-mono text-neutral-300">
+                            {part.oemNumber ? `OEM ${part.oemNumber}` : part.donorVin}
+                          </span>
+                          <span>{part.bayLocation}</span>
+                        </div>
                       </div>
 
-                      <div className="mt-4 grid grid-cols-2 gap-3">
-                        <button
-                          type="button"
-                          onClick={() => onInspectPart(part)}
-                          className="min-h-[40px] border border-white/15 bg-transparent px-3 py-2 text-xs font-semibold text-neutral-200 whitespace-nowrap shrink-0 transition-colors duration-150 hover:border-white/35 hover:bg-white/5 hover:text-white cursor-pointer"
-                        >
-                          {t.catalog.inspect}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onAddToCart(part)}
-                          className={`min-h-[40px] px-3 py-2 text-xs font-semibold text-white whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer ${
-                            isJustAdded
-                              ? 'bg-emerald-700 hover:bg-emerald-600'
-                              : 'bg-[#DC1616] hover:bg-[#B91212]'
-                          }`}
-                        >
-                          {isJustAdded ? t.catalog.added : t.catalog.reserve}
-                        </button>
+                      <div className="mt-5 border-t border-white/10 pt-4">
+                        <div className="flex items-baseline justify-between gap-4">
+                          <div>
+                            <span className="font-display text-2xl font-extrabold text-white tabular-nums">
+                              {part.price > 0 ? formatPrice(part.price) : t.catalog.quoteLabel}
+                            </span>
+                            {part.coreDeposit > 0 && (
+                              <span className="ml-2 text-xs text-neutral-400 tabular-nums">
+                                +{formatPrice(part.coreDeposit)} {t.catalog.coreSuffix}
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-xs text-neutral-400 tabular-nums">
+                            {t.catalog.inBay(part.stockQty)}
+                          </span>
+                        </div>
+
+                        <div className="mt-4 grid grid-cols-2 gap-3">
+                          <button
+                            type="button"
+                            onClick={() => onInspectPart(part)}
+                            className="min-h-[40px] border border-white/15 bg-transparent px-3 py-2 text-xs font-semibold text-neutral-200 whitespace-nowrap shrink-0 transition-colors duration-150 hover:border-white/35 hover:bg-white/5 hover:text-white cursor-pointer"
+                          >
+                            {t.catalog.inspect}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onAddToCart(part)}
+                            className={`min-h-[40px] px-3 py-2 text-xs font-semibold text-white whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer ${
+                              isJustAdded
+                                ? 'bg-emerald-700 hover:bg-emerald-600'
+                                : 'bg-[#DC1616] hover:bg-[#B91212]'
+                            }`}
+                          >
+                            {isJustAdded ? t.catalog.added : t.catalog.reserve}
+                          </button>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
+                  </article>
+                );
+              })}
+            </div>
+
+            {hiddenCount > 0 && (
+              <div className="mt-8 flex flex-col items-center gap-3 border border-white/10 bg-[#181513] px-6 py-6 text-center">
+                <p className="text-sm text-neutral-400 tabular-nums">
+                  {t.catalog.showingNote(visibleParts.length, filteredParts.length)}
+                </p>
+                <button
+                  type="button"
+                  onClick={focusSearch}
+                  className="inline-flex bg-[#DC1616] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#B91212] cursor-pointer"
+                >
+                  {t.catalog.searchMoreCta}
+                </button>
+              </div>
+            )}
+          </>
         )}
       </div>
     </section>

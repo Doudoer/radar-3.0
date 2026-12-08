@@ -44,6 +44,8 @@ export interface Dictionary {
     emptyTitle: string;
     emptyBody: string;
     resetFilters: string;
+    showingNote: (shown: number, total: number) => string;
+    searchMoreCta: string;
     mileageUnit: string;
     coreSuffix: string;
     inBay: (count: number) => string;
@@ -242,6 +244,8 @@ export const en: Dictionary = {
     emptyTitle: 'No matching OEM parts found',
     emptyBody: 'Try clearing your search filter or check our newly arrived donor vehicles below for unpulled assemblies.',
     resetFilters: 'Reset Catalog Filters',
+    showingNote: (shown, total) => `Showing ${shown} of ${total} yard parts. Use search to see the rest.`,
+    searchMoreCta: 'Search the full catalog',
     mileageUnit: 'mi',
     coreSuffix: 'core',
     inBay: (count) => `${count} in bay`,
@@ -476,6 +480,8 @@ export const es: Dictionary = {
     emptyTitle: 'No se encontraron piezas OEM',
     emptyBody: 'Prueba a limpiar el filtro de búsqueda o revisa abajo los vehículos donantes recién llegados para ensambles sin extraer.',
     resetFilters: 'Restablecer Filtros del Catálogo',
+    showingNote: (shown, total) => `Mostrando ${shown} de ${total} piezas del patio. Usa el buscador para ver el resto.`,
+    searchMoreCta: 'Buscar en todo el catálogo',
     mileageUnit: 'mi',
     coreSuffix: 'núcleo',
     inBay: (count) => `${count} en bahía`,
