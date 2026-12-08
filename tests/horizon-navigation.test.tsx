@@ -24,10 +24,22 @@ describe('Horizon navigation preserves Radar access and routes', () => {
     const html = renderToStaticMarkup(<Sidebar currentScreen="dashboard" userRole="admin" onNavigate={() => {}} />);
     expect(html).toContain('aria-label="Operación"');
     expect(html).toContain('aria-label="Administración"');
-    expect(html.match(/class="horizon-nav-item /g)).toHaveLength(13);
+    expect(html.match(/class="horizon-nav-item /g)).toHaveLength(15);
     expect(html).toContain('Mi trabajo de hoy');
+    expect(html).toContain('Solicitudes web');
+    expect(html).toContain('Landing');
     expect(html).toContain('Llamadas PBX');
     expect(html).toContain('Mi perfil');
+  });
+  it('shows the landing manager only to administration and marketing', () => {
+    for (const role of ['admin', 'marketing']) {
+      const html = renderToStaticMarkup(<Sidebar currentScreen="dashboard" userRole={role} onNavigate={() => {}} />);
+      expect(html).toContain('Landing');
+    }
+    for (const role of ['operator', 'dispatcher', 'rct', 'vendedor_yarda']) {
+      const html = renderToStaticMarkup(<Sidebar currentScreen="dashboard" userRole={role} onNavigate={() => {}} />);
+      expect(html).not.toContain('Landing');
+    }
   });
   it('preserves the mobile drawer and alias selection', () => {
     const html = renderToStaticMarkup(<Sidebar currentScreen="finanzas" userRole="admin" isOpenMobile onNavigate={() => {}} />);

@@ -85,7 +85,12 @@ describe('HTTP security boundary', () => {
     expect(csp).not.toContain('unsafe-eval');
     expect(csp).toContain("object-src 'none'");
     expect(csp).toContain("frame-ancestors 'none'");
+    expect(csp).toContain("font-src 'self' data:;");
+    expect(csp).not.toContain('fonts.googleapis.com');
+    expect(csp).not.toContain('fonts.gstatic.com');
     expect(res.getHeader('X-Content-Type-Options')).toBe('nosniff');
+    expect(res.getHeader('Cross-Origin-Resource-Policy')).toBe('same-origin');
+    expect(res.getHeader('X-Permitted-Cross-Domain-Policies')).toBe('none');
     expect(res.getHeader('Access-Control-Allow-Origin')).toBeUndefined();
   });
 

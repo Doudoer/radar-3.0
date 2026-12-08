@@ -4,7 +4,7 @@
  */
 
 import React, { useState, useCallback, useRef, useEffect, useMemo } from 'react';
-import { NavScreen, Order, OrderStatus, PrefillOrderData, PendingFollowupItem } from './types';
+import { NavScreen, Order, OrderStatus, PrefillOrderData, PendingFollowupItem, WebRequestRecord } from './types';
 import { Sidebar } from './components/Sidebar';
 import { TopHeader } from './components/TopHeader';
 import { DashboardView } from './components/DashboardView';
@@ -43,6 +43,8 @@ const StatusRequestModal = React.lazy(() => import('./components/StatusRequestMo
 const ChangePasswordModal = React.lazy(() => import('./components/ChangePasswordModal').then((m) => ({ default: m.ChangePasswordModal })));
 const UserProfileView = React.lazy(() => import('./components/UserProfileView').then((m) => ({ default: m.UserProfileView })));
 const CallsLogView = React.lazy(() => import('./components/CallsLogView').then((m) => ({ default: m.CallsLogView })));
+const WebRequestsView = React.lazy(() => import('./components/WebRequestsView').then((m) => ({ default: m.WebRequestsView })));
+const LandingView = React.lazy(() => import('./components/LandingView').then((m) => ({ default: m.LandingView })));
 const DailyFollowupBriefingModal = React.lazy(() => import('./components/DailyFollowupBriefingModal').then((m) => ({ default: m.DailyFollowupBriefingModal })));
 
 const ViewFallback: React.FC = () => (
@@ -97,6 +99,33 @@ export default function App() {
   const { authenticated, checking: authChecking, user: authUser, role: userRole, login, updateUser, logout } = useAuthSession({
     skip: callsPortalActive || invPortalActive,
   });
+  const handleLogin = useCallback((authenticatedUser: { role: string; name?: string; email?: string }) => {
+    login(authenticatedUser);
+    if (typeof window === 'undefined' || isHostYard) return;
+    const pathname = window.location.pathname.toLowerCase();
+    if (pathname === '/' || pathname === '/login' || pathname.startsWith('/login/')) {
+      window.history.replaceState(window.history.state, '', '/app');
+    }
+  }, [login, isHostYard]);
+  const handleLogout = useCallback(() => {
+    void logout();
+    if (typeof window === 'undefined' || isHostYard) return;
+    const pathname = window.location.pathname.toLowerCase();
+    if (pathname === '/' || pathname === '/app' || pathname.startsWith('/app/')) {
+      window.history.replaceState(window.history.state, '', '/login');
+    }
+  }, [logout, isHostYard]);
+  useEffect(() => {
+    if (typeof window === 'undefined' || authChecking || isHostYard || callsPortalActive || invPortalActive) return;
+    const pathname = window.location.pathname.toLowerCase();
+    const onLoginRoute = pathname === '/login' || pathname.startsWith('/login/');
+    const onAppRoute = pathname === '/app' || pathname.startsWith('/app/');
+    if (authenticated && onLoginRoute) {
+      window.history.replaceState(window.history.state, '', '/app');
+    } else if (!authenticated && onAppRoute) {
+      window.history.replaceState(window.history.state, '', '/login');
+    }
+  }, [authenticated, authChecking, isHostYard, callsPortalActive, invPortalActive]);
   const {
     orders,
     setOrders,
@@ -120,8 +149,10 @@ export default function App() {
     isSearchingYard,
     loadMoreYardOrders,
     searchYardOrders,
+    webRequestsNewCount,
   } = useRadarData(authenticated && !authChecking && !callsPortalActive && !invPortalActive, authUser?.role);
   const isYardRole = userRole === 'vendedor_yarda';
+  const canManageWebRequests = ['admin', 'operator', 'dispatcher', 'rct', 'marketing'].includes(userRole);
   const canUseYardPortal = canAccessYardPortal(userRole);
   const { createOrder, updateOrder, updateOrderStatus, createOrderClaim } = useOrderActions({
     orders,
@@ -137,6 +168,7 @@ export default function App() {
 
   // Prefill data for order creation from customer records
   const [prefillOrderData, setPrefillOrderData] = useState<PrefillOrderData | null>(null);
+  const webRequestConversionRef = useRef<{ id: number; code: string } | null>(null);
 
   // Modals state
   const [isNewOrderModalOpen, setIsNewOrderModalOpen] = useState(false);
@@ -242,6 +274,12 @@ export default function App() {
         eventSource.addEventListener('inventory:updated', () => {
           window.dispatchEvent(new Event('radar:inventory-updated'));
           window.dispatchEvent(new Event('radar:data-changed'));
+        });
+        eventSource.addEventListener('web-request:created', () => {
+          window.dispatchEvent(new Event('radar:web-requests-changed'));
+        });
+        eventSource.addEventListener('web-request:updated', () => {
+          window.dispatchEvent(new Event('radar:web-requests-changed'));
         });
 
         eventSource.onerror = () => {
@@ -372,6 +410,10 @@ export default function App() {
 
   // Navigation handlers
   const handleNavigate = (screen: NavScreen) => {
+    if (screen === 'landing' && userRole !== 'admin' && userRole !== 'marketing') {
+      setCurrentScreen('dashboard');
+      return;
+    }
     if ((screen === 'relacion_semanal' || screen === 'finanzas') && userRole !== 'admin') {
       setCurrentScreen('dashboard');
       return;
@@ -416,14 +458,25 @@ export default function App() {
   const handleCreateOrder = useCallback(async (newOrder: Order) => {
     const savedOrder = await createOrder(newOrder);
     if (savedOrder) {
+      const conversion = webRequestConversionRef.current;
+      webRequestConversionRef.current = null;
       setPrefillOrderData(null);
       setIsNewOrderModalOpen(false);
       setCurrentScreen('order-detail');
+      if (conversion) {
+        void apiFetch(`/web-requests/${conversion.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ status: 'convertida', orderId: savedOrder.id }),
+        }).then((response) => {
+          if (response.ok) window.dispatchEvent(new CustomEvent('radar:web-requests-changed'));
+        }).catch(() => undefined);
+      }
     }
     return savedOrder;
   }, [createOrder]);
 
   const handleCreateOrderFromCustomer = (customer: any) => {
+    webRequestConversionRef.current = null;
     setPrefillOrderData({
       customerId: Number(customer.id),
       customerName: customer.name || `${customer.first_name || ''} ${customer.last_name || ''}`.trim(),
@@ -443,15 +496,24 @@ export default function App() {
   };
 
   const handleCreateOrderFromPart = (prefill: PrefillOrderData) => {
+    webRequestConversionRef.current = null;
     setPrefillOrderData(prefill);
     setIsNewOrderModalOpen(true);
   };
+
+  const handleConvertWebRequest = useCallback((request: WebRequestRecord, prefill: PrefillOrderData) => {
+    webRequestConversionRef.current = { id: request.id, code: request.code };
+    setEditingOrder(null);
+    setPrefillOrderData(prefill);
+    setIsNewOrderModalOpen(true);
+  }, []);
 
   const handleUpdateOrder = useCallback(async (updatedOrder: Order) => {
     return await updateOrder(updatedOrder);
   }, [updateOrder]);
 
   const handleOpenNewOrder = useCallback(() => {
+    webRequestConversionRef.current = null;
     setPrefillOrderData(null);
     setEditingOrder(null);
     setIsNewOrderModalOpen(true);
@@ -496,6 +558,7 @@ export default function App() {
   }, []);
 
   const handleCloseNewOrderModal = useCallback(() => {
+    webRequestConversionRef.current = null;
     setIsNewOrderModalOpen(false);
     setEditingOrder(null);
     setPrefillOrderData(null);
@@ -539,9 +602,9 @@ export default function App() {
   if (authChecking) return <LoadingOverlay visible label="Validando sesión" />;
   if (!authenticated || !authUser) {
     if (yardPortalActive || isHostYard) {
-      return <YardLoginView onAuthenticated={login} />;
+      return <YardLoginView onAuthenticated={handleLogin} />;
     }
-    return <LoginView onAuthenticated={login} />;
+    return <LoginView onAuthenticated={handleLogin} />;
   }
 
   // Active Yard Portal mode or assigned Yard Role
@@ -553,7 +616,7 @@ export default function App() {
         <YardPortalView
           orders={orders}
           currentUser={authUser}
-          onLogout={() => { void logout(); }}
+          onLogout={handleLogout}
           onRefreshOrders={() => fetchAllData({ silent: true })}
           onUpdateOrder={handleUpdateOrder}
           onToggleOffice={exitYardPortal}
@@ -574,7 +637,7 @@ export default function App() {
       <YardAccessNotice
         userName={authUser.name}
         userRole={userRole || undefined}
-        onLogout={() => { void logout(); }}
+        onLogout={handleLogout}
       />
     );
   }
@@ -605,7 +668,7 @@ export default function App() {
           selectedOrderCode={selectedOrder ? selectedOrder.code : undefined}
           onNavigate={handleNavigate}
           onOpenSearch={() => setIsSearchModalOpen(true)}
-          onLogout={() => { void logout(); }}
+          onLogout={handleLogout}
           onOpenFollowups={() => handleNavigate('mi_trabajo')}
           pendingFollowupsCount={pendingFollowupsCount}
           overdueFollowupsCount={overdueFollowupsCount}
@@ -676,6 +739,8 @@ export default function App() {
                 onSelectOrder={handleSelectOrder}
                 onNavigateTaller={handleNavigateOrders}
                 onRefresh={handleDashboardRefresh}
+                webRequestsNewCount={webRequestsNewCount}
+                onOpenWebRequests={canManageWebRequests ? () => handleNavigate('solicitudes_web') : undefined}
               />
             )}
 
@@ -708,6 +773,37 @@ export default function App() {
                 onOpenNewOrderWithCustomer={handleCreateOrderFromCustomer}
                 onRefreshCustomers={refreshCustomers}
               />
+            )}
+
+            {currentScreen === 'solicitudes_web' && (
+              <WebRequestsView
+                userRole={userRole}
+                onSelectOrder={handleSelectOrder}
+                onConvertToOrder={handleConvertWebRequest}
+              />
+            )}
+
+            {currentScreen === 'landing' && (
+              (userRole === 'admin' || userRole === 'marketing') ? (
+                <LandingView onOpenRequests={() => handleNavigate('solicitudes_web')} />
+              ) : (
+                <div className="flex flex-col items-center justify-center p-12 text-center">
+                  <div className="w-14 h-14 rounded-2xl bg-[#f59e0b]/15 border border-[#f59e0b]/30 flex items-center justify-center text-[#fbbf24] mb-4">
+                    <span aria-hidden="true" className="material-symbols-outlined text-[32px]">lock</span>
+                  </div>
+                  <h2 className="text-lg font-bold text-[#f1f5f9]">Acceso Restringido</h2>
+                  <p className="text-xs text-[#94a3b8] max-w-sm mt-1.5">
+                    La gestión del landing está reservada para administración y marketing.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => handleNavigate('dashboard')}
+                    className="mt-5 px-4 py-2 rounded-xl bg-[#1e293b] hover:bg-[#334155] text-xs font-semibold text-[#cbd5e1] transition-colors cursor-pointer"
+                  >
+                    Volver al Dashboard
+                  </button>
+                </div>
+              )
             )}
 
             {currentScreen === 'reclamos' && (

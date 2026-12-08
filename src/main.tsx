@@ -7,6 +7,7 @@ import { isYardContext, manifestHrefForContext } from './utils/installPrompt';
 import { isInventoryPortalUrl } from './utils/inventoryPortal';
 import '@fontsource-variable/dm-sans';
 import '@fontsource-variable/material-symbols-outlined';
+import './fonts/fonts.css';
 import './index.css';
 import './horizon.css';
 

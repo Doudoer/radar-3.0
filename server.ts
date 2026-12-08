@@ -30,6 +30,9 @@ import { generatePbxAiCallReport } from './src/server/pbxAiReport';
 import { listCustomerConversations, getCustomerTimeline, addCustomerConversationNote } from './src/server/customerCommunications';
 import { getPbxCallRecordingDiskInfo, runPbxCallQaByUniqueId, savePbxCallRecordingAndAnalyze } from './src/server/pbxAudioQa';
 import { evaluateAndSendVpsAlerts, getStorageStats, getVpsStats, purgeOrderFiles, readMaintenanceSettings, runMaintenanceCleanup, startMaintenanceScheduler, triggerRemoteDockerPrune, writeMaintenanceSettings } from './src/server/maintenance';
+import { readLandingContent, validateLandingContentPayload, writeLandingContent } from './src/server/landingContent';
+import { createWebRequest, getWebRequest, listWebRequests, readWebRequestCounts, updateWebRequest, validateWebRequestPayload } from './src/server/webRequests';
+import { listPublicCatalog } from './src/server/publicCatalog';
 import { createPbxAmiManager } from './src/server/pbxAmiClient';
 import { handlePrinterAgentRequest, handlePrintJobsUserRequest, isPrinterAgentCompletePath } from './src/server/printJobs';
 import { startNotificationOutbox } from './src/server/outbox';
@@ -458,6 +461,56 @@ const server = createServer(async (request, response) => {
     if (request.method === 'GET' && pathname === '/health') {
       await pool.query('SELECT 1');
       return sendJson(response, 200, { ok: true, service: 'radar-3.0-api', database: 'connected' });
+    }
+
+    // Contenido editable del sitio público (landing). Solo devuelve textos
+    // personalizados; la landing conserva sus valores por defecto.
+    if (request.method === 'GET' && pathname === '/api/public/landing') {
+      const retryAfter = rateLimit(`public-landing:${clientAddress(request)}`, 60, 60_000);
+      if (retryAfter) {
+        response.setHeader('Retry-After', retryAfter);
+        return sendJson(response, 429, { message: 'Demasiadas solicitudes. Espera un momento.' });
+      }
+      const settings = await readLandingContent(pool);
+      return sendJson(response, 200, {
+        defaultLanguage: settings.defaultLanguage,
+        copy: settings.copy,
+        updatedAt: settings.updatedAt,
+      });
+    }
+
+    // Catálogo público: solo piezas disponibles en patio, sin datos de costo.
+    if (request.method === 'GET' && pathname === '/api/public/parts') {
+      const retryAfter = rateLimit(`public-parts:${clientAddress(request)}`, 60, 60_000);
+      if (retryAfter) {
+        response.setHeader('Retry-After', retryAfter);
+        return sendJson(response, 429, { message: 'Demasiadas solicitudes. Espera un momento.' });
+      }
+      const requestedLimit = Number(new URL(request.url || '/', 'http://localhost').searchParams.get('limit') || 60);
+      const parts = await listPublicCatalog(pool, requestedLimit);
+      return sendJson(response, 200, { parts, updatedAt: new Date().toISOString() });
+    }
+
+    // Solicitudes del sitio público: búsqueda de piezas, reservas del carrito
+    // y extracción de ensambles del patio. Exige el token CSRF estándar.
+    if (request.method === 'POST' && pathname === '/api/public/part-requests') {
+      const retryAfter = rateLimit(`public-part-request:${clientAddress(request)}`, 5, 10 * 60_000);
+      if (retryAfter) {
+        response.setHeader('Retry-After', retryAfter);
+        return sendJson(response, 429, { message: 'Ya recibimos varias solicitudes de este equipo. Espera unos minutos o llámanos por teléfono.' });
+      }
+      const result = validateWebRequestPayload(await readBody(request));
+      if ('message' in result) return sendJson(response, 400, { message: result.message });
+      const created = await createWebRequest(pool, result.value);
+      await recordAuditLog(pool, {
+        action: 'WEB_REQUEST_CREATED',
+        resourceType: 'web_request',
+        resourceId: created.code,
+        details: { type: created.type, items: created.items.length, fulfillment: created.fulfillment },
+        ipAddress: clientAddress(request),
+      });
+      broadcastRealtimeEvent('web-request:created', { code: created.code, type: created.type });
+      return sendJson(response, 201, { id: created.id, code: created.code });
     }
 
     if (request.method === 'GET' && pathname === '/api/events') {
@@ -4652,6 +4705,87 @@ const server = createServer(async (request, response) => {
       const anchor = weekParam && Number.isFinite(Date.parse(weekParam)) ? new Date(weekParam) : new Date();
       const performance = await getWeeklyPerformance(pool, requestedId, anchor);
       return sendJson(response, 200, performance);
+    }
+
+    // Bandeja de solicitudes recibidas desde el sitio público.
+    const canManageWebRequests = Boolean(authenticatedClaims &&
+      roleIs(authenticatedClaims, 'admin', 'operator', 'dispatcher', 'rct', 'marketing'));
+    if (request.method === 'GET' && pathname === '/api/web-requests/summary') {
+      if (!canManageWebRequests) return sendJson(response, 403, { message: 'No tienes permisos para ver solicitudes web.' });
+      return sendJson(response, 200, { counts: await readWebRequestCounts(pool) });
+    }
+    if (request.method === 'GET' && pathname === '/api/web-requests') {
+      if (!canManageWebRequests) return sendJson(response, 403, { message: 'No tienes permisos para ver solicitudes web.' });
+      const url = new URL(request.url || '/', 'http://localhost');
+      const status = url.searchParams.get('status') || 'all';
+      if (status !== 'all' && !['nueva', 'contactada', 'cotizada', 'convertida', 'cerrada'].includes(status)) {
+        return sendJson(response, 400, { message: 'Estatus inválido.' });
+      }
+      const limit = Number(url.searchParams.get('limit') || 50);
+      const offset = Number(url.searchParams.get('offset') || 0);
+      return sendJson(response, 200, await listWebRequests(pool, {
+        status: status as 'nueva' | 'contactada' | 'cotizada' | 'convertida' | 'cerrada' | 'all',
+        query: url.searchParams.get('q') || '',
+        limit: Number.isFinite(limit) ? limit : 50,
+        offset: Number.isFinite(offset) ? offset : 0,
+      }));
+    }
+    const webRequestIdMatch = pathname.match(/^\/api\/web-requests\/(\d+)$/);
+    if (webRequestIdMatch) {
+      if (!canManageWebRequests) return sendJson(response, 403, { message: 'No tienes permisos para gestionar solicitudes web.' });
+      const requestId = Number(webRequestIdMatch[1]);
+      if (request.method === 'GET') {
+        const record = await getWebRequest(pool, requestId);
+        if (!record) return sendJson(response, 404, { message: 'Solicitud no encontrada.' });
+        return sendJson(response, 200, record);
+      }
+      if (request.method === 'PATCH') {
+        const result = await updateWebRequest(pool, requestId, await readBody(request));
+        if ('message' in result) {
+          return sendJson(response, 'status' in result && result.status ? result.status : 400, { message: result.message });
+        }
+        if (result.request.updatedAt !== result.previous.updatedAt) {
+          await recordAuditLog(pool, {
+            action: 'WEB_REQUEST_UPDATED',
+            resourceType: 'web_request',
+            resourceId: result.request.code,
+            details: {
+              status: { previous: result.previous.status, next: result.request.status },
+              convertedTo: result.request.orderId,
+              notesChanged: result.request.adminNotes !== result.previous.adminNotes,
+            },
+            userId: Number(authenticatedClaims?.sub || 0) || null,
+            ipAddress: clientAddress(request),
+          });
+          broadcastRealtimeEvent('web-request:updated', { code: result.request.code, status: result.request.status });
+        }
+        return sendJson(response, 200, result.request);
+      }
+    }
+
+    if (request.method === 'GET' && pathname === '/api/settings/landing') {
+      if (!requireRoleOrPermission(response, authenticatedClaims, ['admin', 'marketing'], 'settings:manage')) return;
+      return sendJson(response, 200, await readLandingContent(pool));
+    }    if (request.method === 'PUT' && pathname === '/api/settings/landing') {
+      if (!requireRoleOrPermission(response, authenticatedClaims, ['admin', 'marketing'], 'settings:manage')) return;
+      const result = validateLandingContentPayload(await readBody(request));
+      if ('error' in result) {
+        return sendJson(response, 400, { message: result.error.message });
+      }
+      const before = await readLandingContent(pool);
+      const settings = await writeLandingContent(pool, result.settings, Number(authenticatedClaims?.sub || 0) || null);
+      await recordAuditLog(pool, {
+        action: 'LANDING_CONTENT_UPDATED',
+        resourceType: 'settings',
+        resourceId: 'landing.content.v1',
+        details: {
+          defaultLanguage: { previous: before.defaultLanguage, next: settings.defaultLanguage },
+          customizedFields: { en: Object.keys(settings.copy.en).length, es: Object.keys(settings.copy.es).length },
+        },
+        userId: Number(authenticatedClaims?.sub || 0) || null,
+        ipAddress: clientAddress(request),
+      });
+      return sendJson(response, 200, settings);
     }
 
     if (request.method === 'GET' && pathname === '/api/settings/pbx') {

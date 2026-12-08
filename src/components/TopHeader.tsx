@@ -35,6 +35,7 @@ const SCREEN_METADATA: Record<string, { title: string; category: string; icon: s
   hold: { title: 'Inventario & HOLD', category: 'Almacén', icon: 'sell' },
   clientes: { title: 'Clientes CRM', category: 'Comercial', icon: 'group' },
   crm: { title: 'Clientes CRM', category: 'Comercial', icon: 'group' },
+  solicitudes_web: { title: 'Solicitudes web', category: 'Comercial', icon: 'support_agent' },
   reclamos: { title: 'Reclamos', category: 'Atención', icon: 'error_outline' },
   reembolsos: { title: 'Reembolsos', category: 'Finanzas', icon: 'currency_exchange' },
   mis_operaciones: { title: 'Mis Operaciones', category: 'Operaciones', icon: 'assignment_ind' },

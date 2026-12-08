@@ -26,6 +26,7 @@ export const useRadarData = (authenticated: boolean, role?: string) => {
   const [yardNextOffset, setYardNextOffset] = useState<number | null>(null);
   const [isLoadingMoreYard, setIsLoadingMoreYard] = useState(false);
   const [isSearchingYard, setIsSearchingYard] = useState(false);
+  const [webRequestsNewCount, setWebRequestsNewCount] = useState(0);
 
   const isMountedRef = useRef(true);
   const lastFetchTimeRef = useRef<number>(Date.now());
@@ -94,10 +95,11 @@ export const useRadarData = (authenticated: boolean, role?: string) => {
         }
       }
 
-      const [ordersResult, activitiesResult, customersResult] = await Promise.allSettled([
+      const [ordersResult, activitiesResult, customersResult, webRequestsResult] = await Promise.allSettled([
         ordersApi.list(),
         apiFetch('/activities').then((response) => (response.ok ? response.json() : Promise.reject())),
         apiFetch('/customers').then((response) => (response.ok ? response.json() : Promise.reject())),
+        apiFetch('/web-requests/summary').then((response) => (response.ok ? response.json() : Promise.reject())),
       ]);
 
       if (!isMountedRef.current || !authenticatedRef.current || generation !== generationRef.current) return;
@@ -125,6 +127,10 @@ export const useRadarData = (authenticated: boolean, role?: string) => {
         setCustomers(customersResult.value);
       }
 
+      if (webRequestsResult.status === 'fulfilled') {
+        setWebRequestsNewCount(Number(webRequestsResult.value?.counts?.nueva) || 0);
+      }
+
       if ([ordersResult, activitiesResult, customersResult].every((result) => result.status === 'fulfilled')) {
         setLastSyncedAt(new Date());
       } else {
@@ -136,6 +142,20 @@ export const useRadarData = (authenticated: boolean, role?: string) => {
         if (!isSilent) setLoading(false);
         setIsRefreshing(false);
       }
+    }
+  }, [authenticated, isYardRole]);
+
+  const refreshWebRequestsCount = useCallback(async () => {
+    if (!authenticated || isYardRole) return;
+    try {
+      const response = await apiFetch('/web-requests/summary');
+      if (!response.ok) return;
+      const data = await response.json();
+      if (isMountedRef.current && authenticatedRef.current) {
+        setWebRequestsNewCount(Number(data?.counts?.nueva) || 0);
+      }
+    } catch {
+      // La bandeja se actualiza en su propia vista; aquí solo es un contador.
     }
   }, [authenticated, isYardRole]);
 
@@ -155,18 +175,22 @@ export const useRadarData = (authenticated: boolean, role?: string) => {
       setYardNextOffset(null);
       setIsLoadingMoreYard(false);
       setIsSearchingYard(false);
+      setWebRequestsNewCount(0);
       yardLoadedCountRef.current = 0;
       yardQueryRef.current = '';
       return;
     }
     void fetchAllData();
     const refresh = () => { void fetchAllData({ silent: true }); };
+    const refreshWebRequests = () => { void refreshWebRequestsCount(); };
     window.addEventListener('radar:data-changed', refresh);
+    window.addEventListener('radar:web-requests-changed', refreshWebRequests);
     return () => {
       generationRef.current++;
       window.removeEventListener('radar:data-changed', refresh);
+      window.removeEventListener('radar:web-requests-changed', refreshWebRequests);
     };
-  }, [authenticated, fetchAllData]);
+  }, [authenticated, fetchAllData, refreshWebRequestsCount]);
 
   // Automatic background refresh every 5 minutes (300,000 ms)
   useEffect(() => {
@@ -316,6 +340,8 @@ export const useRadarData = (authenticated: boolean, role?: string) => {
     isSearchingYard,
     loadMoreYardOrders,
     searchYardOrders,
+    webRequestsNewCount,
+    refreshWebRequestsCount,
     replaceOrder,
     prependOrder,
     removeOrder,

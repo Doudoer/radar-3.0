@@ -22,7 +22,9 @@ export type NavScreen =
   | 'piezas'
   | 'hold'
   | 'perfil'
-  | 'llamadas';
+  | 'llamadas'
+  | 'solicitudes_web'
+  | 'landing';
 
 // Catálogo Exhaustivo de Estatus en RADAR (13 Estatus)
 export type OrderStatus = 
@@ -402,6 +404,51 @@ export interface OrderDeliveryFollowup {
   promisedInstallDate?: string | null;
   notes: string;
   createdAt: string;
+}
+
+// Solicitudes recibidas desde el sitio público (web_requests)
+export type WebRequestType = 'part_lookup' | 'cart_reservation' | 'yard_pull';
+export type WebRequestStatus = 'nueva' | 'contactada' | 'cotizada' | 'convertida' | 'cerrada';
+
+export interface WebRequestItem {
+  partId?: string;
+  name: string;
+  oem?: string;
+  quantity: number;
+  unitPrice?: number;
+}
+
+export interface WebRequestRecord {
+  id: number;
+  code: string;
+  type: WebRequestType;
+  customerName: string;
+  customerPhone: string;
+  customerEmail: string | null;
+  vehicle: string | null;
+  part: string | null;
+  vin: string | null;
+  oem: string | null;
+  fulfillment: string | null;
+  shippingAddress: string | null;
+  donorInfo: string | null;
+  message: string | null;
+  items: WebRequestItem[];
+  status: WebRequestStatus;
+  adminNotes: string | null;
+  assignedUserId: number | null;
+  orderId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WebRequestCounts {
+  nueva: number;
+  contactada: number;
+  cotizada: number;
+  convertida: number;
+  cerrada: number;
+  total: number;
 }
 
 export interface PendingFollowupItem {

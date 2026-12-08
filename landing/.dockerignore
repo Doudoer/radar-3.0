@@ -1,0 +1,10 @@
+node_modules
+dist
+.git
+*.zip
+.env
+.env.*
+.aistudio
+design
+Dockerfile
+.dockerignore

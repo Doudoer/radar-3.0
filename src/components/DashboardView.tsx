@@ -13,6 +13,8 @@ interface DashboardViewProps {
   onSelectOrder: (orderId: string) => void;
   onNavigateTaller: (range?: { from: string; to: string }) => void;
   onRefresh?: () => Promise<void>;
+  webRequestsNewCount?: number;
+  onOpenWebRequests?: () => void;
 }
 
 export type PeriodType = 'semana' | 'mes' | 'ano';
@@ -27,6 +29,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onSelectOrder,
   onNavigateTaller,
   onRefresh,
+  webRequestsNewCount = 0,
+  onOpenWebRequests,
 }) => {
   const canViewFinance = !userRole || userRole === 'admin';
   const isSuperAdmin = userRole === 'admin';
@@ -651,6 +655,30 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </div>
       </div>
+
+      {onOpenWebRequests && webRequestsNewCount > 0 && (
+        <button
+          type="button"
+          onClick={onOpenWebRequests}
+          className="w-full flex items-center justify-between gap-3 rounded-2xl border border-[var(--state-urgency-border)] bg-[var(--state-urgency-tint)] px-4 py-3 text-left transition-colors hover:brightness-110 cursor-pointer"
+        >
+          <span className="flex items-center gap-3">
+            <span aria-hidden="true" className="material-symbols-outlined text-[22px] text-[var(--state-urgency-text)]">support_agent</span>
+            <span>
+              <span className="block text-sm font-bold text-[var(--state-urgency-text)]">
+                {webRequestsNewCount} {webRequestsNewCount === 1 ? 'solicitud web nueva' : 'solicitudes web nuevas'}
+              </span>
+              <span className="block text-[11px] text-[var(--state-urgency-text)] opacity-80">
+                Cotizaciones y reservas enviadas desde el sitio público esperan respuesta.
+              </span>
+            </span>
+          </span>
+          <span className="flex items-center gap-1 font-mono text-[11px] font-bold text-[var(--state-urgency-text)]">
+            Revisar
+            <span aria-hidden="true" className="material-symbols-outlined text-[16px]">arrow_forward</span>
+          </span>
+        </button>
+      )}
 
       <div className="horizon-kpis">
         {kpiCards.map(metric => (

@@ -1,0 +1,6 @@
+{
+  "name": "Rodriguez Auto Salvage",
+  "description": "Certified OEM used auto parts catalog, donor vehicle part-pull inventory, and custom OEM part requests.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

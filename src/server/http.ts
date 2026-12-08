@@ -94,28 +94,54 @@ interface CachedStaticFile {
 
 const staticFileCache = new Map<string, CachedStaticFile>();
 
+const spaHostPrefixes = ['yard.', 'calls.', 'inv.'];
+const spaHostFragments = ['yard.localhost', 'calls.localhost', 'inv.localhost'];
+const spaPortalParams = new Set(['yard', 'calls', 'inv']);
+const hashedAssetPrefixes = ['/assets/', '/landing/assets/'];
+
+const isSpaOnlyHost = (hostname: string) =>
+  spaHostPrefixes.some((prefix) => hostname.startsWith(prefix)) ||
+  spaHostFragments.some((fragment) => hostname.includes(fragment));
+
+const stripLandingPrefix = (pathname: string) => {
+  if (pathname === '/' || pathname === '/landing' || pathname === '/landing/') return '';
+  return pathname.replace(/^\/landing\//, '');
+};
+
 export const serveFrontend = async (request: IncomingMessage, response: ServerResponse) => {
   if (request.method !== 'GET' && request.method !== 'HEAD') return false;
 
+  let url: URL;
   let requestPath: string;
   try {
-    requestPath = decodeURIComponent(new URL(request.url || '/', 'http://localhost').pathname);
+    url = new URL(request.url || '/', 'http://localhost');
+    requestPath = decodeURIComponent(url.pathname);
   } catch {
     sendJson(response, 400, { message: 'Ruta invalida' });
     return true;
   }
   const extensionRequested = path.extname(requestPath).toLowerCase();
   const serviceWorkerPath = requestPath === '/sw.js';
+  const isHashedAsset = hashedAssetPrefixes.some((prefix) => requestPath.startsWith(prefix));
   if (requestPath.split('/').some(part => part.startsWith('.')) ||
       /^\/(?:server\.js|migrate\.js|backups|storage|src|node_modules|package(?:-lock)?\.json)(?:\/|$)/i.test(requestPath) ||
-      (extensionRequested && (!contentTypes[extensionRequested] || (extensionRequested === '.js' && !requestPath.startsWith('/assets/') && !serviceWorkerPath)))) {
+      (extensionRequested && (!contentTypes[extensionRequested] || (extensionRequested === '.js' && !isHashedAsset && !serviceWorkerPath)))) {
     sendJson(response, 404, { message: 'Archivo no encontrado' });
     return true;
   }
-  const requestedFile = requestPath === '/' ? 'index.html' : requestPath.slice(1);
-  const candidate = path.resolve(frontendRoot, requestedFile);
-  const isInsideFrontend = candidate === frontendRoot || candidate.startsWith(`${frontendRoot}${path.sep}`);
-  const filePath = isInsideFrontend ? candidate : path.join(frontendRoot, 'index.html');
+
+  const hostname = String(request.headers.host || '').toLowerCase().split(':')[0];
+  const portalParam = (url.searchParams.get('portal') || '').toLowerCase();
+  const spaOnly = isSpaOnlyHost(hostname) || spaPortalParams.has(portalParam);
+  const isLandingPath = requestPath === '/' || requestPath === '/landing' || requestPath.startsWith('/landing/');
+  const serveLanding = isLandingPath && !spaOnly;
+
+  const root = serveLanding ? path.join(frontendRoot, 'landing') : frontendRoot;
+  const relativeRequest = serveLanding ? stripLandingPrefix(requestPath) : requestPath.replace(/^\//, '');
+  const requestedFile = relativeRequest === '' ? 'index.html' : relativeRequest;
+  const candidate = path.resolve(root, requestedFile);
+  const isInsideRoot = candidate === root || candidate.startsWith(`${root}${path.sep}`);
+  const filePath = isInsideRoot ? candidate : path.join(root, 'index.html');
 
   let resolvedPath = filePath;
   let fileStats;
@@ -123,17 +149,29 @@ export const serveFrontend = async (request: IncomingMessage, response: ServerRe
     fileStats = await fs.stat(resolvedPath);
     if (!fileStats.isFile()) throw new Error('Not a file');
     const realPath = await fs.realpath(resolvedPath);
-    const realRoot = await fs.realpath(frontendRoot);
+    const realRoot = await fs.realpath(root);
     if (!realPath.startsWith(`${realRoot}${path.sep}`)) {
       sendJson(response, 404, { message: 'Archivo no encontrado' });
       return true;
     }
   } catch {
-    resolvedPath = path.join(frontendRoot, 'index.html');
+    // Un asset del landing inexistente no debe devolver el HTML del SPA.
+    if (serveLanding && extensionRequested) {
+      sendJson(response, 404, { message: 'Archivo no encontrado' });
+      return true;
+    }
+    resolvedPath = path.join(root, 'index.html');
     try {
       fileStats = await fs.stat(resolvedPath);
     } catch {
-      return false;
+      if (!serveLanding) return false;
+      // Build del landing ausente (p. ej. dev sin landing): servir el SPA.
+      resolvedPath = path.join(frontendRoot, 'index.html');
+      try {
+        fileStats = await fs.stat(resolvedPath);
+      } catch {
+        return false;
+      }
     }
   }
 
@@ -166,7 +204,9 @@ export const serveFrontend = async (request: IncomingMessage, response: ServerRe
     // Soporte para ETag (304 Not Modified)
     const cacheControl = extension === '.html'
       ? 'no-cache, no-store, must-revalidate, max-age=0'
-      : serviceWorkerPath ? 'no-cache' : 'public, max-age=31536000, immutable';
+      : serviceWorkerPath || (serveLanding && !requestPath.startsWith('/landing/assets/'))
+        ? 'no-cache'
+        : 'public, max-age=31536000, immutable';
     const clientEtag = request.headers['if-none-match'];
     if (clientEtag && clientEtag === cached.etag) {
       response.writeHead(304, {

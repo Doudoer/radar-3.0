@@ -32,6 +32,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const isSuperAdmin = normalizedRole === 'admin';
   const hasSettingsManage = isSuperAdmin || Boolean(userPermissions?.includes('settings:manage'));
   const hasUsersManage = isSuperAdmin || Boolean(userPermissions?.includes('users:manage'));
+  const canManageLanding = isSuperAdmin || normalizedRole === 'marketing';
   const ROLE_NAV_LABELS: Record<string, string> = {
     admin: 'GERENTE',
     operator: 'ASESOR DE VENTAS',
@@ -48,6 +49,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'mi_trabajo', label: 'Mi trabajo de hoy', icon: 'task_alt' },
     { id: 'inventario', label: 'Inventario & HOLD', icon: 'sell', aliases: ['piezas', 'hold'] },
     { id: 'clientes', label: 'Clientes CRM', icon: 'group', aliases: ['crm'] },
+    { id: 'solicitudes_web', label: 'Solicitudes web', icon: 'support_agent' },
     { id: 'reclamos', label: 'Reclamos', icon: 'error_outline' },
     { id: 'reembolsos', label: 'Reembolsos', icon: 'currency_exchange' },
     { id: 'mis_operaciones', label: 'Mis Operaciones', icon: 'assignment_ind' },
@@ -56,6 +58,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
     ...(isSuperAdmin
       ? [{ id: 'relacion_semanal' as NavScreen, label: 'Relación Semanal', icon: 'domain', aliases: ['finanzas' as NavScreen] }]
       : []),
+    ...(canManageLanding
+      ? [{ id: 'landing' as NavScreen, label: 'Landing', icon: 'language' }]
+      : []),
     ...(hasSettingsManage
       ? [{ id: 'sistema' as NavScreen, label: 'Sistema', icon: 'settings', aliases: ['configuracion' as NavScreen, 'ayuda' as NavScreen] }]
       : []),
@@ -63,7 +68,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       ? [{ id: 'usuarios' as NavScreen, label: 'Usuarios', icon: 'manage_accounts', aliases: ['directorio' as NavScreen] }]
       : []),
   ];
-  const adminNavIds = new Set<NavScreen>(['relacion_semanal', 'sistema', 'usuarios']);
+  const adminNavIds = new Set<NavScreen>(['relacion_semanal', 'landing', 'sistema', 'usuarios']);
   const navGroups = [
     { label: 'Operación', items: navItems.filter((item) => !adminNavIds.has(item.id)) },
     { label: 'Administración', items: navItems.filter((item) => adminNavIds.has(item.id)) },

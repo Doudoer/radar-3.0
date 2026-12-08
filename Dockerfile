@@ -4,8 +4,12 @@ WORKDIR /app
 ENV VITE_API_URL=/api
 COPY package*.json ./
 RUN npm ci
+COPY landing/package.json landing/package-lock.json ./landing/
+RUN cd landing && npm ci
 COPY . .
 RUN npm run build
+RUN cd landing && npm run build
+RUN test -f dist/landing/index.html
 
 FROM node:22-bookworm-slim AS runtime
 
