@@ -104,25 +104,36 @@ export const isAuthExpiredError = (error: unknown): boolean => {
 };
 
 // Remembered session helpers for offline reopen
-export const readRememberedInvPortalSession = (): boolean => {
-  if (typeof window === 'undefined') return false;
+export interface InvPortalUser {
+  id: number;
+  name: string;
+  email: string;
+  role: string;
+}
+
+const parseRememberedInvPortalSession = (): { authenticated: boolean; user: InvPortalUser | null } => {
+  if (typeof window === 'undefined') return { authenticated: false, user: null };
   try {
     const raw = window.localStorage.getItem(INV_PORTAL_SESSION_KEY);
-    if (!raw) return false;
-    const parsed = JSON.parse(raw) as { authenticated?: boolean };
-    return Boolean(parsed?.authenticated);
+    if (!raw) return { authenticated: false, user: null };
+    const parsed = JSON.parse(raw) as { authenticated?: boolean; user?: InvPortalUser | null };
+    return { authenticated: Boolean(parsed?.authenticated), user: parsed?.user || null };
   } catch {
-    return false;
+    return { authenticated: false, user: null };
   }
 };
 
-export const writeRememberedInvPortalSession = (authenticated: boolean): void => {
+export const readRememberedInvPortalSession = (): boolean => parseRememberedInvPortalSession().authenticated;
+
+export const readRememberedInvPortalUser = (): InvPortalUser | null => parseRememberedInvPortalSession().user;
+
+export const writeRememberedInvPortalSession = (authenticated: boolean, user?: InvPortalUser | null): void => {
   if (typeof window === 'undefined') return;
   try {
     if (authenticated) {
       window.localStorage.setItem(
         INV_PORTAL_SESSION_KEY,
-        JSON.stringify({ authenticated: true, savedAt: new Date().toISOString() }),
+        JSON.stringify({ authenticated: true, user: user || null, savedAt: new Date().toISOString() }),
       );
     } else {
       window.localStorage.removeItem(INV_PORTAL_SESSION_KEY);

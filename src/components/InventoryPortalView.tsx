@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { apiFetch } from '../services/apiFetch';
 import {
+  InvPortalUser,
   isBrowserOnline,
   isLikelyNetworkError,
   readRememberedInvPortalSession,
+  readRememberedInvPortalUser,
   writeRememberedInvPortalSession,
 } from '../services/offlineInventoryStore';
 import { InventoryMobileApp } from './InventoryMobileApp';
@@ -18,7 +20,11 @@ const KEYPAD_DIGITS = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
 export const InventoryPortalView: React.FC = () => {
   const [checking, setChecking] = useState(true);
   const [authenticated, setAuthenticated] = useState(false);
+  const [viewer, setViewer] = useState<InvPortalUser | null>(null);
+  const [loginMode, setLoginMode] = useState<'code' | 'user'>('code');
   const [code, setCode] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [useTextInput, setUseTextInput] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -70,13 +76,15 @@ export const InventoryPortalView: React.FC = () => {
   useEffect(() => {
     let active = true;
     const remembered = readRememberedInvPortalSession();
+    const rememberedUser = readRememberedInvPortalUser();
 
     const check = async () => {
       if (!isBrowserOnline()) {
         if (active) {
           setAuthenticated(remembered);
+          if (remembered) setViewer(rememberedUser);
           if (!remembered) {
-            setError('Sin conexión a internet. Conéctate la primera vez para validar el código de acceso.');
+            setError('Sin conexión a internet. Conéctate la primera vez para validar el acceso.');
           }
           setChecking(false);
         }
@@ -87,19 +95,25 @@ export const InventoryPortalView: React.FC = () => {
         const res = await apiFetch('/inventory/portal-session');
         const data = await res.json().catch(() => ({}));
         const isAuthed = Boolean(res.ok && data.authenticated);
+        const sessionUser = (data.user as InvPortalUser | null) || null;
         if (isAuthed) {
-          writeRememberedInvPortalSession(true);
+          writeRememberedInvPortalSession(true, sessionUser);
         } else if (res.status === 401 || res.ok) {
           writeRememberedInvPortalSession(false);
         }
-        if (active) setAuthenticated(isAuthed);
+        if (active) {
+          setAuthenticated(isAuthed);
+          setViewer(isAuthed ? sessionUser : null);
+        }
       } catch (err) {
         // Si hay corte de señal o el servidor no responde, mantener sesión recordada para modo offline
         if (active) {
           if (remembered && isLikelyNetworkError(err)) {
             setAuthenticated(true);
+            setViewer(rememberedUser);
           } else {
             setAuthenticated(false);
+            setViewer(null);
           }
         }
       } finally {
@@ -115,7 +129,8 @@ export const InventoryPortalView: React.FC = () => {
     const onUnauthorized = () => {
       writeRememberedInvPortalSession(false);
       setAuthenticated(false);
-      setError('Tu sesión expiró o el código global fue actualizado. Ingresa el código nuevamente.');
+      setViewer(null);
+      setError('Tu sesión expiró. Vuelve a ingresar con tu código o usuario.');
     };
     window.addEventListener('radar:unauthorized', onUnauthorized);
     return () => window.removeEventListener('radar:unauthorized', onUnauthorized);
@@ -142,8 +157,9 @@ export const InventoryPortalView: React.FC = () => {
       if (!response.ok) {
         throw new Error(data.message || 'Código incorrecto.');
       }
-      writeRememberedInvPortalSession(true);
+      writeRememberedInvPortalSession(true, null);
       setCode('');
+      setViewer(null);
       setAuthenticated(true);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'No se pudo validar el código.');
@@ -151,6 +167,40 @@ export const InventoryPortalView: React.FC = () => {
       setBusy(false);
     }
   }, []);
+
+  const submitUserLogin = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const cleanEmail = email.trim();
+    if (!cleanEmail || !password) {
+      setError('Ingresa tu correo y contraseña.');
+      return;
+    }
+    if (!isBrowserOnline()) {
+      setError('Sin conexión a internet. Conéctate para iniciar sesión con tu usuario.');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      const response = await apiFetch('/inventory/portal-user-auth', {
+        method: 'POST',
+        body: JSON.stringify({ email: cleanEmail, password }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(data.message || 'Correo o contraseña incorrectos.');
+      }
+      const sessionUser = (data.user as InvPortalUser | null) || null;
+      writeRememberedInvPortalSession(true, sessionUser);
+      setPassword('');
+      setViewer(sessionUser);
+      setAuthenticated(true);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'No se pudo iniciar sesión.');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -170,7 +220,7 @@ export const InventoryPortalView: React.FC = () => {
   }, [busy]);
 
   useEffect(() => {
-    if (checking || authenticated || useTextInput) return;
+    if (checking || authenticated || useTextInput || loginMode !== 'code') return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.ctrlKey || event.metaKey || event.altKey) return;
       if (/^[0-9]$/.test(event.key)) {
@@ -190,7 +240,7 @@ export const InventoryPortalView: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [checking, authenticated, useTextInput, code, pressDigit, pressBackspace, submitCode]);
+  }, [checking, authenticated, useTextInput, loginMode, code, pressDigit, pressBackspace, submitCode]);
 
   const logout = async () => {
     writeRememberedInvPortalSession(false);
@@ -200,6 +250,10 @@ export const InventoryPortalView: React.FC = () => {
       }
     } catch { /* ignore */ }
     setAuthenticated(false);
+    setViewer(null);
+    setEmail('');
+    setPassword('');
+    setLoginMode('code');
   };
 
   if (checking) {
@@ -231,8 +285,31 @@ export const InventoryPortalView: React.FC = () => {
             </div>
           </div>
 
+          <div role="tablist" aria-label="Modo de acceso al inventario" className="grid grid-cols-2 gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={loginMode === 'code'}
+              onClick={() => { setLoginMode('code'); setError(''); }}
+              className={`rounded-lg py-2 text-xs font-bold transition-all cursor-pointer ${loginMode === 'code' ? 'bg-[var(--brand-solid)] !text-white shadow' : 'text-[var(--text-secondary)] hover:text-[var(--text-heading)]'}`}
+            >
+              Código de acceso
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={loginMode === 'user'}
+              onClick={() => { setLoginMode('user'); setError(''); setCode(''); }}
+              className={`rounded-lg py-2 text-xs font-bold transition-all cursor-pointer ${loginMode === 'user' ? 'bg-[var(--brand-solid)] !text-white shadow' : 'text-[var(--text-secondary)] hover:text-[var(--text-heading)]'}`}
+            >
+              Usuario y contraseña
+            </button>
+          </div>
+
           <p className="text-xs text-[var(--text-muted)] leading-relaxed">
-            Ingresa el código global de Inventario configurado en Seguridad &amp; Control de Acceso.
+            {loginMode === 'code'
+              ? 'Ingresa el código global de Inventario configurado en Seguridad & Control de Acceso.'
+              : 'Inicia sesión con tu correo y contraseña de Radar. Solo el administrador puede eliminar piezas del inventario.'}
           </p>
 
           {error && (
@@ -245,7 +322,44 @@ export const InventoryPortalView: React.FC = () => {
             </div>
           )}
 
-          {!useTextInput ? (
+          {loginMode === 'user' ? (
+            <form onSubmit={submitUserLogin} className="space-y-4">
+              <label className="block space-y-1.5">
+                <span className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">Correo</span>
+                <input
+                  type="email"
+                  autoFocus
+                  autoComplete="username"
+                  inputMode="email"
+                  value={email}
+                  disabled={busy}
+                  onChange={event => setEmail(event.target.value)}
+                  placeholder="tu@correo.com"
+                  className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 text-sm text-[var(--text-heading)] focus:outline-none focus:ring-2 focus:ring-[var(--brand-solid)]/40"
+                />
+              </label>
+              <label className="block space-y-1.5">
+                <span className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">Contraseña</span>
+                <input
+                  type="password"
+                  autoComplete="current-password"
+                  value={password}
+                  disabled={busy}
+                  onChange={event => setPassword(event.target.value)}
+                  placeholder="Tu contraseña"
+                  className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 text-sm text-[var(--text-heading)] focus:outline-none focus:ring-2 focus:ring-[var(--brand-solid)]/40"
+                />
+              </label>
+              <button
+                type="submit"
+                disabled={busy || !email.trim() || !password}
+                className="w-full rounded-xl bg-[var(--brand-solid)] hover:bg-[var(--brand-hover)] !text-white font-bold py-3 text-sm flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <span aria-hidden="true" className="material-symbols-outlined text-[18px]">person</span>
+                <span>{busy ? 'Iniciando sesión…' : 'Entrar con usuario'}</span>
+              </button>
+            </form>
+          ) : !useTextInput ? (
             <div className="space-y-4">
               <div className="text-center">
                 <p className="text-xs font-mono font-bold uppercase tracking-wider text-[var(--text-secondary)] mb-3">
@@ -351,13 +465,19 @@ export const InventoryPortalView: React.FC = () => {
           )}
 
           <div className="pt-1 text-center">
-            <button
-              type="button"
-              onClick={() => { setUseTextInput((v) => !v); setCode(''); setError(''); }}
-              className="text-[11px] font-semibold text-[var(--text-muted)] hover:text-[var(--text-heading)] underline-offset-2 hover:underline cursor-pointer"
-            >
-              {useTextInput ? 'Usar pad numérico' : '¿Código con letras? Usar teclado completo'}
-            </button>
+            {loginMode === 'code' ? (
+              <button
+                type="button"
+                onClick={() => { setUseTextInput((v) => !v); setCode(''); setError(''); }}
+                className="text-[11px] font-semibold text-[var(--text-muted)] hover:text-[var(--text-heading)] underline-offset-2 hover:underline cursor-pointer"
+              >
+                {useTextInput ? 'Usar pad numérico' : '¿Código con letras? Usar teclado completo'}
+              </button>
+            ) : (
+              <p className="text-[11px] text-[var(--text-muted)]">
+                Si no tienes usuario, usa la pestaña «Código de acceso».
+              </p>
+            )}
           </div>
         </div>
       </div>
@@ -369,6 +489,7 @@ export const InventoryPortalView: React.FC = () => {
       onLogout={() => { void logout(); }}
       canInstallPwa={Boolean(installPrompt)}
       onInstallPwa={() => { void triggerInstall(); }}
+      viewer={viewer}
     />
   );
 };

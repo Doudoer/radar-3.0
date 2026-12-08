@@ -9,6 +9,7 @@ import { buildInventoryPrintPayload } from '../services/printJobsApi';
 import { InventoryPrintModal } from './InventoryPrintModal';
 import {
   formatInventoryDisplayId,
+  InvPortalUser,
   offlineInventoryStore,
   useOfflineInventorySync,
 } from '../services/offlineInventoryStore';
@@ -18,6 +19,7 @@ export interface InventoryMobileAppProps {
   onLogout: () => void;
   canInstallPwa?: boolean;
   onInstallPwa?: () => void;
+  viewer?: InvPortalUser | null;
 }
 
 type StatusTab = 'all' | 'disponible' | 'reservado' | 'vendido';
@@ -76,9 +78,11 @@ export const InventoryMobileApp: React.FC<InventoryMobileAppProps> = ({
   onLogout,
   canInstallPwa = false,
   onInstallPwa,
+  viewer = null,
 }) => {
   const { toast } = useFeedback();
   const syncState = useOfflineInventorySync();
+  const canDelete = viewer?.role === 'admin';
 
   // Data state
   const [items, setItems] = useState<InventoryPart[]>([]);
@@ -100,6 +104,8 @@ export const InventoryMobileApp: React.FC<InventoryMobileAppProps> = ({
   const [isQueueOpen, setIsQueueOpen] = useState(false);
   const [statusConfirmItem, setStatusConfirmItem] = useState<{ item: InventoryPart; nextStatus: 'vendido' | 'disponible' } | null>(null);
   const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
+  const [deleteConfirmItem, setDeleteConfirmItem] = useState<InventoryPart | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   // Add / Edit form state
   const [isEditorOpen, setIsEditorOpen] = useState(false);
@@ -478,6 +484,34 @@ export const InventoryMobileApp: React.FC<InventoryMobileAppProps> = ({
     }
   };
 
+  // Admin-only: delete a part added by mistake / for testing
+  const confirmDeleteItem = async () => {
+    if (!deleteConfirmItem || isDeleting) return;
+    setIsDeleting(true);
+    try {
+      const target = deleteConfirmItem;
+      const { queued } = await offlineInventoryStore.deletePart(target.id, target);
+      setItems((prev) => prev.filter((it) => String(it.id) !== String(target.id)));
+      if (detailItem && String(detailItem.id) === String(target.id)) setDetailItem(null);
+      setDeleteConfirmItem(null);
+      toast({
+        title: queued ? 'Eliminación en cola' : 'Pieza eliminada',
+        message: queued
+          ? 'Se eliminará del inventario al volver internet.'
+          : `${target.year} ${target.brand} ${target.model || ''}`.trim(),
+        tone: queued ? 'info' : 'success',
+      });
+    } catch (err) {
+      toast({
+        title: 'No se pudo eliminar',
+        message: err instanceof Error ? err.message : 'Intenta nuevamente.',
+        tone: 'error',
+      });
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
   // Helper to toggle AT/MT or traction in transmission specs cleanly
   const applyTransmissionChip = (chip: string, mode: 'type' | 'traction') => {
     const current = String(editingItem.engineSpecs || '').trim();
@@ -586,6 +620,12 @@ export const InventoryMobileApp: React.FC<InventoryMobileAppProps> = ({
                     <span>{isExporting ? 'Exportando…' : 'Exportar CSV'}</span>
                   </button>
                   <div className="my-1 border-t border-[var(--border-subtle)]" />
+                  {viewer && (
+                    <div className="px-3 py-1.5 text-[11px] text-[var(--text-muted)] leading-snug">
+                      Sesión: <span className="font-bold text-[var(--text-primary)]">{viewer.name || viewer.email}</span>
+                      <span className="block">{canDelete ? 'Administrador · puede eliminar piezas' : 'Usuario de inventario'}</span>
+                    </div>
+                  )}
                   <button
                     type="button"
                     onClick={() => { setShowToolsMenu(false); onLogout(); }}
@@ -1150,6 +1190,16 @@ export const InventoryMobileApp: React.FC<InventoryMobileAppProps> = ({
                 </span>
                 <span>{(detailItem.status || '').toLowerCase() === 'vendido' ? 'Disponible' : 'Marcar vendida'}</span>
               </button>
+              {canDelete && (
+                <button
+                  type="button"
+                  onClick={() => setDeleteConfirmItem(detailItem)}
+                  className="h-11 rounded-2xl border border-rose-500/35 bg-rose-500/10 text-rose-600 dark:text-rose-300 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer col-span-2"
+                >
+                  <span aria-hidden="true" className="material-symbols-outlined text-[18px]">delete</span>
+                  <span>Eliminar pieza (error o prueba)</span>
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -1626,6 +1676,44 @@ export const InventoryMobileApp: React.FC<InventoryMobileAppProps> = ({
                 className="h-11 rounded-xl bg-[var(--brand-solid)] !text-white text-xs font-bold cursor-pointer disabled:opacity-50"
               >
                 {isUpdatingStatus ? 'Actualizando…' : 'Confirmar'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 7b. Admin Delete Confirm Dialog */}
+      {deleteConfirmItem && (
+        <div
+          className="horizon-modal fixed inset-0 z-[60] bg-black/75 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={(e) => { if (e.target === e.currentTarget && !isDeleting) setDeleteConfirmItem(null); }}
+        >
+          <div className="w-full sm:max-w-sm rounded-t-3xl sm:rounded-3xl bg-[var(--bg-card)] border border-[var(--border-color)] p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] space-y-4 shadow-2xl">
+            <div className="space-y-1">
+              <h3 className="text-base font-black text-[var(--text-heading)]">¿Eliminar esta pieza?</h3>
+              <p className="text-xs text-[var(--text-secondary)]">
+                {deleteConfirmItem.year} {deleteConfirmItem.brand} {deleteConfirmItem.model || ''} · Paleta {deleteConfirmItem.palletNumber || 'S/P'}
+              </p>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                Úsalo solo para piezas agregadas por error o de prueba. Si la pieza está vinculada a una orden activa, el sistema no la dejará eliminar.
+              </p>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={() => setDeleteConfirmItem(null)}
+                className="h-11 rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] text-xs font-bold text-[var(--text-primary)] cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={() => void confirmDeleteItem()}
+                className="h-11 rounded-xl bg-rose-600 hover:bg-rose-700 !text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                {isDeleting ? 'Eliminando…' : 'Eliminar'}
               </button>
             </div>
           </div>

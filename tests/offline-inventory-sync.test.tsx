@@ -9,6 +9,9 @@ import {
   createOfflineInventoryEngine,
   formatInventoryDisplayId,
   isLocalInventoryId,
+  readRememberedInvPortalSession,
+  readRememberedInvPortalUser,
+  writeRememberedInvPortalSession,
   type OfflineStorageAdapter,
   type OfflineSyncApiAdapter,
   type OfflineSyncSnapshot,
@@ -308,5 +311,33 @@ describe('Offline Inventory Store & Sync Engine', () => {
     expect(sw).toContain("url.pathname.startsWith('/api/')");
     expect(sw).toContain("request.mode === 'navigate'");
     expect(sw).toContain("pathname.startsWith('/assets/')");
+  });
+
+  it('remembers the inventory portal user alongside the authenticated flag', () => {
+    const storage = new Map<string, string>();
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => { storage.set(key, value); },
+        removeItem: (key: string) => { storage.delete(key); },
+      },
+    });
+
+    try {
+      writeRememberedInvPortalSession(true, { id: 7, name: 'Ana', email: 'ana@radar.test', role: 'admin' });
+      expect(readRememberedInvPortalSession()).toBe(true);
+      expect(readRememberedInvPortalUser()).toEqual({ id: 7, name: 'Ana', email: 'ana@radar.test', role: 'admin' });
+
+      // Global-code sessions keep authentication but never inherit a stale admin identity
+      writeRememberedInvPortalSession(true, null);
+      expect(readRememberedInvPortalSession()).toBe(true);
+      expect(readRememberedInvPortalUser()).toBeNull();
+
+      writeRememberedInvPortalSession(false);
+      expect(readRememberedInvPortalSession()).toBe(false);
+      expect(readRememberedInvPortalUser()).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

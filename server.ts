@@ -36,7 +36,7 @@ import { listPublicCatalog } from './src/server/publicCatalog';
 import { createPbxAmiManager } from './src/server/pbxAmiClient';
 import { handlePrinterAgentRequest, handlePrintJobsUserRequest, isPrinterAgentCompletePath } from './src/server/printJobs';
 import { startNotificationOutbox } from './src/server/outbox';
-import { clearSessionCookie, isLoginRateLimited, isPinInUse, recordLoginFailure, resetLoginAttempts, requireRole, roleIs, userIsActive, verifyToken, setSessionCookie, Claims, hasPermission, parseUserPermissions, requireRoleOrPermission } from './src/server/auth';
+import { clearSessionCookie, isLoginRateLimited, isPinInUse, normalizeAuthRole, recordLoginFailure, resetLoginAttempts, requireRole, roleIs, userIsActive, verifyToken, setSessionCookie, Claims, hasPermission, parseUserPermissions, requireRoleOrPermission } from './src/server/auth';
 import QRCode from 'qrcode';
 import {
   generateTotpSecret,
@@ -447,7 +447,7 @@ const server = createServer(async (request, response) => {
         return sendJson(response, 403, { code: 'ORIGIN_REJECTED', message: 'Origen no autorizado' });
       }
       if (request.method === 'OPTIONS') return response.writeHead(204).end();
-      if (isUnsafeMethod(request.method) && pathname !== '/api/pbx/events' && pathname !== '/api/pbx/heartbeat' && pathname !== '/api/pbx/monitor-auth' && pathname !== '/api/pbx/monitor-logout' && pathname !== '/api/inventory/portal-auth' && pathname !== '/api/inventory/portal-logout' && !(request.method === 'PATCH' && isPrinterAgentCompletePath(pathname)) && !validCsrfToken(request)) {
+      if (isUnsafeMethod(request.method) && pathname !== '/api/pbx/events' && pathname !== '/api/pbx/heartbeat' && pathname !== '/api/pbx/monitor-auth' && pathname !== '/api/pbx/monitor-logout' && pathname !== '/api/inventory/portal-auth' && pathname !== '/api/inventory/portal-user-auth' && pathname !== '/api/inventory/portal-logout' && !(request.method === 'PATCH' && isPrinterAgentCompletePath(pathname)) && !validCsrfToken(request)) {
         if (rateLimit(`csrf-alert:${ipAddress}`, 1, 60_000) === 0) {
           void recordAuditLog(pool, { action: 'SECURITY_ALERT_TRIGGERED', resourceType: 'http', details: { reason: 'CSRF_REJECTED' }, ipAddress });
         }
@@ -936,8 +936,12 @@ const server = createServer(async (request, response) => {
       return sendJson(response, 200, { ok: true, token });
     }
 
-    const verifyInventoryPortalToken = async (req: IncomingMessage): Promise<boolean> => {
-      if (!jwtSecret) return false;
+    type InventoryPortalSession =
+      | { kind: 'global'; role: 'inventory_portal' }
+      | { kind: 'user'; role: string; user: { id: number; name: string; email: string; role: string } };
+
+    const verifyInventoryPortalToken = async (req: IncomingMessage): Promise<InventoryPortalSession | null> => {
+      if (!jwtSecret) return null;
       const authHeader = String(req.headers.authorization || '');
       const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
       const cookieToken = (req.headers.cookie || '')
@@ -946,26 +950,53 @@ const server = createServer(async (request, response) => {
         .find(part => part.startsWith('radar_inv_token='))
         ?.slice('radar_inv_token='.length) || '';
       const token = bearer || cookieToken;
-      if (!token) return false;
+      if (!token) return null;
       try {
-        const decoded = jwt.verify(token, jwtSecret, { algorithms: ['HS256'] }) as { scope?: string; sessionVersion?: number };
-        if (decoded?.scope !== 'inventory_portal') return false;
+        const decoded = jwt.verify(token, jwtSecret, { algorithms: ['HS256'] }) as {
+          scope?: string;
+          sessionVersion?: number;
+          userAuth?: boolean;
+          sub?: string | number;
+        };
+        if (decoded?.scope !== 'inventory_portal') return null;
+        if (decoded.userAuth === true) {
+          const userId = Number(decoded.sub);
+          if (!Number.isFinite(userId) || userId <= 0) return null;
+          const [userRows] = await pool.query<RowDataPacket[]>(
+            'SELECT id, name, email, role, active, session_version FROM users WHERE id = ? AND deleted_at IS NULL LIMIT 1',
+            [userId],
+          );
+          const user = userRows[0];
+          if (!user || !user.active) return null;
+          const sessionVersion = Number(user.session_version ?? 1) || 1;
+          if (Number(decoded.sessionVersion) !== sessionVersion) return null;
+          const role = normalizeAuthRole(user.role);
+          return {
+            kind: 'user',
+            role,
+            user: { id: Number(user.id), name: String(user.name || ''), email: String(user.email || ''), role },
+          };
+        }
         const [settingRows] = await pool.query<RowDataPacket[]>(
           "SELECT setting_key, setting_value FROM app_settings WHERE setting_key IN ('inventory.global_access_code_hash', 'inventory.global_code_version')",
         );
         const map = new Map(settingRows.map((r) => [String(r.setting_key), String(r.setting_value ?? '')]));
         const hash = (map.get('inventory.global_access_code_hash') || '').trim();
-        if (!hash) return false;
+        if (!hash) return null;
         const version = Number(map.get('inventory.global_code_version') || 1) || 1;
-        if (decoded.sessionVersion !== undefined && Number(decoded.sessionVersion) !== version) return false;
-        return true;
+        if (decoded.sessionVersion !== undefined && Number(decoded.sessionVersion) !== version) return null;
+        return { kind: 'global', role: 'inventory_portal' };
       } catch {
-        return false;
+        return null;
       }
     };
 
     if (request.method === 'GET' && pathname === '/api/inventory/portal-session') {
-      return sendJson(response, 200, { authenticated: await verifyInventoryPortalToken(request) });
+      const portalSession = await verifyInventoryPortalToken(request);
+      return sendJson(response, 200, {
+        authenticated: Boolean(portalSession),
+        user: portalSession?.kind === 'user' ? portalSession.user : null,
+      });
     }
 
     if (request.method === 'POST' && pathname === '/api/inventory/portal-logout') {
@@ -1013,6 +1044,57 @@ const server = createServer(async (request, response) => {
       return sendJson(response, 200, { ok: true, token });
     }
 
+    if (request.method === 'POST' && pathname === '/api/inventory/portal-user-auth') {
+      if (!jwtSecret) return sendJson(response, 503, { message: 'Autenticacion no configurada' });
+      const rateKey = `inv-portal-user:${ipAddress}`;
+      if (isLoginRateLimited(rateKey)) {
+        return sendJson(response, 429, { message: 'Demasiados intentos fallidos. Espera 15 minutos antes de volver a intentar.' });
+      }
+      const credentials = loginSchema.parse(await readBody(request));
+      const email = credentials.email.toLowerCase();
+      const accountKey = `inv-account:${email}`;
+      if (isLoginRateLimited(accountKey)) {
+        return sendJson(response, 429, { message: 'Demasiados intentos fallidos. Espera 15 minutos antes de volver a intentar.' });
+      }
+      const [userRows] = await pool.query<RowDataPacket[]>(
+        'SELECT id, name, email, password, role, active, session_version FROM users WHERE email = ? AND deleted_at IS NULL LIMIT 1',
+        [email],
+      );
+      const user = userRows[0];
+      const validPassword = user ? await bcrypt.compare(credentials.password, String(user.password || '')) : false;
+      const role = user ? normalizeAuthRole(user.role) : '';
+      const allowed = (INVENTORY_READ_ROLES as readonly string[]).includes(role);
+      if (!user || !validPassword || !user.active || !allowed) {
+        recordLoginFailure(rateKey);
+        recordLoginFailure(accountKey);
+        return sendJson(response, 401, { message: 'Correo o contraseña incorrectos' });
+      }
+      resetLoginAttempts(rateKey);
+      resetLoginAttempts(accountKey);
+      const sessionVersion = Number(user.session_version ?? 1) || 1;
+      const token = jwt.sign(
+        { sub: user.id, role: user.role, email: user.email, scope: 'inventory_portal', userAuth: true, sessionVersion },
+        jwtSecret,
+        { expiresIn: '12h' },
+      );
+      const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+      response.setHeader('Set-Cookie', `radar_inv_token=${token}; Path=/api; HttpOnly; SameSite=Lax; Max-Age=43200${secure}`);
+      void recordAuditLog(pool, {
+        userId: Number(user.id),
+        username: String(user.email || ''),
+        action: 'LOGIN_SUCCESS',
+        resourceType: 'auth',
+        details: { role, method: 'inventory_user' },
+        ipAddress,
+        userAgent: request.headers['user-agent'] || null,
+      });
+      return sendJson(response, 200, {
+        ok: true,
+        token,
+        user: { id: Number(user.id), name: String(user.name || ''), email: String(user.email || ''), role },
+      });
+    }
+
     const PBX_MONITOR_READ_PATHS = new Set([
       '/api/pbx/calls/active',
       '/api/pbx/calls',
@@ -1035,16 +1117,16 @@ const server = createServer(async (request, response) => {
     const isInventoryPortalRoute =
       (pathname === '/api/inventory' && (request.method === 'GET' || request.method === 'POST')) ||
       (pathname === '/api/inventory/export.csv' && request.method === 'GET') ||
-      (/^\/api\/inventory\/\d+$/.test(pathname) && (request.method === 'GET' || request.method === 'PUT')) ||
+      (/^\/api\/inventory\/\d+$/.test(pathname) && (request.method === 'GET' || request.method === 'PUT' || request.method === 'DELETE')) ||
       (pathname === '/api/print-jobs' && (request.method === 'GET' || request.method === 'POST'));
-    const hasInventoryPortalAccess =
-      !authenticatedClaims &&
-      isInventoryPortalRoute &&
-      await verifyInventoryPortalToken(request);
-    const effectiveInventoryClaims: Claims | null = authenticatedClaims || (hasInventoryPortalAccess
-      ? { sub: 'inventory-portal', role: 'inventory_portal', email: 'inv@radar.local', scope: 'inventory_portal' }
+    const inventoryPortalSession =
+      !authenticatedClaims && isInventoryPortalRoute ? await verifyInventoryPortalToken(request) : null;
+    const effectiveInventoryClaims: Claims | null = authenticatedClaims || (inventoryPortalSession
+      ? inventoryPortalSession.kind === 'user'
+        ? { sub: String(inventoryPortalSession.user.id), role: inventoryPortalSession.user.role, email: inventoryPortalSession.user.email, scope: 'inventory_portal' }
+        : { sub: 'inventory-portal', role: 'inventory_portal', email: 'inv@radar.local', scope: 'inventory_portal' }
       : null);
-    if (protectedPath && !authenticatedClaims && !hasMonitorAccess && !hasInventoryPortalAccess) {
+    if (protectedPath && !authenticatedClaims && !hasMonitorAccess && !inventoryPortalSession) {
       return sendJson(response, 401, {
         message: rawClaimsRevoked ? 'Sesión no válida o revocada' : 'Autenticación requerida',
       });
@@ -1063,7 +1145,7 @@ const server = createServer(async (request, response) => {
         return sendJson(response, 403, { code: 'FINANCE_LOCKED', message: 'Desbloquea la boveda antes de acceder a respaldos, auditoria o administrar usuarios' });
       }
     }
-    const writeRateSub = authenticatedClaims?.sub || (hasInventoryPortalAccess ? `inv-portal:${ipAddress}` : null);
+    const writeRateSub = authenticatedClaims?.sub || (inventoryPortalSession ? `inv-portal:${ipAddress}` : null);
     if (writeRateSub && isUnsafeMethod(request.method)) {
       const sensitive = pathname.startsWith('/api/auth/') || pathname.includes('/backup') || pathname === '/api/upload' || pathname.startsWith('/api/wasender/');
       const retryAfter = rateLimit(`writes:${sensitive ? 'sensitive' : 'general'}:${writeRateSub}`, sensitive ? 30 : 120, 60_000);
@@ -6108,7 +6190,7 @@ const server = createServer(async (request, response) => {
     }
 
     if (inventoryIdMatch && request.method === 'DELETE') {
-      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      if (!requireRole(response, effectiveInventoryClaims, 'admin')) return;
       const partId = Number(inventoryIdMatch[1]);
       const [result] = await pool.execute<ResultSetHeader>(
         "UPDATE inventory_parts SET deleted_at=CURRENT_TIMESTAMP WHERE id=? AND deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM orders WHERE inventory_part_id=inventory_parts.id AND deleted_at IS NULL AND status NOT IN ('Cancelado','Reembolsado'))",
