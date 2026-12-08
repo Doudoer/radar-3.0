@@ -2,8 +2,10 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import {
+  LABEL_MEDIA_OPTIONS,
   LABEL_PRINTER_MODES,
   ThermalLabelPreview,
+  readSavedLabelMedia,
   readSavedPrinterMode,
   renderThermalLabelCanvas,
 } from '../src/components/PrintLabelButton';
@@ -99,6 +101,31 @@ describe('ThermalLabelPreview (62mm Sin QR)', () => {
         ubicacion: 'A-1',
         notes: 'Completo',
       }),
+    ).toBeNull();
+  });
+
+  it('offers the 62 mm roll and the 4x6 MUNBYN ST425 media, defaulting to the roll', () => {
+    expect(LABEL_MEDIA_OPTIONS.map((m) => m.id)).toEqual(['roll62', 'label4x6']);
+    expect(LABEL_MEDIA_OPTIONS[1].title).toContain('4×6');
+    expect(LABEL_MEDIA_OPTIONS[1].subtitle).toContain('ST425');
+    expect(readSavedLabelMedia()).toBe('roll62');
+    expect(
+      renderThermalLabelCanvas(
+        {
+          year: '2019',
+          brand: 'Ford',
+          model: 'F-150',
+          vehicle: '2019 Ford F-150',
+          partType: 'Motor',
+          engineSize: '5.0L',
+          transmissionType: '',
+          vin: '1FTEW1E50KFA12345',
+          ubicacion: 'A-1',
+          notes: 'Completo',
+        },
+        '2019 Ford F-150',
+        'label4x6',
+      ),
     ).toBeNull();
   });
 });

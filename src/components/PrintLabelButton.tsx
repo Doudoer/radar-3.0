@@ -170,6 +170,48 @@ export const ThermalLabelPreview: React.FC<{ data: ThermalLabelData; specOverrid
 
 export type LabelPrinterMode = 'remote' | 'device';
 
+export type LabelMedia = 'roll62' | 'label4x6';
+
+export const LABEL_MEDIA_OPTIONS: ReadonlyArray<{
+  id: LabelMedia;
+  title: string;
+  subtitle: string;
+  icon: string;
+}> = [
+  {
+    id: 'roll62',
+    title: 'Rollo 62 mm',
+    subtitle: 'Brother QL-800 · continuo',
+    icon: 'label',
+  },
+  {
+    id: 'label4x6',
+    title: 'Etiqueta 4×6"',
+    subtitle: 'MUNBYN ST425 · Quick Print',
+    icon: 'receipt',
+  },
+];
+
+const LABEL_MEDIA_STORAGE_KEY = 'radar_label_media';
+
+export const readSavedLabelMedia = (): LabelMedia => {
+  if (typeof window === 'undefined') return 'roll62';
+  try {
+    return window.localStorage.getItem(LABEL_MEDIA_STORAGE_KEY) === 'label4x6' ? 'label4x6' : 'roll62';
+  } catch {
+    return 'roll62';
+  }
+};
+
+export const saveLabelMedia = (media: LabelMedia) => {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(LABEL_MEDIA_STORAGE_KEY, media);
+  } catch {
+    // ignore private browsing quota errors
+  }
+};
+
 export const LABEL_PRINTER_MODES: ReadonlyArray<{
   id: LabelPrinterMode;
   title: string;
@@ -213,13 +255,16 @@ export const savePrinterMode = (mode: LabelPrinterMode) => {
 export const renderThermalLabelCanvas = (
   effectiveSpec: ThermalLabelSpec,
   fallbackTitle?: string,
+  media: LabelMedia = 'roll62',
 ): HTMLCanvasElement | null => {
   if (typeof document === 'undefined') return null;
-  const LABEL_WIDTH = 696;
-  const PADDING_X = 24;
-  const PADDING_Y = 22;
+  const LABEL_WIDTH = media === 'label4x6' ? 812 : 696;
+  const s = LABEL_WIDTH / 696;
+  const px = (value: number) => Math.max(1, Math.round(value * s));
+  const PADDING_X = px(24);
+  const PADDING_Y = px(22);
   const contentWidth = LABEL_WIDTH - PADDING_X * 2;
-  const halfWidth = Math.floor((contentWidth - 24) / 2);
+  const halfWidth = Math.floor((contentWidth - px(24)) / 2);
   const { detailLabel, detailValue } = getSpecMeta(effectiveSpec);
 
   const wrapLines = (ctx: CanvasRenderingContext2D, text: string, maxWidth: number, maxLines: number): string[] => {
@@ -261,7 +306,7 @@ export const renderThermalLabelCanvas = (
 
   const canvas = document.createElement('canvas');
   canvas.width = LABEL_WIDTH;
-  canvas.height = 900;
+  canvas.height = px(900);
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
 
@@ -271,27 +316,27 @@ export const renderThermalLabelCanvas = (
   const ubicDisplay = `FILA / PALETA: ${effectiveSpec.ubicacion || 'SIN ASIGNAR'}`;
   const noteText = effectiveSpec.notes ? `NOTA: ${effectiveSpec.notes}` : 'NOTA: —';
 
-  ctx.font = 'bold 42px Arial, Helvetica, sans-serif';
+  ctx.font = `bold ${px(42)}px Arial, Helvetica, sans-serif`;
   const vehicleLines = wrapLines(ctx, vehicleTitle, contentWidth, 2);
-  ctx.font = 'bold 28px monospace';
+  ctx.font = `bold ${px(28)}px monospace`;
   const vinLines = wrapLines(ctx, `VIN: ${vinDisplay}`, contentWidth, 2);
-  ctx.font = 'bold 24px Arial, Helvetica, sans-serif';
-  const noteLines = wrapLines(ctx, noteText, contentWidth - 24, 3);
+  ctx.font = `bold ${px(24)}px Arial, Helvetica, sans-serif`;
+  const noteLines = wrapLines(ctx, noteText, contentWidth - px(24), 3);
 
   const totalHeight =
     PADDING_Y +
-    vehicleLines.length * 48 +
-    14 +
-    78 +
-    14 +
-    vinLines.length * 36 +
-    14 +
-    58 +
-    16 +
-    Math.max(48, noteLines.length * 30 + 20) +
+    vehicleLines.length * px(48) +
+    px(14) +
+    px(78) +
+    px(14) +
+    vinLines.length * px(36) +
+    px(14) +
+    px(58) +
+    px(16) +
+    Math.max(px(48), noteLines.length * px(30) + px(20)) +
     PADDING_Y;
 
-  canvas.height = Math.max(300, totalHeight);
+  canvas.height = Math.max(px(300), totalHeight);
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
@@ -301,73 +346,86 @@ export const renderThermalLabelCanvas = (
   ctx.textBaseline = 'top';
 
   // 1. Año, Marca, Modelo
-  ctx.font = 'bold 42px Arial, Helvetica, sans-serif';
+  ctx.font = `bold ${px(42)}px Arial, Helvetica, sans-serif`;
   for (const line of vehicleLines) {
     ctx.fillText(line, PADDING_X, y);
-    y += 48;
+    y += px(48);
   }
-  y += 4;
-  ctx.lineWidth = 4;
+  y += px(4);
+  ctx.lineWidth = px(4);
   ctx.beginPath();
   ctx.moveTo(PADDING_X, y);
   ctx.lineTo(LABEL_WIDTH - PADDING_X, y);
   ctx.stroke();
-  y += 14;
+  y += px(14);
 
   // 2. Tipo de pieza + Tamaño Motor / AT-MT
   const specTop = y;
-  const midX = PADDING_X + halfWidth + 12;
-  ctx.font = 'bold 18px Arial, Helvetica, sans-serif';
+  const midX = PADDING_X + halfWidth + px(12);
+  ctx.font = `bold ${px(18)}px Arial, Helvetica, sans-serif`;
   ctx.fillText('TIPO DE PIEZA', PADDING_X, specTop);
-  ctx.fillText(detailLabel, midX + 14, specTop);
+  ctx.fillText(detailLabel, midX + px(14), specTop);
 
-  ctx.font = 'bold 32px Arial, Helvetica, sans-serif';
+  ctx.font = `bold ${px(32)}px Arial, Helvetica, sans-serif`;
   const leftType = wrapLines(ctx, partTypeDisplay, halfWidth, 1)[0] || partTypeDisplay;
   const rightSpec = wrapLines(ctx, detailValue, halfWidth, 1)[0] || detailValue;
-  ctx.fillText(leftType, PADDING_X, specTop + 26);
-  ctx.fillText(rightSpec, midX + 14, specTop + 26);
+  ctx.fillText(leftType, PADDING_X, specTop + px(26));
+  ctx.fillText(rightSpec, midX + px(14), specTop + px(26));
 
-  ctx.lineWidth = 2;
+  ctx.lineWidth = px(2);
   ctx.beginPath();
   ctx.moveTo(midX, specTop);
-  ctx.lineTo(midX, specTop + 66);
+  ctx.lineTo(midX, specTop + px(66));
   ctx.stroke();
 
-  y = specTop + 74;
+  y = specTop + px(74);
   ctx.beginPath();
   ctx.moveTo(PADDING_X, y);
   ctx.lineTo(LABEL_WIDTH - PADDING_X, y);
   ctx.stroke();
-  y += 14;
+  y += px(14);
 
   // 3. VIN
-  ctx.font = 'bold 28px monospace';
+  ctx.font = `bold ${px(28)}px monospace`;
   for (const line of vinLines) {
     ctx.fillText(line, PADDING_X, y);
-    y += 36;
+    y += px(36);
   }
-  y += 10;
+  y += px(10);
 
   // 4. Fila / Paleta (caja negra + texto blanco)
   ctx.fillStyle = '#000000';
-  ctx.fillRect(PADDING_X, y, contentWidth, 54);
+  ctx.fillRect(PADDING_X, y, contentWidth, px(54));
   ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 32px Arial, Helvetica, sans-serif';
-  const locLine = wrapLines(ctx, ubicDisplay, contentWidth - 24, 1)[0] || ubicDisplay;
-  ctx.fillText(locLine, PADDING_X + 14, y + 11);
-  y += 68;
+  ctx.font = `bold ${px(32)}px Arial, Helvetica, sans-serif`;
+  const locLine = wrapLines(ctx, ubicDisplay, contentWidth - px(24), 1)[0] || ubicDisplay;
+  ctx.fillText(locLine, PADDING_X + px(14), y + px(11));
+  y += px(68);
 
   // 5. Nota
-  const noteBoxHeight = Math.max(48, noteLines.length * 30 + 18);
+  const noteBoxHeight = Math.max(px(48), noteLines.length * px(30) + px(18));
   ctx.strokeStyle = '#000000';
-  ctx.lineWidth = 2;
+  ctx.lineWidth = px(2);
   ctx.strokeRect(PADDING_X, y, contentWidth, noteBoxHeight);
   ctx.fillStyle = '#000000';
-  ctx.font = 'bold 24px Arial, Helvetica, sans-serif';
-  let ny = y + 10;
+  ctx.font = `bold ${px(24)}px Arial, Helvetica, sans-serif`;
+  let ny = y + px(10);
   for (const line of noteLines) {
-    ctx.fillText(line, PADDING_X + 12, ny);
-    ny += 30;
+    ctx.fillText(line, PADDING_X + px(12), ny);
+    ny += px(30);
+  }
+
+  if (media === 'label4x6') {
+    // 4x6 in @ 203 dpi = 812 x 1218 px, exact MUNBYN ST425 media
+    const label = document.createElement('canvas');
+    label.width = 812;
+    label.height = 1218;
+    const labelCtx = label.getContext('2d');
+    if (!labelCtx) return canvas;
+    labelCtx.fillStyle = '#ffffff';
+    labelCtx.fillRect(0, 0, label.width, label.height);
+    labelCtx.drawImage(canvas, 0, Math.max(PADDING_Y, Math.round((label.height - canvas.height) / 2)));
+    return label;
   }
 
   return canvas;
@@ -398,6 +456,7 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
   const [printingDevice, setPrintingDevice] = useState(false);
   const [sharingApp, setSharingApp] = useState(false);
   const [printerMode, setPrinterMode] = useState<LabelPrinterMode>(() => readSavedPrinterMode());
+  const [labelMedia, setLabelMedia] = useState<LabelMedia>(() => readSavedLabelMedia());
 
   const baseSpec = useMemo(() => parseThermalLabelSpec(data), [data]);
   const [transOverride, setTransOverride] = useState<string>(baseSpec.transmissionType);
@@ -407,7 +466,9 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
     if (open) {
       setTransOverride(baseSpec.transmissionType);
       setNotesOverride(baseSpec.notes);
-      setPrinterMode(readSavedPrinterMode());
+      const savedMedia = readSavedLabelMedia();
+      setLabelMedia(savedMedia);
+      setPrinterMode(savedMedia === 'label4x6' ? 'device' : readSavedPrinterMode());
     }
   }, [open, baseSpec.transmissionType, baseSpec.notes]);
 
@@ -427,6 +488,21 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
   const selectPrinterMode = (mode: LabelPrinterMode) => {
     setPrinterMode(mode);
     savePrinterMode(mode);
+    if (mode === 'remote' && labelMedia !== 'roll62') {
+      // The remote agent drives the Brother QL-800 continuous 62 mm roll only
+      setLabelMedia('roll62');
+      saveLabelMedia('roll62');
+    }
+  };
+
+  const selectLabelMedia = (media: LabelMedia) => {
+    setLabelMedia(media);
+    saveLabelMedia(media);
+    if (media === 'label4x6' && printerMode === 'remote') {
+      // ST425 media prints through the MUNBYN Print app (Quick Print over Bluetooth)
+      setPrinterMode('device');
+      savePrinterMode('device');
+    }
   };
 
   const buildFinalPayload = (): CreatePrintJobPayload => ({
@@ -444,11 +520,11 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
     if (downloadingPng || typeof document === 'undefined') return;
     setDownloadingPng(true);
     try {
-      const canvas = renderThermalLabelCanvas(effectiveSpec, data.pieza);
+      const canvas = renderThermalLabelCanvas(effectiveSpec, data.pieza, labelMedia);
       if (!canvas) return;
       const link = document.createElement('a');
       link.href = canvas.toDataURL('image/png');
-      link.download = `etiqueta-${buildFileSlug()}.png`;
+      link.download = `etiqueta-${labelMedia === 'label4x6' ? '4x6-' : ''}${buildFileSlug()}.png`;
       document.body.appendChild(link);
       link.click();
       link.remove();
@@ -462,7 +538,7 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
     if (printingDevice || typeof document === 'undefined') return;
     setPrintingDevice(true);
     try {
-      const canvas = renderThermalLabelCanvas(effectiveSpec, data.pieza);
+      const canvas = renderThermalLabelCanvas(effectiveSpec, data.pieza, labelMedia);
       if (!canvas) throw new Error('No se pudo generar la imagen de la etiqueta.');
       const dataUrl = canvas.toDataURL('image/png');
 
@@ -471,7 +547,7 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
       iframe.style.position = 'fixed';
       iframe.style.left = '-9999px';
       iframe.style.top = '0';
-      iframe.style.width = '696px';
+      iframe.style.width = `${canvas.width}px`;
       iframe.style.height = `${Math.max(360, canvas.height)}px`;
       iframe.style.border = '0';
       iframe.style.opacity = '0';
@@ -491,7 +567,20 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
         throw new Error('Tu navegador bloqueó el diálogo de impresión.');
       }
 
-      const heightMm = Math.max(26, Math.round((canvas.height / canvas.width) * 62));
+      const pageCss =
+        labelMedia === 'label4x6'
+          ? `@page { size: 4in 6in; margin: 0; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { width: 4in; background: #ffffff; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    img { display: block; width: 4in; max-width: 100%; height: auto; }`
+          : (() => {
+              const heightMm = Math.max(26, Math.round((canvas.height / canvas.width) * 62));
+              return `@page { size: 62mm ${heightMm}mm; margin: 0; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { width: 62mm; background: #ffffff; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    img { display: block; width: 62mm; max-width: 100%; height: auto; }`;
+            })();
+
       frameDoc.open();
       frameDoc.write(`<!DOCTYPE html>
 <html>
@@ -499,10 +588,7 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
   <meta charset="utf-8" />
   <title>Etiqueta RADAR</title>
   <style>
-    @page { size: 62mm ${heightMm}mm; margin: 0; }
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    html, body { width: 62mm; background: #ffffff; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-    img { display: block; width: 62mm; max-width: 100%; height: auto; }
+    ${pageCss}
   </style>
 </head>
 <body>
@@ -536,17 +622,21 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
     }
   };
 
-  // Shares the exact 62mm PNG label directly to Bluetooth/Wi-Fi printer apps (Brother iPrint&Label, Niimbot, Phomemo, etc.)
+  // Shares the exact label PNG directly to Bluetooth/Wi-Fi printer apps (MUNBYN Print, Brother iPrint&Label, Niimbot, Phomemo, etc.)
   const handleShareToPrinterApp = async () => {
     if (sharingApp || typeof document === 'undefined') return;
     setSharingApp(true);
     try {
-      const canvas = renderThermalLabelCanvas(effectiveSpec, data.pieza);
+      const canvas = renderThermalLabelCanvas(effectiveSpec, data.pieza, labelMedia);
       if (!canvas) return;
       const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
       if (!blob) throw new Error('No se pudo generar el archivo PNG.');
-      const fileName = `etiqueta-${buildFileSlug()}.png`;
+      const fileName = `etiqueta-${labelMedia === 'label4x6' ? '4x6-' : ''}${buildFileSlug()}.png`;
       const file = new File([blob], fileName, { type: 'image/png' });
+      const appHint =
+        labelMedia === 'label4x6'
+          ? 'Ábrela en MUNBYN Print → Quick Print (papel 4×6, 203 dpi).'
+          : 'Ábrela desde la app de tu impresora Bluetooth/Wi-Fi (ej. Brother iPrint&Label).';
 
       const nav = navigator as Navigator & {
         canShare?: (shareData?: ShareData) => boolean;
@@ -571,7 +661,7 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
         }
         toast({
           title: 'Etiqueta descargada (PNG)',
-          message: 'Ábrela desde la app de tu impresora Bluetooth/Wi-Fi (ej. Brother iPrint&Label).',
+          message: appHint,
           tone: 'success',
         });
       }
@@ -615,7 +705,9 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
                 Vista Previa de Etiqueta Térmica
               </h2>
               <p className="text-[11px] text-[var(--text-secondary)]">
-                Rollo continuo 62 mm (696 px · Sin QR · Impresora Remota o del Teléfono)
+                {labelMedia === 'label4x6'
+                  ? 'Etiqueta 4×6" (102×152 mm · 203 dpi · App MUNBYN Print vía Bluetooth)'
+                  : 'Rollo continuo 62 mm (696 px · Sin QR · Impresora Remota o del Teléfono)'}
               </p>
             </div>
           </div>
@@ -635,7 +727,9 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
           <div className="flex items-center justify-between text-[11px] font-mono text-[var(--text-secondary)] max-w-[560px] mx-auto">
             <span className="inline-flex items-center gap-1.5">
               <Icon name="straighten" size={14} />
-              <span>Ancho: 62 mm (696 px)</span>
+              <span>
+                {labelMedia === 'label4x6' ? '4×6": 102×152 mm (812×1218 px)' : 'Ancho: 62 mm (696 px)'}
+              </span>
             </span>
             <span>B/N Térmico Directo</span>
           </div>
@@ -690,6 +784,54 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
             {!isBrowserOnline() && (
               <p className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-700 dark:text-amber-300 leading-snug">
                 Sin conexión: <strong>Impresora del Teléfono</strong> imprime al instante offline. Si eliges <strong>Impresora Remota</strong>, el trabajo quedará en cola y saldrá en la QL-800 al volver internet.
+              </p>
+            )}
+          </div>
+
+          {/* Label media selector (62 mm roll vs 4x6 sheet for the MUNBYN ST425) */}
+          <div className="max-w-[560px] mx-auto rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-3.5 space-y-2.5">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+              Formato de etiqueta
+            </span>
+
+            <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Formato de etiqueta">
+              {LABEL_MEDIA_OPTIONS.map((option) => {
+                const isSelected = labelMedia === option.id;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={isSelected}
+                    onClick={() => selectLabelMedia(option.id)}
+                    className={`rounded-xl border p-2.5 text-left transition-all cursor-pointer flex items-start gap-2 ${
+                      isSelected
+                        ? 'border-[var(--brand-solid)] bg-[var(--brand-soft)] ring-1 ring-[var(--brand-solid)]/35'
+                        : 'border-[var(--border-color)] bg-[var(--bg-primary)] hover:border-[var(--border-hover)]'
+                    }`}
+                  >
+                    <Icon
+                      name={option.icon}
+                      size={18}
+                      className={isSelected ? 'text-[var(--brand)] shrink-0 mt-0.5' : 'text-[var(--text-secondary)] shrink-0 mt-0.5'}
+                    />
+                    <span className="min-w-0">
+                      <span className="block text-xs font-black text-[var(--text-heading)] leading-tight">
+                        {option.title}
+                      </span>
+                      <span className="block text-[10.5px] text-[var(--text-secondary)] mt-0.5 leading-tight">
+                        {option.subtitle}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {labelMedia === 'label4x6' && (
+              <p className="rounded-xl border border-cyan-500/35 bg-cyan-500/10 px-2.5 py-1.5 text-[11px] text-cyan-700 dark:text-cyan-300 leading-snug">
+                La ST425 no aparece en AirPrint: comparte el PNG con <strong>MUNBYN Print</strong> y usa
+                <strong> Quick Print</strong> con papel 4×6 · 203 dpi.
               </p>
             )}
           </div>
@@ -753,6 +895,28 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
                 <Icon name={isSending ? 'sync' : 'print'} size={18} className={isSending ? 'animate-spin' : ''} />
                 <span>{isSending ? 'Enviando a cola…' : confirmLabel}</span>
               </button>
+            ) : labelMedia === 'label4x6' ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => { void handleShareToPrinterApp(); }}
+                  disabled={sharingApp}
+                  className="flex-1 min-w-[200px] h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--brand-solid)] px-4 text-xs sm:text-sm font-bold !text-white transition-colors hover:bg-[var(--brand-hover)] disabled:opacity-50 cursor-pointer"
+                >
+                  <Icon name={sharingApp ? 'sync' : 'share'} size={18} className={sharingApp ? 'animate-spin' : ''} />
+                  <span>{sharingApp ? 'Compartiendo…' : 'Compartir con MUNBYN Print'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { void handlePrintOnPhone(); }}
+                  disabled={printingDevice}
+                  title="Diálogo de impresión del sistema (requiere la ST425 agregada por USB en el Mac)"
+                  className="h-11 inline-flex items-center justify-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/12 px-3.5 text-xs font-bold text-cyan-700 dark:text-cyan-300 hover:bg-cyan-500/20 disabled:opacity-50 cursor-pointer"
+                >
+                  <Icon name={printingDevice ? 'sync' : 'print'} size={16} className={printingDevice ? 'animate-spin' : ''} />
+                  <span>Sistema</span>
+                </button>
+              </>
             ) : (
               <>
                 <button
