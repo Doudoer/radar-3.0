@@ -5,10 +5,7 @@ import { MAKE_MODEL_MAP } from '../data/vehicleData';
 import { filterInventory, inventoryCsv } from '../utils/inventoryExport';
 import { useFeedback } from './FeedbackProvider';
 import { LabelPreviewModal, PrintQueueModal } from './PrintLabelButton';
-import {
-  buildInventoryPrintPayload,
-  type CreatePrintJobPayload,
-} from '../services/printJobsApi';
+import { buildInventoryPrintPayload } from '../services/printJobsApi';
 import { InventoryPrintModal } from './InventoryPrintModal';
 import {
   formatInventoryDisplayId,
@@ -100,7 +97,6 @@ export const InventoryMobileApp: React.FC<InventoryMobileAppProps> = ({
   // Modals / Bottom sheets
   const [detailItem, setDetailItem] = useState<InventoryPart | null>(null);
   const [labelPreviewItem, setLabelPreviewItem] = useState<InventoryPart | null>(null);
-  const [isSendingPrint, setIsSendingPrint] = useState(false);
   const [isQueueOpen, setIsQueueOpen] = useState(false);
   const [statusConfirmItem, setStatusConfirmItem] = useState<{ item: InventoryPart; nextStatus: 'vendido' | 'disponible' } | null>(null);
   const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
@@ -479,31 +475,6 @@ export const InventoryMobileApp: React.FC<InventoryMobileAppProps> = ({
       });
     } finally {
       setIsUpdatingStatus(false);
-    }
-  };
-
-  // Print from LabelPreviewModal (remota online o en cola offline)
-  const handleConfirmLabelPrint = async (finalPayload: CreatePrintJobPayload) => {
-    if (isSendingPrint) return;
-    setIsSendingPrint(true);
-    try {
-      const { job, queued } = await offlineInventoryStore.enqueueRemotePrintJob(finalPayload);
-      toast({
-        title: queued ? 'Impresión remota en cola offline' : 'Etiqueta enviada a impresora',
-        message: queued
-          ? 'Se enviará a la Brother QL-800 al recuperar señal. También puedes imprimir ahora desde tu teléfono.'
-          : `Trabajo #${job?.id} en cola (Brother QL-800).`,
-        tone: queued ? 'info' : 'success',
-      });
-      setLabelPreviewItem(null);
-    } catch (err) {
-      toast({
-        title: 'Error al imprimir etiqueta',
-        message: err instanceof Error ? err.message : 'Verifica la conexión.',
-        tone: 'error',
-      });
-    } finally {
-      setIsSendingPrint(false);
     }
   };
 
@@ -1661,15 +1632,12 @@ export const InventoryMobileApp: React.FC<InventoryMobileAppProps> = ({
         </div>
       )}
 
-      {/* 8. Thermal Label Preview Modal (62mm Sin QR) */}
+      {/* 8. Thermal Label Preview Modal (MUNBYN ST425 · 4×6 → MUNBYN Print) */}
       {labelPreviewItem && (
         <LabelPreviewModal
           open={Boolean(labelPreviewItem)}
           onClose={() => setLabelPreviewItem(null)}
           data={buildInventoryPrintPayload(labelPreviewItem)}
-          isSending={isSendingPrint}
-          onConfirmPrint={handleConfirmLabelPrint}
-          onOpenQueue={() => setIsQueueOpen(true)}
         />
       )}
 

@@ -6,7 +6,6 @@ import { useDialogAccessibility } from '../hooks/useDialogAccessibility';
 import {
   parseThermalLabelSpec,
   printJobsApi,
-  serializeThermalLabelSpec,
   type CreatePrintJobPayload,
   type PrinterConfigStatus,
   type PrintJob,
@@ -14,7 +13,6 @@ import {
   type PrintJobStatus,
   type ThermalLabelSpec,
 } from '../services/printJobsApi';
-import { isBrowserOnline, offlineInventoryStore } from '../services/offlineInventoryStore';
 
 export interface PrintLabelButtonProps {
   payload: CreatePrintJobPayload;
@@ -168,97 +166,16 @@ export const ThermalLabelPreview: React.FC<{ data: ThermalLabelData; specOverrid
   );
 };
 
-export type LabelPrinterMode = 'remote' | 'device';
-
-export type LabelMedia = 'roll62' | 'label4x6';
-
-export const LABEL_MEDIA_OPTIONS: ReadonlyArray<{
-  id: LabelMedia;
-  title: string;
-  subtitle: string;
-  icon: string;
-}> = [
-  {
-    id: 'roll62',
-    title: 'Rollo 62 mm',
-    subtitle: 'Brother QL-800 · continuo',
-    icon: 'label',
-  },
-  {
-    id: 'label4x6',
-    title: 'Etiqueta 4×6"',
-    subtitle: 'MUNBYN ST425 · Quick Print',
-    icon: 'receipt',
-  },
-];
-
-const LABEL_MEDIA_STORAGE_KEY = 'radar_label_media';
-
-export const readSavedLabelMedia = (): LabelMedia => {
-  if (typeof window === 'undefined') return 'roll62';
-  try {
-    return window.localStorage.getItem(LABEL_MEDIA_STORAGE_KEY) === 'label4x6' ? 'label4x6' : 'roll62';
-  } catch {
-    return 'roll62';
-  }
-};
-
-export const saveLabelMedia = (media: LabelMedia) => {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(LABEL_MEDIA_STORAGE_KEY, media);
-  } catch {
-    // ignore private browsing quota errors
-  }
-};
-
-export const LABEL_PRINTER_MODES: ReadonlyArray<{
-  id: LabelPrinterMode;
-  title: string;
-  subtitle: string;
-  icon: string;
-}> = [
-  {
-    id: 'remote',
-    title: 'Impresora Remota',
-    subtitle: 'Brother QL-800 configurada',
-    icon: 'print',
-  },
-  {
-    id: 'device',
-    title: 'Impresora del Teléfono',
-    subtitle: 'AirPrint · Android · Wi-Fi / BT',
-    icon: 'smartphone',
-  },
-];
-
-const PRINTER_MODE_STORAGE_KEY = 'radar_label_printer_mode';
-
-export const readSavedPrinterMode = (): LabelPrinterMode => {
-  if (typeof window === 'undefined') return 'remote';
-  try {
-    return window.localStorage.getItem(PRINTER_MODE_STORAGE_KEY) === 'device' ? 'device' : 'remote';
-  } catch {
-    return 'remote';
-  }
-};
-
-export const savePrinterMode = (mode: LabelPrinterMode) => {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(PRINTER_MODE_STORAGE_KEY, mode);
-  } catch {
-    // ignore private browsing quota errors
-  }
-};
+// 4x6 in @ 203 dpi = 812 x 1218 px, exact MUNBYN ST425 media
+const LABEL_4X6_WIDTH = 812;
+const LABEL_4X6_HEIGHT = 1218;
 
 export const renderThermalLabelCanvas = (
   effectiveSpec: ThermalLabelSpec,
   fallbackTitle?: string,
-  media: LabelMedia = 'roll62',
 ): HTMLCanvasElement | null => {
   if (typeof document === 'undefined') return null;
-  const LABEL_WIDTH = media === 'label4x6' ? 812 : 696;
+  const LABEL_WIDTH = LABEL_4X6_WIDTH;
   const s = LABEL_WIDTH / 696;
   const px = (value: number) => Math.max(1, Math.round(value * s));
   const PADDING_X = px(24);
@@ -415,48 +332,28 @@ export const renderThermalLabelCanvas = (
     ny += px(30);
   }
 
-  if (media === 'label4x6') {
-    // 4x6 in @ 203 dpi = 812 x 1218 px, exact MUNBYN ST425 media
-    const label = document.createElement('canvas');
-    label.width = 812;
-    label.height = 1218;
-    const labelCtx = label.getContext('2d');
-    if (!labelCtx) return canvas;
-    labelCtx.fillStyle = '#ffffff';
-    labelCtx.fillRect(0, 0, label.width, label.height);
-    labelCtx.drawImage(canvas, 0, Math.max(PADDING_Y, Math.round((label.height - canvas.height) / 2)));
-    return label;
-  }
-
-  return canvas;
+  const label = document.createElement('canvas');
+  label.width = LABEL_4X6_WIDTH;
+  label.height = LABEL_4X6_HEIGHT;
+  const labelCtx = label.getContext('2d');
+  if (!labelCtx) return canvas;
+  labelCtx.fillStyle = '#ffffff';
+  labelCtx.fillRect(0, 0, label.width, label.height);
+  labelCtx.drawImage(canvas, 0, Math.max(PADDING_Y, Math.round((label.height - canvas.height) / 2)));
+  return label;
 };
 
 interface LabelPreviewModalProps {
   open: boolean;
   onClose: () => void;
   data: ThermalLabelData;
-  onConfirmPrint?: (finalPayload: CreatePrintJobPayload) => Promise<void> | void;
-  isSending?: boolean;
-  onOpenQueue?: () => void;
-  confirmLabel?: string;
 }
 
-export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
-  open,
-  onClose,
-  data,
-  onConfirmPrint,
-  isSending = false,
-  onOpenQueue,
-  confirmLabel = 'Imprimir en Remota (QL-800)',
-}) => {
+export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({ open, onClose, data }) => {
   const { toast } = useFeedback();
   const dialogRef = useRef<HTMLDivElement>(null);
   const [downloadingPng, setDownloadingPng] = useState(false);
-  const [printingDevice, setPrintingDevice] = useState(false);
   const [sharingApp, setSharingApp] = useState(false);
-  const [printerMode, setPrinterMode] = useState<LabelPrinterMode>(() => readSavedPrinterMode());
-  const [labelMedia, setLabelMedia] = useState<LabelMedia>(() => readSavedLabelMedia());
 
   const baseSpec = useMemo(() => parseThermalLabelSpec(data), [data]);
   const [transOverride, setTransOverride] = useState<string>(baseSpec.transmissionType);
@@ -466,9 +363,6 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
     if (open) {
       setTransOverride(baseSpec.transmissionType);
       setNotesOverride(baseSpec.notes);
-      const savedMedia = readSavedLabelMedia();
-      setLabelMedia(savedMedia);
-      setPrinterMode(savedMedia === 'label4x6' ? 'device' : readSavedPrinterMode());
     }
   }, [open, baseSpec.transmissionType, baseSpec.notes]);
 
@@ -485,34 +379,6 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
 
   useDialogAccessibility({ open, dialogRef, onEscape: onClose });
 
-  const selectPrinterMode = (mode: LabelPrinterMode) => {
-    setPrinterMode(mode);
-    savePrinterMode(mode);
-    if (mode === 'remote' && labelMedia !== 'roll62') {
-      // The remote agent drives the Brother QL-800 continuous 62 mm roll only
-      setLabelMedia('roll62');
-      saveLabelMedia('roll62');
-    }
-  };
-
-  const selectLabelMedia = (media: LabelMedia) => {
-    setLabelMedia(media);
-    saveLabelMedia(media);
-    if (media === 'label4x6' && printerMode === 'remote') {
-      // ST425 media prints through the MUNBYN Print app (Quick Print over Bluetooth)
-      setPrinterMode('device');
-      savePrinterMode('device');
-    }
-  };
-
-  const buildFinalPayload = (): CreatePrintJobPayload => ({
-    order_id: data.order_id ?? null,
-    pieza: data.pieza,
-    vin: effectiveSpec.vin || null,
-    ubicacion: effectiveSpec.ubicacion || null,
-    qr_data: serializeThermalLabelSpec(effectiveSpec),
-  });
-
   const buildFileSlug = () =>
     (effectiveSpec.ubicacion || effectiveSpec.vehicle || 'etiqueta').replace(/[^a-zA-Z0-9_-]+/g, '-');
 
@@ -520,11 +386,11 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
     if (downloadingPng || typeof document === 'undefined') return;
     setDownloadingPng(true);
     try {
-      const canvas = renderThermalLabelCanvas(effectiveSpec, data.pieza, labelMedia);
+      const canvas = renderThermalLabelCanvas(effectiveSpec, data.pieza);
       if (!canvas) return;
       const link = document.createElement('a');
       link.href = canvas.toDataURL('image/png');
-      link.download = `etiqueta-${labelMedia === 'label4x6' ? '4x6-' : ''}${buildFileSlug()}.png`;
+      link.download = `etiqueta-4x6-${buildFileSlug()}.png`;
       document.body.appendChild(link);
       link.click();
       link.remove();
@@ -533,110 +399,18 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
     }
   };
 
-  // Opens native phone / OS printer selector (AirPrint on iOS, Android Print Service, Wi-Fi/USB on desktop)
-  const handlePrintOnPhone = async () => {
-    if (printingDevice || typeof document === 'undefined') return;
-    setPrintingDevice(true);
-    try {
-      const canvas = renderThermalLabelCanvas(effectiveSpec, data.pieza, labelMedia);
-      if (!canvas) throw new Error('No se pudo generar la imagen de la etiqueta.');
-      const dataUrl = canvas.toDataURL('image/png');
-
-      const iframe = document.createElement('iframe');
-      iframe.setAttribute('aria-hidden', 'true');
-      iframe.style.position = 'fixed';
-      iframe.style.left = '-9999px';
-      iframe.style.top = '0';
-      iframe.style.width = `${canvas.width}px`;
-      iframe.style.height = `${Math.max(360, canvas.height)}px`;
-      iframe.style.border = '0';
-      iframe.style.opacity = '0';
-      iframe.style.pointerEvents = 'none';
-      document.body.appendChild(iframe);
-
-      const cleanup = () => {
-        window.setTimeout(() => {
-          iframe.remove();
-        }, 500);
-      };
-
-      const frameWin = iframe.contentWindow;
-      const frameDoc = frameWin?.document;
-      if (!frameWin || !frameDoc) {
-        iframe.remove();
-        throw new Error('Tu navegador bloqueó el diálogo de impresión.');
-      }
-
-      const pageCss =
-        labelMedia === 'label4x6'
-          ? `@page { size: 4in 6in; margin: 0; }
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    html, body { width: 4in; background: #ffffff; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-    img { display: block; width: 4in; max-width: 100%; height: auto; }`
-          : (() => {
-              const heightMm = Math.max(26, Math.round((canvas.height / canvas.width) * 62));
-              return `@page { size: 62mm ${heightMm}mm; margin: 0; }
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    html, body { width: 62mm; background: #ffffff; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-    img { display: block; width: 62mm; max-width: 100%; height: auto; }`;
-            })();
-
-      frameDoc.open();
-      frameDoc.write(`<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8" />
-  <title>Etiqueta RADAR</title>
-  <style>
-    ${pageCss}
-  </style>
-</head>
-<body>
-  <img id="radar-print-label" src="${dataUrl}" alt="Etiqueta RADAR" />
-</body>
-</html>`);
-      frameDoc.close();
-
-      await new Promise<void>((resolve) => {
-        const img = frameDoc.getElementById('radar-print-label') as HTMLImageElement | null;
-        if (!img || img.complete) {
-          resolve();
-          return;
-        }
-        img.onload = () => resolve();
-        img.onerror = () => resolve();
-      });
-
-      frameWin.onafterprint = cleanup;
-      window.setTimeout(cleanup, 60_000);
-      frameWin.focus();
-      frameWin.print();
-    } catch (error) {
-      toast({
-        title: 'No se pudo abrir la impresora del dispositivo',
-        message: error instanceof Error ? error.message : 'Intenta descargar el PNG o compartirlo a la app de tu impresora.',
-        tone: 'error',
-      });
-    } finally {
-      setPrintingDevice(false);
-    }
-  };
-
-  // Shares the exact label PNG directly to Bluetooth/Wi-Fi printer apps (MUNBYN Print, Brother iPrint&Label, Niimbot, Phomemo, etc.)
+  // Shares the exact 4x6 label PNG to the MUNBYN Print app over Bluetooth (Quick Print, 203 dpi)
   const handleShareToPrinterApp = async () => {
     if (sharingApp || typeof document === 'undefined') return;
     setSharingApp(true);
     try {
-      const canvas = renderThermalLabelCanvas(effectiveSpec, data.pieza, labelMedia);
-      if (!canvas) return;
+      const canvas = renderThermalLabelCanvas(effectiveSpec, data.pieza);
+      if (!canvas) throw new Error('No se pudo generar la imagen de la etiqueta.');
       const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
       if (!blob) throw new Error('No se pudo generar el archivo PNG.');
-      const fileName = `etiqueta-${labelMedia === 'label4x6' ? '4x6-' : ''}${buildFileSlug()}.png`;
+      const fileName = `etiqueta-4x6-${buildFileSlug()}.png`;
       const file = new File([blob], fileName, { type: 'image/png' });
-      const appHint =
-        labelMedia === 'label4x6'
-          ? 'Ábrela en MUNBYN Print → Quick Print (papel 4×6, 203 dpi).'
-          : 'Ábrela desde la app de tu impresora Bluetooth/Wi-Fi (ej. Brother iPrint&Label).';
+      const appHint = 'Ábrela en MUNBYN Print → Quick Print (papel 4×6, 203 dpi).';
 
       const nav = navigator as Navigator & {
         canShare?: (shareData?: ShareData) => boolean;
@@ -647,7 +421,7 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
           files: [file],
         });
       } else {
-        // Clean fallback: download PNG so the user can open it in their printer app
+        // Clean fallback: download PNG so the user can open it in the MUNBYN Print app
         const url = URL.createObjectURL(blob);
         try {
           const link = document.createElement('a');
@@ -669,7 +443,7 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
       if (error instanceof Error && error.name === 'AbortError') return;
       toast({
         title: 'No se pudo compartir la etiqueta',
-        message: error instanceof Error ? error.message : 'Usa "Descargar PNG" para abrirla en tu impresora.',
+        message: error instanceof Error ? error.message : 'Usa "PNG" para abrirla en MUNBYN Print.',
         tone: 'error',
       });
     } finally {
@@ -705,9 +479,7 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
                 Vista Previa de Etiqueta Térmica
               </h2>
               <p className="text-[11px] text-[var(--text-secondary)]">
-                {labelMedia === 'label4x6'
-                  ? 'Etiqueta 4×6" (102×152 mm · 203 dpi · App MUNBYN Print vía Bluetooth)'
-                  : 'Rollo continuo 62 mm (696 px · Sin QR · Impresora Remota o del Teléfono)'}
+                Etiqueta 4×6" (102×152 mm · 203 dpi · App MUNBYN Print vía Bluetooth)
               </p>
             </div>
           </div>
@@ -727,113 +499,33 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
           <div className="flex items-center justify-between text-[11px] font-mono text-[var(--text-secondary)] max-w-[560px] mx-auto">
             <span className="inline-flex items-center gap-1.5">
               <Icon name="straighten" size={14} />
-              <span>
-                {labelMedia === 'label4x6' ? '4×6": 102×152 mm (812×1218 px)' : 'Ancho: 62 mm (696 px)'}
-              </span>
+              <span>4×6": 102×152 mm (812×1218 px)</span>
             </span>
             <span>B/N Térmico Directo</span>
           </div>
 
           <ThermalLabelPreview data={data} specOverride={effectiveSpec} />
 
-          {/* Printer Destination Selector (Remote QL-800 vs Phone / Device Printer) */}
-          <div className="max-w-[560px] mx-auto rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-3.5 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-                Seleccionar impresora
+          {/* Fixed destination: MUNBYN ST425 via the MUNBYN Print app */}
+          <div className="max-w-[560px] mx-auto rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-3.5 space-y-2">
+            <div className="flex items-center gap-2.5">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[var(--brand-solid)]/40 bg-[var(--brand-soft)] text-[var(--brand)]">
+                <Icon name="print" size={18} />
               </span>
-              <span className="text-[10.5px] font-semibold text-[var(--text-muted)]">
-                Se recuerda en este dispositivo
-              </span>
+              <div className="min-w-0">
+                <p className="text-xs font-black text-[var(--text-heading)] leading-tight">
+                  MUNBYN ST425
+                </p>
+                <p className="mt-0.5 text-[10.5px] text-[var(--text-secondary)] leading-tight">
+                  Etiqueta 4×6" · Bluetooth · App MUNBYN Print
+                </p>
+              </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Destino de impresión">
-              {LABEL_PRINTER_MODES.map((option) => {
-                const isSelected = printerMode === option.id;
-                return (
-                  <button
-                    key={option.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={isSelected}
-                    onClick={() => selectPrinterMode(option.id)}
-                    className={`rounded-xl border p-2.5 text-left transition-all cursor-pointer flex items-start gap-2 ${
-                      isSelected
-                        ? 'border-[var(--brand-solid)] bg-[var(--brand-soft)] ring-1 ring-[var(--brand-solid)]/35'
-                        : 'border-[var(--border-color)] bg-[var(--bg-primary)] hover:border-[var(--border-hover)]'
-                    }`}
-                  >
-                    <Icon
-                      name={option.icon}
-                      size={18}
-                      className={isSelected ? 'text-[var(--brand)] shrink-0 mt-0.5' : 'text-[var(--text-secondary)] shrink-0 mt-0.5'}
-                    />
-                    <span className="min-w-0">
-                      <span className="block text-xs font-black text-[var(--text-heading)] leading-tight">
-                        {option.title}
-                      </span>
-                      <span className="block text-[10.5px] text-[var(--text-secondary)] mt-0.5 leading-tight">
-                        {option.subtitle}
-                      </span>
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {!isBrowserOnline() && (
-              <p className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-700 dark:text-amber-300 leading-snug">
-                Sin conexión: <strong>Impresora del Teléfono</strong> imprime al instante offline. Si eliges <strong>Impresora Remota</strong>, el trabajo quedará en cola y saldrá en la QL-800 al volver internet.
-              </p>
-            )}
-          </div>
-
-          {/* Label media selector (62 mm roll vs 4x6 sheet for the MUNBYN ST425) */}
-          <div className="max-w-[560px] mx-auto rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-3.5 space-y-2.5">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-              Formato de etiqueta
-            </span>
-
-            <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Formato de etiqueta">
-              {LABEL_MEDIA_OPTIONS.map((option) => {
-                const isSelected = labelMedia === option.id;
-                return (
-                  <button
-                    key={option.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={isSelected}
-                    onClick={() => selectLabelMedia(option.id)}
-                    className={`rounded-xl border p-2.5 text-left transition-all cursor-pointer flex items-start gap-2 ${
-                      isSelected
-                        ? 'border-[var(--brand-solid)] bg-[var(--brand-soft)] ring-1 ring-[var(--brand-solid)]/35'
-                        : 'border-[var(--border-color)] bg-[var(--bg-primary)] hover:border-[var(--border-hover)]'
-                    }`}
-                  >
-                    <Icon
-                      name={option.icon}
-                      size={18}
-                      className={isSelected ? 'text-[var(--brand)] shrink-0 mt-0.5' : 'text-[var(--text-secondary)] shrink-0 mt-0.5'}
-                    />
-                    <span className="min-w-0">
-                      <span className="block text-xs font-black text-[var(--text-heading)] leading-tight">
-                        {option.title}
-                      </span>
-                      <span className="block text-[10.5px] text-[var(--text-secondary)] mt-0.5 leading-tight">
-                        {option.subtitle}
-                      </span>
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {labelMedia === 'label4x6' && (
-              <p className="rounded-xl border border-cyan-500/35 bg-cyan-500/10 px-2.5 py-1.5 text-[11px] text-cyan-700 dark:text-cyan-300 leading-snug">
-                La ST425 no aparece en AirPrint: comparte el PNG con <strong>MUNBYN Print</strong> y usa
-                <strong> Quick Print</strong> con papel 4×6 · 203 dpi.
-              </p>
-            )}
+            <p className="rounded-xl border border-cyan-500/35 bg-cyan-500/10 px-2.5 py-1.5 text-[11px] text-cyan-700 dark:text-cyan-300 leading-snug">
+              Pulsa <strong>Enviar a MUNBYN Print</strong>: la imagen se abre en el menú de compartir,
+              elige <strong>MUNBYN Print</strong> y toca <strong>Quick Print</strong> (papel 4×6 · 203 dpi).
+            </p>
           </div>
 
           {/* Quick adjustments before printing (AT/MT for Transmission & Note) */}
@@ -884,91 +576,27 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({
         {/* Footer Actions */}
         <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-card)] px-4 py-3 pb-[calc(0.875rem+env(safe-area-inset-bottom))] sm:px-5 space-y-2.5">
           {/* Primary print action row */}
-          <div className="flex flex-wrap items-center gap-2">
-            {printerMode === 'remote' && onConfirmPrint ? (
-              <button
-                type="button"
-                onClick={() => { void onConfirmPrint(buildFinalPayload()); }}
-                disabled={isSending}
-                className="flex-1 min-w-[200px] h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--brand-solid)] px-4 text-xs sm:text-sm font-bold !text-white transition-colors hover:bg-[var(--brand-hover)] disabled:opacity-50 cursor-pointer"
-              >
-                <Icon name={isSending ? 'sync' : 'print'} size={18} className={isSending ? 'animate-spin' : ''} />
-                <span>{isSending ? 'Enviando a cola…' : confirmLabel}</span>
-              </button>
-            ) : labelMedia === 'label4x6' ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => { void handleShareToPrinterApp(); }}
-                  disabled={sharingApp}
-                  className="flex-1 min-w-[200px] h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--brand-solid)] px-4 text-xs sm:text-sm font-bold !text-white transition-colors hover:bg-[var(--brand-hover)] disabled:opacity-50 cursor-pointer"
-                >
-                  <Icon name={sharingApp ? 'sync' : 'share'} size={18} className={sharingApp ? 'animate-spin' : ''} />
-                  <span>{sharingApp ? 'Compartiendo…' : 'Compartir con MUNBYN Print'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => { void handlePrintOnPhone(); }}
-                  disabled={printingDevice}
-                  title="Diálogo de impresión del sistema (requiere la ST425 agregada por USB en el Mac)"
-                  className="h-11 inline-flex items-center justify-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/12 px-3.5 text-xs font-bold text-cyan-700 dark:text-cyan-300 hover:bg-cyan-500/20 disabled:opacity-50 cursor-pointer"
-                >
-                  <Icon name={printingDevice ? 'sync' : 'print'} size={16} className={printingDevice ? 'animate-spin' : ''} />
-                  <span>Sistema</span>
-                </button>
-              </>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  onClick={() => { void handlePrintOnPhone(); }}
-                  disabled={printingDevice}
-                  className="flex-1 min-w-[180px] h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--brand-solid)] px-4 text-xs sm:text-sm font-bold !text-white transition-colors hover:bg-[var(--brand-hover)] disabled:opacity-50 cursor-pointer"
-                >
-                  <Icon name={printingDevice ? 'sync' : 'print'} size={18} className={printingDevice ? 'animate-spin' : ''} />
-                  <span>{printingDevice ? 'Abriendo impresoras…' : 'Elegir impresora del teléfono'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => { void handleShareToPrinterApp(); }}
-                  disabled={sharingApp}
-                  title="Enviar imagen 62mm a app de impresora Bluetooth / Wi-Fi (ej. Brother iPrint&Label)"
-                  className="h-11 inline-flex items-center justify-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/12 px-3.5 text-xs font-bold text-cyan-700 dark:text-cyan-300 hover:bg-cyan-500/20 disabled:opacity-50 cursor-pointer"
-                >
-                  <Icon name={sharingApp ? 'sync' : 'share'} size={16} className={sharingApp ? 'animate-spin' : ''} />
-                  <span>App / BT</span>
-                </button>
-              </>
-            )}
-          </div>
+          <button
+            type="button"
+            onClick={() => { void handleShareToPrinterApp(); }}
+            disabled={sharingApp}
+            className="w-full h-12 inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--brand-solid)] px-4 text-sm font-bold !text-white transition-colors hover:bg-[var(--brand-hover)] disabled:opacity-50 cursor-pointer"
+          >
+            <Icon name={sharingApp ? 'sync' : 'share'} size={19} className={sharingApp ? 'animate-spin' : ''} />
+            <span>{sharingApp ? 'Enviando a MUNBYN Print…' : 'Enviar a MUNBYN Print'}</span>
+          </button>
 
           {/* Secondary utility row */}
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => { void handleDownloadPng(); }}
-                disabled={downloadingPng}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-card-subtle)] px-3 py-1.5 text-xs font-bold text-[var(--text-primary)] transition-colors hover:border-[var(--border-hover)] cursor-pointer disabled:opacity-50"
-              >
-                <Icon name={downloadingPng ? 'sync' : 'download'} size={15} className={downloadingPng ? 'animate-spin' : ''} />
-                <span>PNG</span>
-              </button>
-
-              {onOpenQueue && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    onOpenQueue();
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-card-subtle)] px-3 py-1.5 text-xs font-bold text-[var(--text-secondary)] transition-colors hover:border-[var(--border-hover)] hover:text-[var(--text-primary)] cursor-pointer"
-                >
-                  <Icon name="queue" size={15} />
-                  <span>Cola remota</span>
-                </button>
-              )}
-            </div>
+            <button
+              type="button"
+              onClick={() => { void handleDownloadPng(); }}
+              disabled={downloadingPng}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-card-subtle)] px-3 py-1.5 text-xs font-bold text-[var(--text-primary)] transition-colors hover:border-[var(--border-hover)] cursor-pointer disabled:opacity-50"
+            >
+              <Icon name={downloadingPng ? 'sync' : 'download'} size={15} className={downloadingPng ? 'animate-spin' : ''} />
+              <span>Descargar PNG</span>
+            </button>
 
             <button
               type="button"
@@ -1356,18 +984,6 @@ export const PrintQueueModal: React.FC<PrintQueueModalProps> = ({
             order_code: previewJob.order_code,
             job_id: previewJob.id,
           }}
-          isSending={reprintingId === previewJob.id}
-          confirmLabel="Reimprimir en Brother QL-800"
-          onConfirmPrint={async (finalPayload) => {
-            const target = previewJob;
-            await handleReprint({
-              ...target,
-              vin: finalPayload.vin ?? target.vin,
-              ubicacion: finalPayload.ubicacion ?? target.ubicacion,
-              qr_data: finalPayload.qr_data ?? target.qr_data,
-            });
-            setPreviewJob(null);
-          }}
         />
       )}
     </div>,
@@ -1383,39 +999,12 @@ export const PrintLabelButton: React.FC<PrintLabelButtonProps> = ({
   className = '',
   onQueued,
 }) => {
-  const { toast } = useFeedback();
-  const [isSending, setIsSending] = useState(false);
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
   const [isQueueOpen, setIsQueueOpen] = useState(false);
 
   const handleOpenPreview = (event: React.MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
     setIsPreviewOpen(true);
-  };
-
-  const handleConfirmPrint = async (finalPayload: CreatePrintJobPayload) => {
-    if (isSending) return;
-    setIsSending(true);
-    try {
-      const { job, queued } = await offlineInventoryStore.enqueueRemotePrintJob(finalPayload);
-      toast({
-        title: queued ? 'Impresión remota en cola offline' : 'Etiqueta enviada a la impresora',
-        message: queued
-          ? 'Se enviará a la Brother QL-800 al recuperar señal. También puedes imprimir desde tu teléfono.'
-          : `Trabajo #${job?.id} en cola para Brother QL-800.`,
-        tone: queued ? 'info' : 'success',
-      });
-      if (job) onQueued?.(job);
-      setIsPreviewOpen(false);
-    } catch (error) {
-      toast({
-        title: 'No se pudo imprimir la etiqueta',
-        message: error instanceof Error ? error.message : 'Verifica la conexión con el servidor.',
-        tone: 'error',
-      });
-    } finally {
-      setIsSending(false);
-    }
   };
 
   const handleOpenQueue = (event: React.MouseEvent<HTMLButtonElement>) => {
@@ -1428,9 +1017,6 @@ export const PrintLabelButton: React.FC<PrintLabelButtonProps> = ({
       open={isPreviewOpen}
       onClose={() => setIsPreviewOpen(false)}
       data={payload}
-      isSending={isSending}
-      onConfirmPrint={handleConfirmPrint}
-      onOpenQueue={showQueueTrigger ? () => setIsQueueOpen(true) : undefined}
     />
   );
 
@@ -1440,12 +1026,11 @@ export const PrintLabelButton: React.FC<PrintLabelButtonProps> = ({
         <button
           type="button"
           onClick={handleOpenPreview}
-          disabled={isSending}
-          aria-label="Ver vista previa e imprimir etiqueta térmica Brother QL-800"
-          title="Vista previa e imprimir etiqueta térmica (Brother QL-800)"
+          aria-label="Ver vista previa y enviar etiqueta a MUNBYN Print"
+          title="Vista previa y envío a MUNBYN Print (ST425 · 4×6)"
           className={`inline-flex items-center justify-center rounded-lg border border-[var(--border-color)] bg-[var(--bg-card-subtle)] p-1.5 text-[var(--brand)] transition-colors hover:border-[var(--border-hover)] hover:bg-[var(--brand-soft)] cursor-pointer disabled:opacity-50 ${className}`}
         >
-          <Icon name={isSending ? 'sync' : 'print'} size={16} className={isSending ? 'animate-spin' : ''} />
+          <Icon name="print" size={16} />
         </button>
         {previewModal}
         {isQueueOpen && (
@@ -1468,12 +1053,11 @@ export const PrintLabelButton: React.FC<PrintLabelButtonProps> = ({
           <button
             type="button"
             onClick={handleOpenPreview}
-            disabled={isSending}
-            title="Ver vista previa y enviar etiqueta térmica a la Brother QL-800"
+            title="Ver vista previa y enviar etiqueta a MUNBYN Print (ST425 · 4×6)"
             className="yard-btn yard-btn--secondary flex-1 px-3.5"
           >
-            <Icon name={isSending ? 'sync' : 'print'} size={18} className={isSending ? 'animate-spin' : ''} />
-            <span>{isSending ? 'Enviando…' : label}</span>
+            <Icon name="print" size={18} />
+            <span>{label}</span>
           </button>
           {showQueueTrigger && (
             <button
@@ -1505,12 +1089,11 @@ export const PrintLabelButton: React.FC<PrintLabelButtonProps> = ({
         <button
           type="button"
           onClick={handleOpenPreview}
-          disabled={isSending}
-          title="Ver vista previa y enviar etiqueta a la impresora térmica Brother QL-800"
+          title="Ver vista previa y enviar etiqueta a MUNBYN Print (ST425 · 4×6)"
           className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-[var(--text-primary)] transition-colors hover:bg-[var(--brand-soft)] hover:text-[var(--brand)] cursor-pointer disabled:opacity-50"
         >
-          <Icon name={isSending ? 'sync' : 'print'} size={16} className={isSending ? 'animate-spin' : 'text-[var(--brand)]'} />
-          <span>{isSending ? 'Enviando…' : label}</span>
+          <Icon name="print" size={16} className="text-[var(--brand)]" />
+          <span>{label}</span>
         </button>
         {showQueueTrigger && (
           <button
