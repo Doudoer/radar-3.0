@@ -6,6 +6,7 @@ import type {
   InterchangeCurationList,
 } from '../types';
 import { normalizePartType } from './interchange';
+import { getVinEngineDigit } from './vinEngineCode';
 
 // Curaduría manual de interchange: el administrador abre cada venta histórica,
 // consulta Car-Part por su cuenta y registra los vehículos compatibles. Estas
@@ -206,6 +207,7 @@ export const getInterchangeOrder = async (
     createdAt: toIso(row.created_at),
     vehicle: {
       vin: row.vin_nr || '',
+      engineDigit: getVinEngineDigit(row.vin_nr || '', row.brand || ''),
       year: parseYear(row.year),
       make: row.brand || '',
       model: row.model || '',

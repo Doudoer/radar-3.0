@@ -143,7 +143,12 @@ describe('getInterchangeOrder', () => {
     expect(detail).not.toBeNull();
     expect(detail!.captured).toBe(false);
     expect(detail!.entry).toBeNull();
-    expect(detail!.vehicle).toMatchObject({ vin: '1FTRX12W06NA00000', year: 2006, mileage: '150000' });
+    expect(detail!.vehicle).toMatchObject({
+      vin: '1FTRX12W06NA00000',
+      engineDigit: { digit: 'W', position: 8, family: 'Ford' },
+      year: 2006,
+      mileage: '150000',
+    });
     expect(detail!.part).toMatchObject({ type: 'Transmisión', specs: '4R75E', stockNumber: 'STK-5' });
   });
 

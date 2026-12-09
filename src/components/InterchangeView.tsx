@@ -78,6 +78,10 @@ export const InterchangeView: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [message, setMessage] = useState('');
+  const [vinDecode, setVinDecode] = useState<{ status: 'idle' | 'loading' | 'success' | 'error'; summary: string }>({
+    status: 'idle',
+    summary: '',
+  });
 
   const listGeneration = useRef(0);
   const detailGeneration = useRef(0);
@@ -156,6 +160,38 @@ export const InterchangeView: React.FC = () => {
     setSaveError('');
     setMessage('');
   }, []);
+
+  useEffect(() => {
+    const vin = (detail?.vehicle.vin ?? '').trim().toUpperCase();
+    if (!/^[A-HJ-NPR-Z0-9]{17}$/.test(vin)) {
+      setVinDecode({ status: 'idle', summary: '' });
+      return;
+    }
+    let cancelled = false;
+    setVinDecode({ status: 'loading', summary: '' });
+    fetch(`https://vpic.nhtsa.dot.gov/api/vehicles/DecodeVinValuesExtended/${encodeURIComponent(vin)}?format=json`)
+      .then((response) => {
+        if (!response.ok) throw new Error('NHTSA no respondió');
+        return response.json();
+      })
+      .then((payload: { Results?: Array<Record<string, string>> }) => {
+        if (cancelled) return;
+        const result = payload.Results?.[0];
+        const parts: string[] = [];
+        if (result?.EngineModel) parts.push(result.EngineModel);
+        if (result?.DisplacementL && Number(result.DisplacementL) > 0) parts.push(`${Number(result.DisplacementL).toFixed(1)}L`);
+        if (result?.EngineCylinders) parts.push(`${result.EngineCylinders} cil.`);
+        setVinDecode(
+          parts.length ? { status: 'success', summary: parts.join(' · ') } : { status: 'error', summary: 'sin datos de motor' },
+        );
+      })
+      .catch(() => {
+        if (!cancelled) setVinDecode({ status: 'error', summary: 'no se pudo consultar' });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [detail?.vehicle.vin]);
 
   const selectedIndex = selectedId ? navRows.findIndex((row) => row.id === selectedId) : -1;
   const previousRow = selectedIndex > 0 ? navRows[selectedIndex - 1] : null;
@@ -310,6 +346,38 @@ export const InterchangeView: React.FC = () => {
                 <InfoField label="Transmisión" value={detail.vehicle.transmission || '—'} />
                 <InfoField label="Stock" value={detail.part.stockNumber || '—'} mono />
               </div>
+
+              {detail.vehicle.vin && (
+                <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px]">
+                  <span className="rounded-lg border border-[var(--border-color)] bg-[var(--bg-card-subtle)] px-2 py-1 font-bold">
+                    Motor en VIN:{' '}
+                    {detail.vehicle.engineDigit ? (
+                      <>
+                        <span className="font-mono font-black">{detail.vehicle.engineDigit.digit}</span>
+                        <span className="text-[var(--text-secondary)]">
+                          {' '}· {detail.vehicle.engineDigit.position}º dígito · {detail.vehicle.engineDigit.family}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="text-[var(--text-secondary)]">posición desconocida para esta marca</span>
+                    )}
+                  </span>
+                  {vinDecode.status === 'loading' && (
+                    <span className="rounded-lg border border-[var(--border-color)] px-2 py-1 text-[var(--text-secondary)]">
+                      vPIC: consultando…
+                    </span>
+                  )}
+                  {(vinDecode.status === 'success' || vinDecode.status === 'error') && (
+                    <span
+                      className={`rounded-lg border border-[var(--border-color)] px-2 py-1 ${
+                        vinDecode.status === 'error' ? 'text-[var(--text-secondary)]' : 'font-bold'
+                      }`}
+                    >
+                      vPIC: {vinDecode.summary}
+                    </span>
+                  )}
+                </div>
+              )}
 
               <div className="mt-4 rounded-xl border border-[var(--border-color)] bg-[var(--bg-card-subtle)] p-3">
                 <p className="text-[10px] font-black tracking-[0.18em] uppercase text-[var(--text-secondary)]">Pieza vendida</p>

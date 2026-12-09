@@ -290,6 +290,7 @@ export interface InterchangeCurationDetail {
   createdAt: string | null;
   vehicle: {
     vin: string;
+    engineDigit: { digit: string; position: number; family: string } | null;
     year: number | null;
     make: string;
     model: string;
