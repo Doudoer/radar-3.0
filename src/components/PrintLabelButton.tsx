@@ -169,6 +169,9 @@ export const ThermalLabelPreview: React.FC<{ data: ThermalLabelData; specOverrid
 // 4x6 in @ 203 dpi = 812 x 1218 px, exact MUNBYN ST425 media
 const LABEL_4X6_WIDTH = 812;
 const LABEL_4X6_HEIGHT = 1218;
+// 4x6 in = 288 x 432 pt; the PNG is embedded 1:1, so 812 px over 288 pt = 203 dpi
+const LABEL_4X6_WIDTH_PT = 288;
+const LABEL_4X6_HEIGHT_PT = 432;
 
 export const renderThermalLabelCanvas = (
   effectiveSpec: ThermalLabelSpec,
@@ -343,6 +346,29 @@ export const renderThermalLabelCanvas = (
   return label;
 };
 
+// MUNBYN documents PDF as the phone printing format: a real 4x6" page lets the
+// MUNBYN Print app (Bluetooth, no AirPrint on the ST425) route it to Quick Print.
+export const buildThermalLabelPdfFromPng = async (pngBytes: Uint8Array): Promise<Uint8Array> => {
+  const { PDFDocument } = await import('pdf-lib');
+  const pdf = await PDFDocument.create();
+  const page = pdf.addPage([LABEL_4X6_WIDTH_PT, LABEL_4X6_HEIGHT_PT]);
+  const image = await pdf.embedPng(pngBytes);
+  page.drawImage(image, { x: 0, y: 0, width: LABEL_4X6_WIDTH_PT, height: LABEL_4X6_HEIGHT_PT });
+  return pdf.save();
+};
+
+export const renderThermalLabelPdf = async (
+  effectiveSpec: ThermalLabelSpec,
+  fallbackTitle?: string,
+): Promise<Uint8Array | null> => {
+  const canvas = renderThermalLabelCanvas(effectiveSpec, fallbackTitle);
+  if (!canvas) return null;
+  const dataUrl = canvas.toDataURL('image/png');
+  const base64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
+  const pngBytes = Uint8Array.from(atob(base64), (ch) => ch.charCodeAt(0));
+  return buildThermalLabelPdfFromPng(pngBytes);
+};
+
 interface LabelPreviewModalProps {
   open: boolean;
   onClose: () => void;
@@ -399,17 +425,16 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({ open, onCl
     }
   };
 
-  // Shares the exact 4x6 label PNG to the MUNBYN Print app over Bluetooth (Quick Print, 203 dpi)
+  // Shares a real 4x6 PDF to the MUNBYN Print app over Bluetooth (Quick Print, 203 dpi).
+  // PDF is the vendor-documented phone format; a raw PNG share sheet file is rejected by the app.
   const handleShareToPrinterApp = async () => {
     if (sharingApp || typeof document === 'undefined') return;
     setSharingApp(true);
     try {
-      const canvas = renderThermalLabelCanvas(effectiveSpec, data.pieza);
-      if (!canvas) throw new Error('No se pudo generar la imagen de la etiqueta.');
-      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
-      if (!blob) throw new Error('No se pudo generar el archivo PNG.');
-      const fileName = `etiqueta-4x6-${buildFileSlug()}.png`;
-      const file = new File([blob], fileName, { type: 'image/png' });
+      const pdfBytes = await renderThermalLabelPdf(effectiveSpec, data.pieza);
+      if (!pdfBytes) throw new Error('No se pudo generar el PDF de la etiqueta.');
+      const fileName = `etiqueta-4x6-${buildFileSlug()}.pdf`;
+      const file = new File([pdfBytes], fileName, { type: 'application/pdf' });
       const appHint = 'Ábrela en MUNBYN Print → Quick Print (papel 4×6, 203 dpi).';
 
       const nav = navigator as Navigator & {
@@ -421,7 +446,8 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({ open, onCl
           files: [file],
         });
       } else {
-        // Clean fallback: download PNG so the user can open it in the MUNBYN Print app
+        // Clean fallback: download the PDF so the user can open it in the MUNBYN Print app
+        const blob = new Blob([pdfBytes], { type: 'application/pdf' });
         const url = URL.createObjectURL(blob);
         try {
           const link = document.createElement('a');
@@ -434,7 +460,7 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({ open, onCl
           URL.revokeObjectURL(url);
         }
         toast({
-          title: 'Etiqueta descargada (PNG)',
+          title: 'Etiqueta descargada (PDF)',
           message: appHint,
           tone: 'success',
         });
@@ -443,7 +469,7 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({ open, onCl
       if (error instanceof Error && error.name === 'AbortError') return;
       toast({
         title: 'No se pudo compartir la etiqueta',
-        message: error instanceof Error ? error.message : 'Usa "PNG" para abrirla en MUNBYN Print.',
+        message: error instanceof Error ? error.message : 'Descarga el PDF y ábrelo en MUNBYN Print.',
         tone: 'error',
       });
     } finally {
@@ -479,7 +505,7 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({ open, onCl
                 Vista Previa de Etiqueta Térmica
               </h2>
               <p className="text-[11px] text-[var(--text-secondary)]">
-                Etiqueta 4×6" (102×152 mm · 203 dpi · App MUNBYN Print vía Bluetooth)
+                Etiqueta 4×6" (102×152 mm · 203 dpi · PDF · App MUNBYN Print vía Bluetooth)
               </p>
             </div>
           </div>
@@ -517,13 +543,13 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({ open, onCl
                   MUNBYN ST425
                 </p>
                 <p className="mt-0.5 text-[10.5px] text-[var(--text-secondary)] leading-tight">
-                  Etiqueta 4×6" · Bluetooth · App MUNBYN Print
+                  Etiqueta 4×6" · PDF · Bluetooth · App MUNBYN Print
                 </p>
               </div>
             </div>
 
             <p className="rounded-xl border border-cyan-500/35 bg-cyan-500/10 px-2.5 py-1.5 text-[11px] text-cyan-700 dark:text-cyan-300 leading-snug">
-              Pulsa <strong>Enviar a MUNBYN Print</strong>: la imagen se abre en el menú de compartir,
+              Pulsa <strong>Enviar PDF a MUNBYN Print</strong>: el PDF 4×6 se abre en el menú de compartir;
               elige <strong>MUNBYN Print</strong> y toca <strong>Quick Print</strong> (papel 4×6 · 203 dpi).
             </p>
           </div>
@@ -583,7 +609,7 @@ export const LabelPreviewModal: React.FC<LabelPreviewModalProps> = ({ open, onCl
             className="w-full h-12 inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--brand-solid)] px-4 text-sm font-bold !text-white transition-colors hover:bg-[var(--brand-hover)] disabled:opacity-50 cursor-pointer"
           >
             <Icon name={sharingApp ? 'sync' : 'share'} size={19} className={sharingApp ? 'animate-spin' : ''} />
-            <span>{sharingApp ? 'Enviando a MUNBYN Print…' : 'Enviar a MUNBYN Print'}</span>
+            <span>{sharingApp ? 'Generando PDF…' : 'Enviar PDF a MUNBYN Print'}</span>
           </button>
 
           {/* Secondary utility row */}

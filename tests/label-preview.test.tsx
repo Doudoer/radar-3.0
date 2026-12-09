@@ -1,11 +1,17 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { PDFDocument } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import {
   ThermalLabelPreview,
+  buildThermalLabelPdfFromPng,
   renderThermalLabelCanvas,
 } from '../src/components/PrintLabelButton';
 import { buildInventoryPrintPayload } from '../src/services/printJobsApi';
+
+// 1x1 px PNG fixture
+const PNG_1X1 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
 describe('ThermalLabelPreview (62mm Sin QR)', () => {
   it('renders Motor label with Year/Make/Model, Motor type, Engine size, VIN, Fila/Paleta, Note and NO QR', () => {
@@ -94,5 +100,17 @@ describe('ThermalLabelPreview (62mm Sin QR)', () => {
         notes: 'Completo',
       }),
     ).toBeNull();
+  });
+
+  it('builds a real 4x6 inch PDF (288x432 pt) with the label image at full page', async () => {
+    const pngBytes = Uint8Array.from(atob(PNG_1X1), (ch) => ch.charCodeAt(0));
+    const bytes = await buildThermalLabelPdfFromPng(pngBytes);
+
+    expect(bytes.byteLength).toBeGreaterThan(0);
+    const pdf = await PDFDocument.load(bytes);
+    expect(pdf.getPageCount()).toBe(1);
+    const page = pdf.getPage(0);
+    expect(page.getWidth()).toBe(288);
+    expect(page.getHeight()).toBe(432);
   });
 });
