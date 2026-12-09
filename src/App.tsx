@@ -45,6 +45,7 @@ const UserProfileView = React.lazy(() => import('./components/UserProfileView').
 const CallsLogView = React.lazy(() => import('./components/CallsLogView').then((m) => ({ default: m.CallsLogView })));
 const WebRequestsView = React.lazy(() => import('./components/WebRequestsView').then((m) => ({ default: m.WebRequestsView })));
 const LandingView = React.lazy(() => import('./components/LandingView').then((m) => ({ default: m.LandingView })));
+const InterchangeView = React.lazy(() => import('./components/InterchangeView').then((m) => ({ default: m.InterchangeView })));
 const DailyFollowupBriefingModal = React.lazy(() => import('./components/DailyFollowupBriefingModal').then((m) => ({ default: m.DailyFollowupBriefingModal })));
 
 const ViewFallback: React.FC = () => (
@@ -794,6 +795,29 @@ export default function App() {
                   <h2 className="text-lg font-bold text-[#f1f5f9]">Acceso Restringido</h2>
                   <p className="text-xs text-[#94a3b8] max-w-sm mt-1.5">
                     La gestión del landing está reservada para administración y marketing.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => handleNavigate('dashboard')}
+                    className="mt-5 px-4 py-2 rounded-xl bg-[#1e293b] hover:bg-[#334155] text-xs font-semibold text-[#cbd5e1] transition-colors cursor-pointer"
+                  >
+                    Volver al Dashboard
+                  </button>
+                </div>
+              )
+            )}
+
+            {currentScreen === 'interchange' && (
+              userRole === 'admin' ? (
+                <InterchangeView />
+              ) : (
+                <div className="flex flex-col items-center justify-center p-12 text-center">
+                  <div className="w-14 h-14 rounded-2xl bg-[#f59e0b]/15 border border-[#f59e0b]/30 flex items-center justify-center text-[#fbbf24] mb-4">
+                    <span aria-hidden="true" className="material-symbols-outlined text-[32px]">lock</span>
+                  </div>
+                  <h2 className="text-lg font-bold text-[#f1f5f9]">Acceso Restringido</h2>
+                  <p className="text-xs text-[#94a3b8] max-w-sm mt-1.5">
+                    El módulo Interchange está reservado exclusivamente para la administración.
                   </p>
                   <button
                     type="button"

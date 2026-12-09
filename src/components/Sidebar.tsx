@@ -67,8 +67,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
     ...(hasUsersManage
       ? [{ id: 'usuarios' as NavScreen, label: 'Usuarios', icon: 'manage_accounts', aliases: ['directorio' as NavScreen] }]
       : []),
+    ...(isSuperAdmin
+      ? [{ id: 'interchange' as NavScreen, label: 'Interchange', icon: 'sync_alt' }]
+      : []),
   ];
-  const adminNavIds = new Set<NavScreen>(['relacion_semanal', 'landing', 'sistema', 'usuarios']);
+  const adminNavIds = new Set<NavScreen>(['relacion_semanal', 'landing', 'sistema', 'usuarios', 'interchange']);
   const navGroups = [
     { label: 'Operación', items: navItems.filter((item) => !adminNavIds.has(item.id)) },
     { label: 'Administración', items: navItems.filter((item) => adminNavIds.has(item.id)) },

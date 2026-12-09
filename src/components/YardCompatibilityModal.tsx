@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
-import { Order, YardCompatibility, CompatibleVehicleItem } from '../types';
+import { Order, YardCompatibility, CompatibleVehicleItem, InterchangeSuggestions, InterchangeSuggestionVehicle } from '../types';
 import { MAKE_MODEL_MAP } from '../data/vehicleData';
 import { apiFetch } from '../services/apiFetch';
 import { uploadOrderFile } from '../services/orderFiles';
@@ -105,6 +105,13 @@ export const YardCompatibilityModal: React.FC<YardCompatibilityModalProps> = ({
     return lines.join('\n');
   };
 
+  const formatSuggestionYears = (vehicle: InterchangeSuggestionVehicle): string => {
+    if (vehicle.yearFrom === null && vehicle.yearTo === null) return 'años sin dato';
+    const from = vehicle.yearFrom ?? vehicle.yearTo;
+    const to = vehicle.yearTo ?? from;
+    return from === to ? String(from) : `${from} – ${to}`;
+  };
+
   // Regenerate only when the selector list actually changes; toggling between
   // selectors and free text must not overwrite what the person already typed.
   const selectorSnapshotRef = useRef(JSON.stringify(vehiclesList));
@@ -154,6 +161,62 @@ export const YardCompatibilityModal: React.FC<YardCompatibilityModalProps> = ({
     };
 
     setVehiclesList((prev) => [...prev, newItem]);
+  };
+
+  // Sugerencias desde historial de ventas + compatibilidad de yarda
+  const [suggestions, setSuggestions] = useState<InterchangeSuggestions | null>(null);
+  const [suggestionsLoading, setSuggestionsLoading] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    setSuggestionsLoading(true);
+    apiFetch(`/yard/orders/${encodeURIComponent(order.id)}/interchange-suggestions`)
+      .then(async (response) => (response.ok ? response.json() : null))
+      .then((data: InterchangeSuggestions | null) => {
+        if (!cancelled && data) setSuggestions(data);
+      })
+      .catch(() => {
+        // Sin sugerencias si el historial no está disponible; no bloquea la captura manual.
+      })
+      .finally(() => {
+        if (!cancelled) setSuggestionsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, order.id]);
+
+  const pendingSuggestions = useMemo(() => {
+    if (!suggestions) return [];
+    return suggestions.vehicles.filter(
+      (suggestion) =>
+        !vehiclesList.some(
+          (item) =>
+            item.make.toLowerCase() === suggestion.make.toLowerCase() &&
+            item.model.toLowerCase() === suggestion.model.toLowerCase()
+        )
+    );
+  }, [suggestions, vehiclesList]);
+
+  const handleAddSuggestion = (suggestion: InterchangeSuggestionVehicle) => {
+    const from = suggestion.yearFrom ?? suggestion.yearTo ?? initialYear;
+    const to = suggestion.yearTo ?? from;
+    const newItem: CompatibleVehicleItem = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      make: suggestion.make,
+      model: suggestion.model,
+      yearFrom: Math.min(from, to),
+      yearTo: Math.max(from, to),
+    };
+    setVehiclesList((prev) => {
+      const exists = prev.some(
+        (item) =>
+          item.make.toLowerCase() === newItem.make.toLowerCase() &&
+          item.model.toLowerCase() === newItem.model.toLowerCase()
+      );
+      return exists ? prev : [...prev, newItem];
+    });
   };
 
   // Action: Remove vehicle from list
@@ -483,6 +546,62 @@ export const YardCompatibilityModal: React.FC<YardCompatibilityModalProps> = ({
                 placeholder={`Compatibilidad\n*Nissan Pathfinder: 2015 y 2016.\n*Infiniti QX60: 2015 y 2016.`}
                 className="yard-textarea disabled:opacity-60 disabled:cursor-not-allowed"
               />
+            )}
+
+            {!showManualEdit && (suggestionsLoading || pendingSuggestions.length > 0) && (
+              <div className="rounded-xl border border-dashed border-yard-accent/50 bg-yard-accent-soft/50 p-3 space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="yard-eyebrow flex items-center gap-1.5">
+                      <span aria-hidden="true" className="material-symbols-outlined text-[15px] text-yard-accent-strong">history</span>
+                      Sugerencias del historial
+                    </p>
+                    <p className="mt-0.5 text-[10.5px] text-yard-muted">
+                      {suggestions?.groupLabel
+                        ? `${suggestions.groupLabel} · ${suggestions.historyCount} ${suggestions.historyCount === 1 ? 'venta' : 'ventas'}`
+                        : 'Cruzando ventas y compatibilidad de yarda…'}
+                    </p>
+                  </div>
+                  {suggestions?.confidence && (
+                    <span className="yard-chip shrink-0">{suggestions.confidence === 'alta' ? 'Coincidencia alta' : 'Coincidencia media'}</span>
+                  )}
+                </div>
+
+                {suggestionsLoading && pendingSuggestions.length === 0 && (
+                  <p role="status" className="text-[10.5px] font-mono text-yard-muted flex items-center gap-1.5">
+                    <span className="material-symbols-outlined text-[14px] animate-spin" aria-hidden="true">progress_activity</span>
+                    Buscando vehículos compatibles ya documentados…
+                  </p>
+                )}
+
+                {pendingSuggestions.map((suggestion) => (
+                  <div
+                    key={`${suggestion.make}-${suggestion.model}`}
+                    className="flex items-center gap-2.5 p-2 pl-2.5 rounded-xl border border-yard-line bg-yard-surface"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[12.5px] font-bold text-yard-ink truncate">
+                        {suggestion.make} {suggestion.model}
+                      </p>
+                      <p className="text-[10.5px] font-mono font-bold text-yard-muted">
+                        {formatSuggestionYears(suggestion)}
+                        {suggestion.saleCount > 0 && ` · ${suggestion.saleCount} ${suggestion.saleCount === 1 ? 'venta' : 'ventas'}`}
+                        {suggestion.yardConfirmed && ' · yarda'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleAddSuggestion(suggestion)}
+                      disabled={isBusy}
+                      aria-label={`Agregar ${suggestion.make} ${suggestion.model} a compatibilidad`}
+                      className="shrink-0 min-h-[44px] px-3 rounded-xl border border-yard-accent/50 bg-yard-accent-soft text-yard-accent-strong font-mono font-bold text-[10.5px] flex items-center gap-1 hover:bg-yard-accent/20 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      <span aria-hidden="true" className="material-symbols-outlined text-[16px]">add</span>
+                      <span>Agregar</span>
+                    </button>
+                  </div>
+                ))}
+              </div>
             )}
 
             {!showManualEdit && vehiclesList.length === 0 && (

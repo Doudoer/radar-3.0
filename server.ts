@@ -17,6 +17,8 @@ import { handleOrderArchiveSecurityRequest } from './src/server/orderArchiveSecu
 import { assertPaymentAccess, enforceCollectionUpdate, handlePaymentRequest } from './src/server/orderPayments';
 import { assertOrderMutationAccess } from './src/server/orderAccess';
 import { handleAftersalesRequest, parseStoredJson } from './src/server/aftersales';
+import { getOrderInterchangeSuggestions } from './src/server/interchange';
+import { getInterchangeOrder, listInterchangeOrders, saveInterchangeEntry } from './src/server/interchangeCuration';
 import { warrantyTermsSchema } from './src/utils/aftersales';
 import { workflowRequired } from './src/utils/orderWorkflow';
 import { INVENTORY_READ_ROLES, inventoryForRole, mapInventoryPartRow } from './src/server/inventory';
@@ -1905,6 +1907,71 @@ const server = createServer(async (request, response) => {
         counts,
         nextOffset: page.length > limit ? offset + limit : null,
       });
+    }
+    const yardInterchangeSuggestions = pathname.match(/^\/api\/yard\/orders\/([a-zA-Z0-9_-]+)\/interchange-suggestions$/);
+    if (request.method === 'GET' && yardInterchangeSuggestions) {
+      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      return sendJson(
+        response,
+        200,
+        await getOrderInterchangeSuggestions(
+          (sql, values) => pool.query<RowDataPacket[]>(sql, values),
+          yardInterchangeSuggestions[1],
+        ),
+      );
+    }
+    // ==========================================
+    // INTERCHANGE CURATION (ADMIN ONLY)
+    // ==========================================
+    if (request.method === 'GET' && pathname === '/api/interchange/orders') {
+      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      const url = new URL(request.url || '/', 'http://localhost');
+      const offset = z.coerce.number().int().min(0).parse(url.searchParams.get('offset') || 0);
+      const limit = z.coerce.number().int().min(1).max(500).parse(url.searchParams.get('limit') || 200);
+      const q = (url.searchParams.get('q') || '').trim().slice(0, 100);
+      const filter = z.enum(['all', 'pending', 'captured']).parse(url.searchParams.get('filter') || 'all');
+      return sendJson(response, 200, await listInterchangeOrders(
+        (sql, values) => pool.query<RowDataPacket[]>(sql, values),
+        { limit, offset, q, filter },
+      ));
+    }
+    const interchangeOrder = pathname.match(/^\/api\/interchange\/orders\/([a-zA-Z0-9_-]+)$/);
+    if (interchangeOrder && (request.method === 'GET' || request.method === 'PUT')) {
+      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      const runQuery = (sql: string, values?: unknown[]) => pool.query<RowDataPacket[]>(sql, values);
+      const orderRef = interchangeOrder[1];
+      if (request.method === 'GET') {
+        const detail = await getInterchangeOrder(runQuery, orderRef);
+        return detail
+          ? sendJson(response, 200, detail)
+          : sendJson(response, 404, { message: 'Orden no encontrada' });
+      }
+      const payload = z.object({
+        compatibleVehicles: z.array(z.object({
+          make: z.string().trim().min(1).max(60),
+          model: z.string().trim().min(1).max(60),
+          yearFrom: z.coerce.number().int().min(1900).max(2100),
+          yearTo: z.coerce.number().int().min(1900).max(2100),
+          notes: z.string().trim().max(300).optional(),
+        })).max(300),
+      }).parse(await readBody(request, 512 * 1024));
+      const saved = await saveInterchangeEntry(
+        runQuery,
+        orderRef,
+        payload.compatibleVehicles,
+        Number(authenticatedClaims?.sub) || null,
+      );
+      if (!saved) return sendJson(response, 404, { message: 'Orden no encontrada' });
+      await pool.execute(
+        "INSERT INTO audit_logs (user_id,username,action,resource_type,resource_id,details) VALUES (?,?,'INTERCHANGE_ENTRY_SAVED','order',?,?)",
+        [
+          Number(authenticatedClaims?.sub) || null,
+          authenticatedClaims?.username || String(authenticatedClaims?.sub || ''),
+          String(saved.orderId),
+          JSON.stringify({ orderCode: saved.orderCode, vehicleCount: saved.vehicles.length, vehicles: saved.vehicles }),
+        ],
+      );
+      return sendJson(response, 200, await getInterchangeOrder(runQuery, orderRef));
     }
     if (request.method === 'GET' && pathname === '/api/orders') {
       if (!requireRole(response, authenticatedClaims, 'admin', 'operator')) return;

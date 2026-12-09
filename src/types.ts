@@ -24,7 +24,8 @@ export type NavScreen =
   | 'perfil'
   | 'llamadas'
   | 'solicitudes_web'
-  | 'landing';
+  | 'landing'
+  | 'interchange';
 
 // Catálogo Exhaustivo de Estatus en RADAR (13 Estatus)
 export type OrderStatus = 
@@ -229,6 +230,85 @@ export interface YardCompatibility {
   referenceImages?: string[];
   updatedAt?: string;
   updatedBy?: number | string;
+}
+
+// Sugerencias de interchange derivadas del historial de ventas + compatibilidad de yarda
+export interface InterchangeSuggestionVehicle {
+  make: string;
+  model: string;
+  yearFrom: number | null;
+  yearTo: number | null;
+  saleCount: number;
+  yardConfirmed: boolean;
+}
+
+export interface InterchangeSuggestions {
+  partType: string;
+  groupLabel: string | null;
+  confidence: 'alta' | 'media' | null;
+  historyCount: number;
+  vehicles: InterchangeSuggestionVehicle[];
+}
+
+// Curaduría manual de interchange (vista admin "Interchange")
+export type InterchangeCurationFilter = 'all' | 'pending' | 'captured';
+
+export interface InterchangeCurationVehicle extends CompatibleVehicleItem {
+  id?: string;
+}
+
+export interface InterchangeCurationRow {
+  id: string;
+  code: string;
+  status: string;
+  year: number | null;
+  make: string;
+  model: string;
+  trim: string;
+  partType: string;
+  productSpecs: string;
+  captured: boolean;
+  vehicleCount: number;
+  updatedAt: string | null;
+}
+
+export interface InterchangeCurationCounts {
+  total: number;
+  captured: number;
+}
+
+export interface InterchangeCurationList {
+  orders: InterchangeCurationRow[];
+  counts: InterchangeCurationCounts;
+  nextOffset: number | null;
+}
+
+export interface InterchangeCurationDetail {
+  id: string;
+  code: string;
+  status: string;
+  createdAt: string | null;
+  vehicle: {
+    vin: string;
+    year: number | null;
+    make: string;
+    model: string;
+    trim: string;
+    color: string;
+    mileage: string;
+    transmission: string;
+  };
+  part: {
+    type: string;
+    specs: string;
+    description: string;
+    stockNumber: string;
+  };
+  entry: {
+    compatibleVehicles: CompatibleVehicleItem[];
+    updatedAt: string | null;
+  } | null;
+  captured: boolean;
 }
 
 export interface SLAMetric {
