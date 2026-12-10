@@ -119,6 +119,19 @@ export async function recordPaymentChange(connection: PoolConnection, orderId: n
   );
 }
 
+// Correlacion de datos por administracion: el abono de la orden se corrige y
+// el ledger recibe un movimiento compensatorio para que la caja siga cuadrada.
+export async function recordPaymentCorrection(connection: PoolConnection, orderId: number, paid: number, previousPaid: number, userId: number) {
+  const difference = cents(paid) - cents(previousPaid);
+  if (!difference) return;
+  const kind = difference > 0 ? 'payment' : 'refund';
+  await connection.execute(
+    `INSERT INTO finance_movements (order_id,kind,amount,effective_at,source,reference_key,user_id)
+     VALUES (?,?,?,UTC_TIMESTAMP(),'admin_correction',?,?)`,
+    [orderId, kind, Math.abs(difference) / 100, `${kind}-corr-${orderId}-${crypto.randomUUID()}`, userId],
+  );
+}
+
 export async function syncInventory(connection: PoolConnection, orderId: number, inventoryPartId: number | null | undefined, status: string) {
   if (!inventoryPartId) return;
   const [parts] = await connection.query<RowDataPacket[]>(

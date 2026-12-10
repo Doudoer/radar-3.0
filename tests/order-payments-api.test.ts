@@ -1,8 +1,9 @@
 import { IncomingMessage, ServerResponse } from 'node:http';
 import { Socket } from 'node:net';
-import mysql, { type Pool, type RowDataPacket } from 'mysql2/promise';
+import mysql, { type Pool, type PoolConnection, type RowDataPacket } from 'mysql2/promise';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { enforceCollectionUpdate, handlePaymentRequest } from '../src/server/orderPayments';
+import { recordPaymentCorrection } from '../src/server/business';
 import { handleWorkflowRequest } from '../src/server/orderWorkflow';
 import { emptySettlement } from '../src/utils/orderPayments';
 import { preparationSchema } from '../src/utils/orderPreparation';
@@ -153,9 +154,22 @@ describe('transactional order collections', () => {
   it('prevents manual order edits from bypassing the ledger or charging a received core again', () => {
     const row = baseRow as RowDataPacket;
     expect(() => enforceCollectionUpdate(row, { status: 'listo_retiro', financials: { downPayment: 201, coreFee: 100 } })).toThrow(/Registrar cobro/);
+    expect(() => enforceCollectionUpdate(row, { status: 'listo_retiro', financials: { downPayment: 201, coreFee: 100 } }, 'operator')).toThrow(/Registrar cobro/);
+    expect(() => enforceCollectionUpdate(row, { status: 'listo_retiro', financials: { downPayment: 201, coreFee: 100 } }, 'admin')).not.toThrow();
+    expect(() => enforceCollectionUpdate({ ...row, delivered_at: new Date() } as RowDataPacket, { financials: { downPayment: 100, coreFee: 100 } }, 'admin')).toThrow(/Reembolsos/);
     expect(() => enforceCollectionUpdate({ ...row, core_received_at: new Date(), core_fee: 0 } as RowDataPacket, { financials: { downPayment: 200, coreFee: 100 } })).toThrow(/core/);
     expect(() => enforceCollectionUpdate(row, { status: 'entregado', financials: { downPayment: 200, coreFee: 100 } })).toThrow(/entrega/);
     expect(() => enforceCollectionUpdate(row, { status: 'listo_retiro', financials: { downPayment: 200, coreFee: 100 } })).not.toThrow();
+  });
+  it('records compensating finance movements when an admin corrects the down payment', async () => {
+    const execute = vi.fn().mockResolvedValue([{}, []]);
+    const connection = { execute } as unknown as PoolConnection;
+    await recordPaymentCorrection(connection, 901, 700, 200, 7);
+    expect(execute.mock.calls[0][1]).toEqual([901, 'payment', 500, expect.any(String), 7]);
+    await recordPaymentCorrection(connection, 901, 100, 500, 7);
+    expect(execute.mock.calls[1][1]).toEqual([901, 'refund', 400, expect.any(String), 7]);
+    await recordPaymentCorrection(connection, 901, 100, 100, 7);
+    expect(execute).toHaveBeenCalledTimes(2);
   });
   it('records each method and core receipt once, increments version, and leaves delivery untouched', async () => {
     const { database, connection } = setup(); const { req, res, end } = request({ version: 1, settlement: split });

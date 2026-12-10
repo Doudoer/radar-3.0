@@ -9,7 +9,7 @@ import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 import { pool, port, jwtSecret } from './src/server/config';
 import { clientAddress, isSecureRequest, isUnsafeMethod, issueCsrfToken, rateLimit, requestOriginAllowed, securityHeaders, validCsrfToken } from './src/server/security';
-import { beginIdempotentRequest, finishIdempotentRequest, cents, fail, recordPaymentChange, syncInventory, validateOrder } from './src/server/business';
+import { beginIdempotentRequest, finishIdempotentRequest, cents, fail, recordPaymentChange, recordPaymentCorrection, syncInventory, validateOrder } from './src/server/business';
 import { handleFinanceRequest } from './src/server/finance';
 import { handleAnalyticsRequest } from './src/server/analytics';
 import { enforceWorkflowUpdate, handleWorkflowRequest, recordWorkflowReopening } from './src/server/orderWorkflow';
@@ -3254,7 +3254,7 @@ const server = createServer(async (request, response) => {
         const prevOrder = prevRows[0];
         if (!prevOrder) fail(404, 'Orden no encontrada');
         assertOrderMutationAccess(authenticatedClaims, prevOrder);
-        enforceCollectionUpdate(prevOrder, order);
+        enforceCollectionUpdate(prevOrder, order, String(authenticatedClaims?.role || ''));
         await enforceWorkflowUpdate(connection, prevOrder, order, authenticatedClaims || undefined);
         validateOrder(order, prevOrder, String(authenticatedClaims?.role));
 
@@ -3309,7 +3309,14 @@ const server = createServer(async (request, response) => {
           'UPDATE orders SET shipping_zip_code=?,contact_name=?,contact_phone=?,contact_email=?,workflow_data=? WHERE id=?',
           [order.customer?.zip_code || null, order.customer?.name || null, order.customer?.phone || null, order.customer?.email || null, JSON.stringify(workflowData), orderId],
         );
-        await recordPaymentChange(connection, Number(orderId), Number(order.financials?.downPayment || 0), Number(prevOrder.down_payment || 0), Number(authenticatedClaims?.sub));
+        const downPaymentDelta = cents(order.financials?.downPayment || 0) - cents(prevOrder.down_payment || 0);
+        if (downPaymentDelta !== 0) {
+          await recordPaymentCorrection(
+            connection, Number(orderId),
+            Number(order.financials?.downPayment || 0), Number(prevOrder.down_payment || 0),
+            Number(authenticatedClaims?.sub),
+          );
+        }
         if (order.inventoryPartId != null && Number(order.inventoryPartId) !== Number(prevOrder.inventory_part_id)) {
           fail(400, 'La pieza de inventario no se puede sustituir en una orden existente');
         }

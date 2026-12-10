@@ -25,12 +25,21 @@ export const settlementOrderFromRow = (row: RowDataPacket) => ({
   paid: Number(row.down_payment || 0), coreReceived: Boolean(row.core_received_at),
   delivered: Boolean(row.delivered_at || row.delivery_log_at),
 });
-export function enforceCollectionUpdate(row: RowDataPacket, next: { status?: string; financials?: { downPayment?: number; coreFee?: number } }) {
+export function enforceCollectionUpdate(
+  row: RowDataPacket,
+  next: { status?: string; financials?: { downPayment?: number; coreFee?: number } },
+  role = '',
+) {
   if (row.delivered_at && next.financials && cents(next.financials.coreFee) !== cents(row.core_fee)) {
     fail(409, 'El core de una orden entregada se gestiona desde Devolución del core.');
   }
   if (next.financials && cents(next.financials.downPayment) !== cents(row.down_payment)) {
-    fail(409, 'Usa Registrar cobro para agregar pagos; las devoluciones se registran desde Reembolsos.');
+    if (role !== 'admin') {
+      fail(409, 'Usa Registrar cobro para agregar pagos; las devoluciones se registran desde Reembolsos.');
+    }
+    if (row.delivered_at) {
+      fail(409, 'El abono de una orden entregada se corrige desde Reembolsos o revirtiendo la entrega.');
+    }
   }
   if (row.core_received_at && cents(next.financials?.coreFee) !== 0) fail(409, 'El core ya fue recibido; no puedes volver a cobrarlo.');
   if (next.status === 'entregado' && statusFromDatabase(row.status) !== 'entregado') fail(409, 'Registra el cobro y la entrega desde el formulario de entrega.');

@@ -2387,7 +2387,7 @@ const NewOrderModalContent: React.FC<NewOrderModalProps> = ({
                       aria-invalid={Boolean(fieldError('downPayment'))}
                       onBlur={() => touchField('downPayment')}
                       value={downPayment}
-                      readOnly={Boolean(editingOrder)}
+                      readOnly={Boolean(editingOrder) && !isSuperAdmin}
                       onChange={(e) => {
                         setDownPayment(e.target.value);
                         syncField('downPayment', e.target.value);
@@ -2398,7 +2398,8 @@ const NewOrderModalContent: React.FC<NewOrderModalProps> = ({
                     />
                     {fieldError('downPayment') && <p className="mt-1 text-[11px] font-semibold text-amber-400">{fieldError('downPayment')}</p>}
                   </div>
-                  {editingOrder && <p className="text-[11px] mt-1 text-[var(--text-secondary)]">Para registrar dinero recibido, abre la orden y usa Registrar cobro / ver pagos y core.</p>}
+                  {editingOrder && !isSuperAdmin && <p className="text-[11px] mt-1 text-[var(--text-secondary)]">Para registrar dinero recibido, abre la orden y usa Registrar cobro / ver pagos y core.</p>}
+                  {editingOrder && isSuperAdmin && <p className="text-[11px] mt-1 text-[var(--text-secondary)]">Como administrador puedes corregir el abono por errores de captura; el cambio se asienta como ajuste en finanzas.</p>}
                 </div>
 
                 <div>
