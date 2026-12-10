@@ -6,8 +6,8 @@ import { YardCompatibilityModal } from './YardCompatibilityModal';
 import { YardPhotoGallery } from './YardPhotoGallery';
 import { YardCustomerBlock } from './YardCustomerBlock';
 import { expandYearRangesInText } from '../utils/compatibilityFormat';
-import { yardQueueCountsFromOrders, type YardQueueCounts, type YardQueueTab } from '../utils/yardQueue';
-import { downloadYardPendingPdf } from '../utils/yardPendingPdf';
+import { yardQueueCountsFromOrders, type YardQueueCounts, type YardQueueTab, type YardQueuePage, YARD_QUEUE_MAX_PAGE_SIZE } from '../utils/yardQueue';
+import { downloadYardCompletePdf } from '../utils/yardPendingPdf';
 import { PrintLabelButton } from './PrintLabelButton';
 import { buildOrderPrintPayload } from '../services/printJobsApi';
 
@@ -414,15 +414,32 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
   const localCounts = useMemo(() => yardQueueCountsFromOrders(eligibleOrders), [eligibleOrders]);
   const counts = serverCounts ?? localCounts;
   const activeTab = YARD_TAB_META[filterTab];
-  const [generatingPendingPdf, setGeneratingPendingPdf] = useState(false);
+  const [generatingYardPdf, setGeneratingYardPdf] = useState(false);
 
-  const handleDownloadPendingPdf = async () => {
-    if (generatingPendingPdf) return;
-    setGeneratingPendingPdf(true);
+  // El PDF debe cubrir toda la cola (pendientes + reclamos), no solo las
+  // paginas ya cargadas en pantalla: se pide el listado completo al servidor.
+  const handleDownloadCompletePdf = async () => {
+    if (generatingYardPdf) return;
+    setGeneratingYardPdf(true);
     try {
-      await downloadYardPendingPdf(eligibleOrders, currentUser?.name);
+      const allOrders: Order[] = [];
+      let offset = 0;
+      for (let pageCount = 0; pageCount < 50; pageCount += 1) {
+        const response = await apiFetch(`/yard/orders?limit=${YARD_QUEUE_MAX_PAGE_SIZE}&offset=${offset}`);
+        if (!response.ok) {
+          const body = await response.json().catch(() => ({}));
+          throw new Error(body.message || 'No se pudo cargar la cola completa de patio.');
+        }
+        const pageData = await response.json() as YardQueuePage;
+        allOrders.push(...pageData.orders);
+        if (pageData.nextOffset === null) break;
+        offset = pageData.nextOffset;
+      }
+      await downloadYardCompletePdf(allOrders, currentUser?.name);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'No se pudo generar el PDF de patio', 'error');
     } finally {
-      setGeneratingPendingPdf(false);
+      setGeneratingYardPdf(false);
     }
   };
 
@@ -759,16 +776,16 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
             <div className="flex items-center gap-1 shrink-0">
               <button
                 type="button"
-                disabled={generatingPendingPdf}
+                disabled={generatingYardPdf}
                 onClick={() => {
                   triggerHaptic(10);
-                  void handleDownloadPendingPdf();
+                  void handleDownloadCompletePdf();
                 }}
-                title="Descargar PDF de piezas pendientes"
-                aria-label="Descargar PDF de piezas pendientes"
+                title="Descargar PDF completo de patio (pendientes + reclamos)"
+                aria-label="Descargar PDF completo de patio con pendientes y reclamos"
                 className="yard-icon-btn disabled:opacity-50"
               >
-                <span aria-hidden="true" className={`material-symbols-outlined text-[21px] ${generatingPendingPdf ? 'animate-pulse text-cyan-400' : ''}`}>
+                <span aria-hidden="true" className={`material-symbols-outlined text-[21px] ${generatingYardPdf ? 'animate-pulse text-cyan-400' : ''}`}>
                   picture_as_pdf
                 </span>
               </button>
