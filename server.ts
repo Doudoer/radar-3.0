@@ -96,6 +96,7 @@ import {
   orderDeliveryFollowupSchema,
 } from './src/server/schemas';
 import { readBody, sendJson, serveFrontend } from './src/server/http';
+import { verifyPatioMediaToken } from './src/server/publicMedia';
 import { isoDateInTimeZone, PAYROLL_TIME_ZONE, recentWeeks, roundMoney, summarizeWeek } from './src/utils/payroll';
 import { getOrders, getYardOrders, getYardQueueCounts, YARD_QUEUE_MAX_LIMIT, mapOrder, normalizeTransmissionType, statusFromDatabase, statusToDatabase, toMysqlDateTime } from './src/server/orders';
 import { getUserPenaltySnapshot, readPenaltySettings, syncPenaltiesThrottled, writePenaltySettings, cleanExemptCallPenalties } from './src/server/penalties';
@@ -6338,6 +6339,64 @@ const server = createServer(async (request, response) => {
         return;
       }
       createReadStream(filePath).pipe(response);
+      return;
+    }
+
+    // ==========================================
+    // MEDIA TEMPORAL PARA WASENDER (ENLACES FIRMADOS)
+    // ==========================================
+    if (['GET', 'HEAD'].includes(request.method || '') && pathname.startsWith('/media/patio/')) {
+      const retryAfter = rateLimit(`media-patio:${ipAddress}`, 120, 60_000);
+      if (retryAfter) {
+        response.setHeader('Retry-After', String(retryAfter));
+        return sendJson(response, 429, { message: 'Demasiadas solicitudes. Espera antes de volver a intentar.' });
+      }
+      const filename = verifyPatioMediaToken(pathname.slice('/media/patio/'.length));
+      if (!filename) return sendJson(response, 403, { message: 'Enlace no válido o expirado' });
+      const mediaExt = path.extname(filename).toLowerCase();
+      const mediaTypes: Record<string, string> = {
+        '.jpg': 'image/jpeg',
+        '.jpeg': 'image/jpeg',
+        '.png': 'image/png',
+        '.webp': 'image/webp',
+        '.gif': 'image/gif',
+      };
+      const mediaContentType = mediaTypes[mediaExt];
+      if (!mediaContentType) return sendJson(response, 404, { message: 'Archivo no encontrado' });
+      let mediaRow: RowDataPacket | undefined;
+      try {
+        const [rows] = await pool.query<RowDataPacket[]>(
+          'SELECT filename,storage_provider,storage_key FROM uploaded_files WHERE filename=? LIMIT 1',
+          [filename],
+        );
+        mediaRow = rows[0];
+      } catch {
+        mediaRow = undefined;
+      }
+      const mediaHeaders: Record<string, string> = {
+        'Content-Type': mediaContentType,
+        'Cache-Control': 'private, max-age=3600',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Disposition': `inline; filename="${filename.replace(/"/g, '')}"`,
+      };
+      if (mediaRow?.storage_provider === 'r2' && mediaRow?.storage_key) {
+        const r2Config = await readR2Settings(pool);
+        if (!r2Config.endpoint || !r2Config.bucket || !r2Config.accessKeyId || !r2Config.secretAccessKey) {
+          return sendJson(response, 503, { message: 'Archivo temporalmente no disponible' });
+        }
+        const r2Object = await getR2Object(r2Config, String(mediaRow.storage_key));
+        if (!r2Object) return sendJson(response, 404, { message: 'Archivo no encontrado' });
+        mediaHeaders['Content-Length'] = String(r2Object.contentLength);
+        if (r2Object.etag) mediaHeaders['ETag'] = r2Object.etag;
+        response.writeHead(200, mediaHeaders);
+        if (request.method === 'HEAD') return response.end();
+        return response.end(r2Object.body);
+      }
+      const mediaFilePath = path.resolve(process.cwd(), 'uploads', filename);
+      if (!existsSync(mediaFilePath)) return sendJson(response, 404, { message: 'Archivo no encontrado' });
+      response.writeHead(200, mediaHeaders);
+      if (request.method === 'HEAD') return response.end();
+      createReadStream(mediaFilePath).pipe(response);
       return;
     }
 

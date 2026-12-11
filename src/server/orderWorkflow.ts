@@ -13,6 +13,7 @@ import { fail, beginIdempotentRequest, finishIdempotentRequest } from './busines
 import { statusFromDatabase, statusToDatabase, toMysqlDateTime, warrantyFromRow } from './orders';
 import { isBalancePaymentMethod, settlementSchema } from '../utils/orderPayments';
 import { applyOrderSettlement, completeOrderDelivery } from './orderPayments';
+import { queueYardPatioDispatch, resolvePublicBaseUrl, type PatioCompatibilityPayload, type PatioDispatchResult } from './yardPatioDispatch';
 import { downpaymentSchema } from '../utils/downpaymentConfirmation';
 import { preparationSchema } from '../utils/orderPreparation';
 import { deliveryPhotosSchema } from '../utils/orderDelivery';
@@ -289,9 +290,10 @@ export async function handleWorkflowRequest(
   const verifyDownpayment = pathname.match(/^\/api\/orders\/(\d+)\/verify-downpayment$/);
   const exemptDownpayment = pathname.match(/^\/api\/orders\/(\d+)\/exempt-downpayment$/);
   const yardCompatibility = pathname.match(/^\/api\/orders\/([a-zA-Z0-9_-]+)\/yard-compatibility$/);
+  const patioResend = pathname.match(/^\/api\/orders\/(\d+)\/resend-patio$/);
   const queue = pathname === '/api/workflow/tasks';
-  if (!match && !queue && !assignment && !yardReady && !yardReadyAck && !yardReadyRevert && !yardUnavailable && !claimReady && !claimReadyRevert && !verifyDownpayment && !exemptDownpayment && !yardCompatibility) return false;
-  const isYardAction = Boolean(yardReady || yardUnavailable || claimReady);
+  if (!match && !queue && !assignment && !yardReady && !yardReadyAck && !yardReadyRevert && !yardUnavailable && !claimReady && !claimReadyRevert && !verifyDownpayment && !exemptDownpayment && !yardCompatibility && !patioResend) return false;
+  const isYardAction = Boolean(yardReady || yardUnavailable || claimReady || patioResend);
   if (queue) {
     if (!requireRole(response, claims, 'admin', 'operator', 'vendedor_yarda')) return true;
   } else if (isYardAction) {
@@ -326,7 +328,7 @@ export async function handleWorkflowRequest(
     try {
       await connection.beginTransaction();
       const [orders] = await connection.query<RowDataPacket[]>(
-        'SELECT id,version,order_code FROM orders WHERE (id=? OR order_code=?) AND deleted_at IS NULL FOR UPDATE',
+        'SELECT id,version,order_code,year,brand,model,product_type,product_specs FROM orders WHERE (id=? OR order_code=?) AND deleted_at IS NULL FOR UPDATE',
         [orderId, orderId]
       );
       if (!orders[0]) {
@@ -354,6 +356,21 @@ export async function handleWorkflowRequest(
         [Number(claims.sub), String(claims.sub), String(realOrderId), JSON.stringify({ orderCode: orders[0].order_code, yardCompatData })]
       );
 
+      let patioDispatch: PatioDispatchResult = { queued: false, textQueued: 0, photosQueued: 0, skippedReason: 'La orden no tiene fotos de referencia' };
+      try {
+        patioDispatch = await queueYardPatioDispatch(connection, realOrderId, {
+          orderCode: String(orders[0].order_code || realOrderId),
+          vehicleYear: orders[0].year,
+          vehicleMake: orders[0].brand,
+          vehicleModel: orders[0].model,
+          mainPart: orders[0].product_type,
+          productSpecs: orders[0].product_specs,
+        }, yardCompatData, resolvePublicBaseUrl(request));
+      } catch (err) {
+        console.error('[YardPatio] No se pudo encolar el envío a patio:', err instanceof Error ? err.message : err);
+        patioDispatch = { queued: false, textQueued: 0, photosQueued: 0, skippedReason: 'No se pudo encolar el envío a patio' };
+      }
+
       await connection.commit();
       broadcast('order:updated', {
         orderId: realOrderId,
@@ -361,7 +378,70 @@ export async function handleWorkflowRequest(
         yardCompatibility: yardCompatData,
         timestamp: Date.now(),
       });
-      sendJson(response, 200, { ok: true, yardCompatibility: yardCompatData });
+      sendJson(response, 200, { ok: true, yardCompatibility: yardCompatData, patioDispatch });
+      return true;
+    } catch (error) {
+      await connection.rollback();
+      throw error;
+    } finally {
+      connection.release();
+    }
+  }
+
+  // Botón de seguridad de Yard: reenvía a patio el mismo aviso (compatibilidad + fotos)
+  // sin la deduplicación por contenido, para cuando la pieza se quedó sin enviar.
+  if (patioResend) {
+    if (request.method !== 'POST') { sendJson(response, 405, { message: 'Método no permitido' }); return true; }
+    const orderId = Number(patioResend[1]);
+    const connection = await database.getConnection();
+    try {
+      await connection.beginTransaction();
+      const [orders] = await connection.query<RowDataPacket[]>(
+        'SELECT id,order_code,status,year,brand,model,product_type,product_specs,yard_compatibility FROM orders WHERE id=? AND deleted_at IS NULL FOR UPDATE',
+        [orderId]
+      );
+      if (!orders[0]) fail(404, 'Orden no encontrada');
+      const orderRow = orders[0];
+      if (!['pagado', 'reclamo'].includes(statusFromDatabase(orderRow.status))) {
+        fail(409, 'La orden ya no está en la etapa de patio.');
+      }
+      const [recentSends] = await connection.query<RowDataPacket[]>(
+        "SELECT id FROM notification_outbox WHERE dedupe_key LIKE ? AND created_at > (NOW() - INTERVAL 60 SECOND) LIMIT 1",
+        [`patio:${orderId}:%`]
+      );
+      if (recentSends[0]) fail(429, 'Espera un minuto antes de reenviar esta orden a patio.');
+
+      let yardCompatData: PatioCompatibilityPayload = {};
+      try {
+        yardCompatData = typeof orderRow.yard_compatibility === 'string'
+          ? JSON.parse(orderRow.yard_compatibility || '{}')
+          : (orderRow.yard_compatibility || {});
+      } catch {
+        yardCompatData = {};
+      }
+
+      const patioDispatch = await queueYardPatioDispatch(connection, orderId, {
+        orderCode: String(orderRow.order_code || orderId),
+        vehicleYear: orderRow.year,
+        vehicleMake: orderRow.brand,
+        vehicleModel: orderRow.model,
+        mainPart: orderRow.product_type,
+        productSpecs: orderRow.product_specs,
+      }, yardCompatData, resolvePublicBaseUrl(request), { resend: true });
+
+      if (!patioDispatch.queued) {
+        await connection.rollback();
+        sendJson(response, 400, { message: patioDispatch.skippedReason || 'No se pudo reenviar la orden a patio' });
+        return true;
+      }
+
+      await connection.execute(
+        "INSERT INTO audit_logs (user_id,username,action,resource_type,resource_id,details) VALUES (?,?,'YARD_PATIO_RESENT','order',?,?)",
+        [Number(claims.sub), claims.username || String(claims.sub), String(orderId), JSON.stringify({ orderCode: orderRow.order_code, photosQueued: patioDispatch.photosQueued })]
+      );
+
+      await connection.commit();
+      sendJson(response, 200, { ok: true, ...patioDispatch });
       return true;
     } catch (error) {
       await connection.rollback();

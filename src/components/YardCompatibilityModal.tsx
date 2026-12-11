@@ -281,6 +281,11 @@ export const YardCompatibilityModal: React.FC<YardCompatibilityModalProps> = ({
         throw new Error(data.message || 'No se pudo guardar la compatibilidad e imágenes.');
       }
 
+      const dispatch = data.patioDispatch as { queued?: boolean; photosQueued?: number } | null;
+      const dispatchNote = dispatch?.queued && dispatch.photosQueued
+        ? ` Enviada a patio con ${dispatch.photosQueued} ${dispatch.photosQueued === 1 ? 'foto' : 'fotos'}.`
+        : '';
+
       onSaved(
         data.yardCompatibility || {
           compatibilityList: finalText,
@@ -289,7 +294,7 @@ export const YardCompatibilityModal: React.FC<YardCompatibilityModalProps> = ({
           updatedAt: new Date().toISOString(),
         }
       );
-      onToast(`Compatibilidad e imágenes guardadas para orden #${order.code}`);
+      onToast(`Compatibilidad e imágenes guardadas para orden #${order.code}.${dispatchNote}`);
       onClose();
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Error al guardar');

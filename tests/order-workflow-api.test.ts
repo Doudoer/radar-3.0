@@ -1,6 +1,6 @@
 import { IncomingMessage, ServerResponse } from 'node:http';
 import { Socket } from 'node:net';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import mysql, { type Pool, type PoolConnection, type RowDataPacket } from 'mysql2/promise';
 import { enforceWorkflowUpdate, handleWorkflowRequest, recordWorkflowReopening, workflowActionSchema, workflowOrderFromRow } from '../src/server/orderWorkflow';
 import { unlockFinanceVault } from '../src/server/financeVault';
@@ -924,5 +924,88 @@ describe('workflow API transactional enforcement', () => {
     expect(connection.execute.mock.calls.some(call => String(call[0]).includes('downpayment_verified=1'))).toBe(true);
     expect(connection.execute.mock.calls.some(call => String(call[0]).includes("status='Pagado'"))).toBe(true);
     expect(connection.commit).toHaveBeenCalledOnce();
+  });
+});
+
+describe('patio resend (Yard safety button)', () => {
+  const SECRET = 'unit-test-secret-for-patio-resend-0123456789abcdef';
+  const patioRow = {
+    ...row,
+    status: 'Pagado',
+    year: 2007,
+    brand: 'Nissan',
+    model: 'Altima',
+    product_type: 'Motor',
+    product_specs: '2.5L',
+    yard_compatibility: JSON.stringify({
+      compatibilityList: 'Nissan Altima: 2007 y 2012',
+      referenceImages: ['/uploads/uno.jpg', '/uploads/dos.png'],
+    }),
+  };
+  beforeEach(() => { process.env.JWT_SECRET = SECRET; });
+  afterEach(() => { delete process.env.JWT_SECRET; });
+  const mockResendQueries = (connection: ReturnType<typeof setup>['connection'], orderRow: Record<string, unknown> | null, recent: Record<string, unknown>[] = []) => {
+    connection.query.mockReset().mockResolvedValue([[], []])
+      .mockResolvedValueOnce([(orderRow ? [orderRow] : []) as RowDataPacket[], []])
+      .mockResolvedValueOnce([recent as RowDataPacket[], []]);
+  };
+
+  it('lets yard staff resend the patio message with fresh keys and an audit entry', async () => {
+    const { database, connection } = setup();
+    mockResendQueries(connection, patioRow);
+    const { req, res, end } = request('POST');
+    const handled = await handleWorkflowRequest(req, res, '/api/orders/901/resend-patio', { sub: '15', role: 'vendedor_yarda' }, database, vi.fn());
+
+    expect(handled).toBe(true);
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(String(end.mock.calls[0][0]))).toMatchObject({ ok: true, queued: true, textQueued: 1, photosQueued: 2 });
+
+    const outbox = connection.execute.mock.calls.filter(call => String(call[0]).includes('INSERT IGNORE INTO notification_outbox'));
+    expect(outbox).toHaveLength(3);
+    outbox.forEach(call => expect(String((call[1] as unknown[])[1])).toMatch(/^patio:901:resend:[a-z0-9]+:(text|img):[a-f0-9]{32}$/));
+    expect(connection.execute.mock.calls.some(call => String(call[0]).includes('YARD_PATIO_RESENT'))).toBe(true);
+    expect(connection.commit).toHaveBeenCalledOnce();
+  });
+
+  it('rejects missing orders, out-of-stage orders, recent resends and orders without photos', async () => {
+    const missing = setup();
+    mockResendQueries(missing.connection, null);
+    const missingReq = request('POST');
+    await expect(handleWorkflowRequest(missingReq.req, missingReq.res, '/api/orders/901/resend-patio', { sub: '15', role: 'vendedor_yarda' }, missing.database, vi.fn()))
+      .rejects.toMatchObject({ statusCode: 404 });
+    expect(missing.connection.execute).not.toHaveBeenCalled();
+
+    const delivered = setup();
+    mockResendQueries(delivered.connection, { ...patioRow, status: 'Entregado' });
+    const deliveredReq = request('POST');
+    await expect(handleWorkflowRequest(deliveredReq.req, deliveredReq.res, '/api/orders/901/resend-patio', { sub: '1', role: 'admin' }, delivered.database, vi.fn()))
+      .rejects.toMatchObject({ statusCode: 409 });
+    expect(delivered.connection.execute).not.toHaveBeenCalled();
+
+    const throttled = setup();
+    mockResendQueries(throttled.connection, patioRow, [{ id: 5 }]);
+    const throttledReq = request('POST');
+    await expect(handleWorkflowRequest(throttledReq.req, throttledReq.res, '/api/orders/901/resend-patio', { sub: '15', role: 'vendedor_yarda' }, throttled.database, vi.fn()))
+      .rejects.toMatchObject({ statusCode: 429 });
+    expect(throttled.connection.execute).not.toHaveBeenCalled();
+
+    const noPhotos = setup();
+    mockResendQueries(noPhotos.connection, { ...patioRow, yard_compatibility: JSON.stringify({ compatibilityList: 'Nissan Altima', referenceImages: [] }) });
+    const noPhotosReq = request('POST');
+    await handleWorkflowRequest(noPhotosReq.req, noPhotosReq.res, '/api/orders/901/resend-patio', { sub: '15', role: 'vendedor_yarda' }, noPhotos.database, vi.fn());
+    expect(noPhotosReq.res.statusCode).toBe(400);
+    expect(JSON.parse(String(noPhotosReq.end.mock.calls[0][0])).message).toMatch(/fotos/i);
+    expect(noPhotos.connection.execute).not.toHaveBeenCalled();
+    expect(noPhotos.connection.rollback).toHaveBeenCalledOnce();
+  });
+
+  it('denies patio resends to office roles without touching the database', async () => {
+    const { database, connection } = setup();
+    const { req, res } = request('POST');
+    const handled = await handleWorkflowRequest(req, res, '/api/orders/901/resend-patio', { sub: '7', role: 'operator' }, database, vi.fn());
+    expect(handled).toBe(true);
+    expect(res.statusCode).toBe(403);
+    expect(connection.beginTransaction).not.toHaveBeenCalled();
+    expect(connection.execute).not.toHaveBeenCalled();
   });
 });

@@ -8,7 +8,8 @@ export type NotificationChannelKey =
   | 'RESPALDO_AUTOMATICO'
   | 'BUSQUEDA_SUBASTAS'
   | 'LISTA_RECLAMOS'
-  | 'ALERTA_SEGURIDAD';
+  | 'ALERTA_SEGURIDAD'
+  | 'PATIO_COMPATIBILIDAD';
 
 export type NotificationTargetType = 'superadmin_only' | 'creator_dynamic' | 'configurable_multicast';
 
@@ -201,5 +202,19 @@ export const DEFAULT_NOTIFICATION_CHANNELS: NotificationChannelConfig[] = [
     triggerNotes: 'Exclusivo: Notificación inmediata de alta prioridad enviada al WhatsApp del Super Administrador.',
     badgeLabel: '🚨 Alta Prioridad (Super Admin)',
     icon: 'security',
+  },
+  {
+    key: 'PATIO_COMPATIBILIDAD',
+    name: 'Patio · Compatibilidad y Fotos',
+    category: 'Taller & Operaciones',
+    description: 'Envío automático al patio de la compatibilidad (marcas y años) y las fotos de referencia al guardarlas desde la orden.',
+    targetType: 'configurable_multicast',
+    isEnabled: true,
+    superadminEnabled: false,
+    operatorIds: [],
+    externalContactIds: [],
+    triggerNotes: 'Se dispara al guardar "Compatibilidad y fotos" de una orden con al menos una foto. Configura aquí los números del patio como contactos externos; el texto y cada foto se envían como mensajes separados.',
+    badgeLabel: 'Multidestino Configurable',
+    icon: 'photo_library',
   },
 ];

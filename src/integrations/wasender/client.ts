@@ -188,13 +188,15 @@ export class WasenderClient {
     return this.enqueue(async () => {
       const { finalTo, isRedirected, originalTo } = this.resolveRecipient(message.to);
       let caption = message.caption || '';
-      if (isRedirected) {
+      // Las fotos sin texto se envían limpias para que WhatsApp las agrupe en álbum.
+      if (isRedirected && caption) {
         caption += `\n\n_🧪 [Modo Pruebas Radar V3 • Destinatario original: ${originalTo}]_`;
       }
 
+      // Wasender rechaza `text` vacío; sin caption se omite para que la foto llegue limpia y se agrupe en álbum.
       const res = await this.request<{ success?: boolean; data?: { msgId?: number; jid?: string; status?: string } }>(this.sendTextPath, {
         to: finalTo,
-        text: caption,
+        ...(caption ? { text: caption } : {}),
         imageUrl: message.url,
       });
 

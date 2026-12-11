@@ -18,7 +18,7 @@ import {
 import { resolveRecipientsForEvent } from '../src/integrations/wasender/notificationService';
 
 describe('Wasender WhatsApp Notification Routing Rules', () => {
-  it('should define all 10 business channels with correct defaults', () => {
+  it('should define all 11 business channels with correct defaults', () => {
     const keys = DEFAULT_NOTIFICATION_CHANNELS.map((ch) => ch.key);
     expect(keys).toContain('NUEVA_VENTA');
     expect(keys).toContain('BUSQUEDA_SUBASTAS');
@@ -30,7 +30,8 @@ describe('Wasender WhatsApp Notification Routing Rules', () => {
     expect(keys).toContain('SOLICITUD_REEMBOLSO');
     expect(keys).toContain('CAMBIO_ESTATUS');
     expect(keys).toContain('ALERTA_SEGURIDAD');
-    expect(DEFAULT_NOTIFICATION_CHANNELS.length).toBe(10);
+    expect(keys).toContain('PATIO_COMPATIBILIDAD');
+    expect(DEFAULT_NOTIFICATION_CHANNELS.length).toBe(11);
   });
 
   it('should enforce superadmin_only target type for security-critical channels', () => {

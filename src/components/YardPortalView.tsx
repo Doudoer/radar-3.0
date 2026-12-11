@@ -93,6 +93,7 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
   const [markingReadyId, setMarkingReadyId] = useState<string | null>(null);
   const [revertingYardReadyId, setRevertingYardReadyId] = useState<string | null>(null);
   const [markingUnavailableId, setMarkingUnavailableId] = useState<string | null>(null);
+  const [resendingPatioId, setResendingPatioId] = useState<string | null>(null);
   const [markingClaimReadyId, setMarkingClaimReadyId] = useState<string | null>(null);
   const [revertingClaimReadyId, setRevertingClaimReadyId] = useState<string | null>(null);
   const [orderForClaimReady, setOrderForClaimReady] = useState<Order | null>(null);
@@ -581,6 +582,24 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
     }
   };
 
+  // Botón de seguridad: reenvía a patio el aviso de compatibilidad + fotos por WhatsApp
+  const handleResendPatio = async (order: Order) => {
+    if (resendingPatioId) return;
+    setResendingPatioId(order.id);
+    triggerHaptic(15);
+    try {
+      const response = await apiFetch(`/orders/${order.id}/resend-patio`, { method: 'POST' });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.message || 'No se pudo reenviar la orden al patio.');
+      const photos = Number(data.photosQueued) || 0;
+      showToast(`📤 Orden #${order.code} reenviada al patio por WhatsApp con ${photos} ${photos === 1 ? 'foto' : 'fotos'}.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'No se pudo reenviar la orden al patio', 'error');
+    } finally {
+      setResendingPatioId(null);
+    }
+  };
+
   // Copiar datos de contacto al portapapeles
   const copyText = async (text: string): Promise<boolean> => {
     try {
@@ -1041,6 +1060,26 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
                         </span>
                       )}
                     </div>
+
+                    {/* Botón de seguridad: reenvío manual del aviso a patio (texto + fotos) */}
+                    {(order.status === 'pagado' || order.status === 'reclamo') && (
+                      <button
+                        type="button"
+                        disabled={resendingPatioId === order.id}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleResendPatio(order);
+                        }}
+                        aria-label={`Reenviar orden ${order.code} al patio por WhatsApp`}
+                        title="Reenviar compatibilidad y fotos a los números del patio"
+                        className="yard-btn yard-btn--ghost w-full px-3 text-[11px] disabled:opacity-60"
+                      >
+                        <span aria-hidden="true" className={`material-symbols-outlined text-[17px] ${resendingPatioId === order.id ? 'animate-spin' : ''}`}>
+                          {resendingPatioId === order.id ? 'progress_activity' : 'send'}
+                        </span>
+                        <span className="truncate">{resendingPatioId === order.id ? 'Reenviando…' : 'Reenviar por WhatsApp'}</span>
+                      </button>
+                    )}
 
                     {/* Aviso de subasta: siempre visible y accionable */}
                     {order.status === 'pagado' && order.yardPieceUnavailable && !isReadyInYard && (
