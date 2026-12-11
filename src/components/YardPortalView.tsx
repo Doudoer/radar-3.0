@@ -592,7 +592,11 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.message || 'No se pudo reenviar la orden al patio.');
       const photos = Number(data.photosQueued) || 0;
-      showToast(`📤 Orden #${order.code} reenviada al patio por WhatsApp con ${photos} ${photos === 1 ? 'foto' : 'fotos'}.`);
+      const texts = Number(data.textQueued) || 0;
+      const detail = texts > 0
+        ? `texto de detalles + ${photos} ${photos === 1 ? 'foto' : 'fotos'}`
+        : `${photos} ${photos === 1 ? 'foto' : 'fotos'} (el mensaje de detalles ya estaba enviado)`;
+      showToast(`📤 Orden #${order.code} reenviada al patio por WhatsApp: ${detail}.`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'No se pudo reenviar la orden al patio', 'error');
     } finally {

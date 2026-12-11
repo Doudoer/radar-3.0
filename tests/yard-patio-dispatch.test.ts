@@ -17,6 +17,8 @@ const SECRET = 'unit-test-secret-for-patio-media-tokens-0123456789';
 
 const order = {
   orderCode: 'A-100',
+  kind: 'venta' as const,
+  vin: '5N929760',
   vehicleYear: 2012,
   vehicleMake: 'Toyota',
   vehicleModel: 'Camry',
@@ -63,14 +65,25 @@ describe('patio media tokens', () => {
 });
 
 describe('formato del mensaje de patio', () => {
-  it('incluye orden, vehículo, compatibilidad y cantidad de fotos sin duplicar el encabezado', () => {
+  it('incluye tipo de orden, VIN, datos de la pieza, compatibilidad y cantidad de fotos', () => {
     const message = formatPatioMessage(order, compatibility, 2);
-    expect(message).toContain('Orden #A-100 · Motor');
-    expect(message).toContain('Vehículo: 2012 Toyota Camry');
-    expect(message).toContain('Detalle: 2.5L 4 cilindros');
+    expect(message).toContain('🚀 *NUEVA VENTA* | `#A-100`');
+    expect(message).toContain('VIN · 5N929760');
+    expect(message).toContain('Año: 2012');
+    expect(message).toContain('Marca: Toyota');
+    expect(message).toContain('Modelo: Camry');
+    expect(message).toContain('Motor/Transmisión: Motor');
+    expect(message).toContain('Descripción: 2.5L 4 cilindros');
     expect(message).toContain('*Nissan Altima: 2007 y 2012.');
-    expect(message.match(/Compatibilidad:/g)).toHaveLength(1);
+    expect(message.match(/Compatibilidad \(marcas y años\):/g)).toHaveLength(1);
     expect(message).toContain('📷 2 fotos a continuación');
+  });
+
+  it('marca los reenvíos de reclamo con su propio encabezado', () => {
+    const message = formatPatioMessage({ ...order, kind: 'reclamo', vin: null }, compatibility, 1);
+    expect(message).toContain('⚠️ *RECLAMO* | `#A-100`');
+    expect(message).not.toContain('VIN ·');
+    expect(message).toContain('📷 1 foto a continuación');
   });
 
   it('genera compatibilidad desde vehículos estructurados cuando no hay texto manual', () => {
@@ -126,7 +139,8 @@ describe('queueYardPatioDispatch', () => {
 
     const textPayload = JSON.parse(String(execute.mock.calls[0][1][0]));
     expect(textPayload.eventKey).toBe('PATIO_COMPATIBILIDAD');
-    expect(textPayload.messageText).toContain('Vehículo: 2012 Toyota Camry');
+    expect(textPayload.messageText).toContain('Marca: Toyota');
+    expect(textPayload.messageText).toContain('Compatibilidad (marcas y años):');
     expect(String(execute.mock.calls[0][1][1])).toMatch(/^patio:42:text:[a-f0-9]{32}$/);
 
     const firstImage = JSON.parse(String(execute.mock.calls[1][1][0]));

@@ -10,6 +10,8 @@ const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif']);
 
 export interface PatioOrderSummary {
   orderCode: string;
+  kind?: 'venta' | 'reclamo';
+  vin?: string | null;
   vehicleYear?: string | number | null;
   vehicleMake?: string | null;
   vehicleModel?: string | null;
@@ -80,18 +82,20 @@ export const formatPatioMessage = (
   compat: PatioCompatibilityPayload,
   photoCount: number,
 ): string => {
-  const vehicle = [order.vehicleYear, order.vehicleMake, order.vehicleModel]
-    .filter((value) => value !== null && value !== undefined && String(value).trim() !== '')
-    .join(' ')
-    .trim();
-  const lines = [
-    '🔧 PATIO · COMPATIBILIDAD Y FOTOS',
-    `Orden #${order.orderCode}${order.mainPart ? ` · ${order.mainPart}` : ''}`,
-    `Vehículo: ${vehicle || 'sin datos'}`,
-  ];
+  const title = order.kind === 'reclamo' ? '⚠️ *RECLAMO*' : '🚀 *NUEVA VENTA*';
+  const lines = [`${title} | \`#${order.orderCode}\``];
+  const vin = String(order.vin || '').trim();
+  if (vin) lines.push(`VIN · ${vin}`);
+  lines.push(`Año: ${order.vehicleYear ?? 'sin dato'}`);
+  lines.push(`Marca: ${order.vehicleMake || 'sin dato'}`);
+  lines.push(`Modelo: ${order.vehicleModel || 'sin dato'}`);
+  if (order.mainPart) lines.push(`Motor/Transmisión: ${order.mainPart}`);
   const specs = String(order.productSpecs || '').trim();
-  if (specs) lines.push(`Detalle: ${specs}`);
-  lines.push('Compatibilidad:', formatPatioCompatibilityText(compat) || '(sin detalle)');
+  if (specs) lines.push(`Descripción: ${specs}`);
+  lines.push('');
+  lines.push('Compatibilidad (marcas y años):');
+  lines.push(formatPatioCompatibilityText(compat) || '(sin detalle)');
+  lines.push('');
   lines.push(`📷 ${photoCount} ${photoCount === 1 ? 'foto' : 'fotos'} a continuación`);
   return lines.join('\n');
 };

@@ -291,8 +291,9 @@ export async function handleWorkflowRequest(
   const exemptDownpayment = pathname.match(/^\/api\/orders\/(\d+)\/exempt-downpayment$/);
   const yardCompatibility = pathname.match(/^\/api\/orders\/([a-zA-Z0-9_-]+)\/yard-compatibility$/);
   const patioResend = pathname.match(/^\/api\/orders\/(\d+)\/resend-patio$/);
+  const patioDeliveries = pathname.match(/^\/api\/orders\/(\d+)\/patio-deliveries$/);
   const queue = pathname === '/api/workflow/tasks';
-  if (!match && !queue && !assignment && !yardReady && !yardReadyAck && !yardReadyRevert && !yardUnavailable && !claimReady && !claimReadyRevert && !verifyDownpayment && !exemptDownpayment && !yardCompatibility && !patioResend) return false;
+  if (!match && !queue && !assignment && !yardReady && !yardReadyAck && !yardReadyRevert && !yardUnavailable && !claimReady && !claimReadyRevert && !verifyDownpayment && !exemptDownpayment && !yardCompatibility && !patioResend && !patioDeliveries) return false;
   const isYardAction = Boolean(yardReady || yardUnavailable || claimReady || patioResend);
   if (queue) {
     if (!requireRole(response, claims, 'admin', 'operator', 'vendedor_yarda')) return true;
@@ -328,7 +329,7 @@ export async function handleWorkflowRequest(
     try {
       await connection.beginTransaction();
       const [orders] = await connection.query<RowDataPacket[]>(
-        'SELECT id,version,order_code,year,brand,model,product_type,product_specs FROM orders WHERE (id=? OR order_code=?) AND deleted_at IS NULL FOR UPDATE',
+        'SELECT id,version,order_code,status,year,brand,model,vin_nr,product_type,product_specs FROM orders WHERE (id=? OR order_code=?) AND deleted_at IS NULL FOR UPDATE',
         [orderId, orderId]
       );
       if (!orders[0]) {
@@ -360,6 +361,8 @@ export async function handleWorkflowRequest(
       try {
         patioDispatch = await queueYardPatioDispatch(connection, realOrderId, {
           orderCode: String(orders[0].order_code || realOrderId),
+          kind: statusFromDatabase(orders[0].status) === 'reclamo' ? 'reclamo' : 'venta',
+          vin: orders[0].vin_nr,
           vehicleYear: orders[0].year,
           vehicleMake: orders[0].brand,
           vehicleModel: orders[0].model,
@@ -397,7 +400,7 @@ export async function handleWorkflowRequest(
     try {
       await connection.beginTransaction();
       const [orders] = await connection.query<RowDataPacket[]>(
-        'SELECT id,order_code,status,year,brand,model,product_type,product_specs,yard_compatibility FROM orders WHERE id=? AND deleted_at IS NULL FOR UPDATE',
+        'SELECT id,order_code,status,year,brand,model,vin_nr,product_type,product_specs,yard_compatibility FROM orders WHERE id=? AND deleted_at IS NULL FOR UPDATE',
         [orderId]
       );
       if (!orders[0]) fail(404, 'Orden no encontrada');
@@ -422,6 +425,8 @@ export async function handleWorkflowRequest(
 
       const patioDispatch = await queueYardPatioDispatch(connection, orderId, {
         orderCode: String(orderRow.order_code || orderId),
+        kind: statusFromDatabase(orderRow.status) === 'reclamo' ? 'reclamo' : 'venta',
+        vin: orderRow.vin_nr,
         vehicleYear: orderRow.year,
         vehicleMake: orderRow.brand,
         vehicleModel: orderRow.model,
@@ -434,6 +439,10 @@ export async function handleWorkflowRequest(
         sendJson(response, 400, { message: patioDispatch.skippedReason || 'No se pudo reenviar la orden a patio' });
         return true;
       }
+
+      console.log(
+        `[YardPatio] Reenvío encolado order=${orderId} texto=${patioDispatch.textQueued} fotos=${patioDispatch.photosQueued}`,
+      );
 
       await connection.execute(
         "INSERT INTO audit_logs (user_id,username,action,resource_type,resource_id,details) VALUES (?,?,'YARD_PATIO_RESENT','order',?,?)",
@@ -449,6 +458,47 @@ export async function handleWorkflowRequest(
     } finally {
       connection.release();
     }
+  }
+
+  // Diagnóstico admin: filas del outbox (texto y fotos) generadas por el patio de una orden.
+  if (patioDeliveries) {
+    if (!requireRole(response, claims, 'admin')) return true;
+    const orderId = Number(patioDeliveries[1]);
+    const [events] = await database.query<RowDataPacket[]>(
+      'SELECT id FROM notification_outbox WHERE dedupe_key LIKE ? ORDER BY id DESC LIMIT 30',
+      [`patio:${orderId}:%`],
+    );
+    const eventIds = events.map((row) => Number(row.id));
+    let rows: RowDataPacket[] = [];
+    if (eventIds.length) {
+      [rows] = await database.query<RowDataPacket[]>(
+        `SELECT id,status,attempts,last_error,created_at,dedupe_key,payload FROM notification_outbox
+         WHERE id IN (?) OR dedupe_key REGEXP ? ORDER BY id ASC`,
+        [eventIds, `^(${eventIds.join('|')}):`],
+      );
+    }
+    const sanitize = (row: RowDataPacket) => {
+      let payload: any = {};
+      try {
+        payload = typeof row.payload === 'string' ? JSON.parse(row.payload) : row.payload || {};
+      } catch {
+        payload = {};
+      }
+      const to = String(payload.to || '');
+      const text = String(payload.text ?? payload.messageText ?? '');
+      return {
+        id: Number(row.id),
+        status: row.status,
+        attempts: Number(row.attempts || 0),
+        lastError: row.last_error || null,
+        createdAt: row.created_at,
+        media: Boolean(payload.mediaUrl || payload.context?.mediaUrl),
+        to: to ? `***${to.replace(/\D/g, '').slice(-4)}` : null,
+        textPreview: text ? text.slice(0, 160) : null,
+      };
+    };
+    sendJson(response, 200, { ok: true, orderId, eventRows: eventIds.length, rows: rows.map(sanitize) });
+    return true;
   }
 
   if (yardReady) {
