@@ -8,6 +8,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import secrets
+import shutil
 import signal
 import subprocess
 import sys
@@ -20,6 +21,69 @@ APP = "radar-3-app-yel259"
 DB = "radar-v3-db-rbvsox"
 DATABASE = "radar_v3"
 ROOT = Path("/root/radar-releases")
+KEEP_RELEASES = max(2, int(os.environ.get("RADAR_KEEP_RELEASES", "3")))
+FULL_KEEP_RELEASES = max(1, int(os.environ.get("RADAR_FULL_KEEP_RELEASES", "2")))
+KEEP_SWAP_IMAGES = max(2, int(os.environ.get("RADAR_KEEP_SWAP_IMAGES", "4")))
+HEAVY_ARTIFACTS = ("source", "source.tar", "database.sql.gz", "database.sha256", "files.tar.gz", "build.log")
+SWAP_IMAGE_PREFIXES = ("radar-candidate:", "radar-rollback:")
+SHA_RE = re.compile(r"[a-f0-9]{40}")
+
+
+def prune_release_storage(current_sha):
+    """Delete stale release dirs and heavy backups of old ones; never touch the in-flight release."""
+    now = time.time()
+    candidates = []
+    for entry in ROOT.iterdir():
+        if entry.name == current_sha or entry.is_symlink() or not entry.is_dir():
+            continue
+        if not SHA_RE.fullmatch(entry.name):
+            continue
+        try:
+            candidates.append((entry.stat().st_mtime, entry))
+        except OSError:
+            continue
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    kept = candidates[: KEEP_RELEASES - 1]
+    fresh = set()
+    for mtime, entry in candidates[KEEP_RELEASES - 1:]:
+        if now - mtime < 7200:
+            kept.append((mtime, entry))
+            fresh.add(entry.name)
+            continue
+        shutil.rmtree(entry, ignore_errors=True)
+    kept.sort(key=lambda item: item[0], reverse=True)
+    protected = {current_sha, *fresh}
+    if kept:
+        protected.add(kept[0][1].name)
+    # current_sha cuenta como la release más nueva; protege las FULL_KEEP_RELEASES más recientes en total.
+    for _mtime, entry in kept[FULL_KEEP_RELEASES - 1:]:
+        if entry.name in protected:
+            continue
+        for name in HEAVY_ARTIFACTS:
+            target = entry / name
+            try:
+                if target.is_symlink() or not target.exists():
+                    continue
+                if target.is_dir():
+                    shutil.rmtree(target, ignore_errors=True)
+                else:
+                    target.unlink(missing_ok=True)
+            except OSError:
+                continue
+
+
+def prune_swap_images(current_sha):
+    """Remove candidate/rollback image tags beyond the newest ones; running images keep their IDs."""
+    listing = run(["docker", "images", "--format", "{{.Repository}}:{{.Tag}} {{.CreatedAt}}"]).splitlines()
+    for prefix in SWAP_IMAGE_PREFIXES:
+        refs = [line.split(" ", 1)[0] for line in listing if line.startswith(prefix)]
+        for ref in refs[KEEP_SWAP_IMAGES:]:
+            if ref == f"{prefix}{current_sha}":
+                continue
+            try:
+                run(["docker", "rmi", ref])
+            except RuntimeError:
+                continue
 
 
 def parse_command(value):
@@ -292,6 +356,11 @@ def main():
     with (ROOT / "deployment.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if operation == "prepare":
+            try:
+                prune_release_storage(sha)
+                prune_swap_images(sha)
+            except Exception as error:
+                print(f"Storage cleanup skipped ({type(error).__name__}); deploy continues", flush=True)
             prepare(sha)
         else:
             try:

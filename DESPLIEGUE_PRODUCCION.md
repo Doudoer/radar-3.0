@@ -79,8 +79,13 @@ ejecuta seeds ni reemplaza produccion por una base local. Los binds siguen:
 - Verificacion fallida tras promover: vuelve a la imagen anterior sin restaurar
   SQL ni sobrescribir nuevas ventas. Revisar Actions y logs privados de Dokploy.
 - Respaldos y evidencia: `/root/radar-releases/<sha>/`, privados para root.
-  Conservarlos fuera de Git. No hay borrado automatico de releases; revisar
-  espacio y retencion de forma administrativa.
+  Conservarlos fuera de Git. `deploy/release.py` limpia automaticamente en cada
+  `prepare`: conserva las 3 releases mas recientes (las mas nuevas completas),
+  elimina las mas antiguas con mas de 2 horas y quita de las conservadas mas
+  viejas los respaldos pesados (`database.sql.gz`, `files.tar.gz`, `source.tar`,
+  `source/`, `build.log`). Tambien elimina tags `radar-candidate:` /
+  `radar-rollback:` mas alla de los 4 mas recientes; la imagen en ejecucion no
+  se toca porque usa su ID, no el tag.
 - Para reintentar un SHA que ya tiene directorio, inspeccionar primero el
   error y respaldo; no borrar evidencia ni promover manualmente a ciegas.
 - DDL destructivo, cambios incompatibles o migraciones de datos necesitan un
@@ -106,5 +111,13 @@ recuperacion ante perdida total del VPS o fallos de disco.
 
 - **Limpieza interna de RADAR (`src/server/maintenance.ts`):** desde **Sistema → Mantenimiento** se configuran las reglas de retención para órdenes entregadas (tras expirar garantía y sin reclamos abiertos), reembolsadas (`30` días por defecto), canceladas (inmediato), audios PBX (`30` días conservando puntaje IA y transcripción) y respaldos SQL antiguos (conservando siempre al menos los 5 más recientes).
 - **Monitoreo y alertas VPS:** reporta uso de CPU, RAM y disco en el panel y envía alertas por WhatsApp (Wasender) al Super Administrador al superar los umbrales configurados.
-- **Agente de limpieza en el host (`scripts/vps-docker-prune-agent.py`):** servicio `systemd` (`radar-vps-prune.service`) ejecutado con Python 3 en el VPS (`http://172.18.0.1:9898`, accesible solo desde la red interna de Docker, nunca desde internet). Limpia imágenes y caché de build Docker (`> 7` días, sin tocar volúmenes) y carpetas antiguas en `/root/radar-releases/` conservando siempre las 5 más recientes.
+- **Agente de limpieza en el host (`scripts/vps-docker-prune-agent.py`):** servicio `systemd` (`radar-vps-prune.service`) ejecutado con Python 3 en el VPS (`http://172.18.0.1:9898`, accesible solo desde la red interna de Docker, nunca desde internet). Limpia imagenes y cache de build Docker con mas de 48 horas (`IMAGE_PRUNE_AGE_HOURS`, sin tocar volumenes ni contenedores activos), conserva las 3 releases mas recientes de `/root/radar-releases/` (`KEEP_RELEASES`) y elimina los respaldos pesados de las conservadas mas viejas (`FULL_KEEP_RELEASES=2`). Devuelve `docker system df` antes/despues y el espacio libre del disco.
+- **Ejecucion automatica:** la limpieza diaria de RADAR (`runScheduledMaintenance`) ejecuta el prune del agente ademas de la retencion de archivos cuando la URL y el secreto estan configurados en **Sistema → Mantenimiento**. El boton "Limpiar Docker ahora" ejecuta el mismo prune de forma manual. El boton "Ejecutar limpieza ahora" solo aplica la retencion de archivos de la app.
+- **Como actualizar el agente en el VPS:** el script vive en `/root/` (propiedad de root); editar `scripts/vps-docker-prune-agent.py` en el repositorio no cambia la copia del host. Tras cambiar el script, copiarlo al VPS y reiniciar el servicio:
+  ```sh
+  sudo cp scripts/vps-docker-prune-agent.py /root/vps-docker-prune-agent.py
+  sudo systemctl restart radar-vps-prune.service
+  sudo systemctl status radar-vps-prune.service --no-pager
+  ```
+  Si el servicio no existe aun, crearlo con la misma linea `MAINTENANCE_SECRET=... HOST=172.18.0.1 PORT=9898 python3 /root/vps-docker-prune-agent.py` y guardar el secreto en `app_settings`.
 - **Credenciales del agente:** el secreto (`MAINTENANCE_SECRET`) se almacena únicamente en `/etc/systemd/system/radar-vps-prune.service` en el VPS y en la tabla `app_settings` de RADAR (`maintenance.docker_prune_secret`), nunca en Git.

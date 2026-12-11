@@ -1,5 +1,6 @@
 import importlib.util
 import io
+import os
 from pathlib import Path
 import tarfile
 import tempfile
@@ -82,6 +83,53 @@ class ReleaseGateTests(unittest.TestCase):
                 release.verify(sha)
                 self.assertEqual(sleep.call_count, 3)
                 self.assertTrue((root / sha / "verified.json").exists())
+
+    def test_release_storage_prune_keeps_newest_and_strips_older_backups(self):
+        shas = [chr(ord("a") + index) * 40 for index in range(4)]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            now = 1_700_000_000
+            ages = {0: 0, 1: 3600, 2: 3 * 3600, 3: 3 * 86400}
+            for index, sha in enumerate(shas):
+                folder = root / sha
+                folder.mkdir()
+                (folder / "prepared.json").write_text('{"sha": "x"}')
+                (folder / "database.sql.gz").write_text("dump")
+                (folder / "files.tar.gz").write_text("files")
+                (folder / "source").mkdir()
+                (folder / "source" / "package.json").write_text("{}")
+                mtime = now - ages[index]
+                os.utime(folder, (mtime, mtime))
+            with patch.object(release, "ROOT", root), patch.object(release.time, "time", return_value=now):
+                release.prune_release_storage(shas[0])
+
+            self.assertFalse((root / shas[3]).exists())
+            for sha in shas[:2]:
+                self.assertTrue((root / sha / "database.sql.gz").exists())
+                self.assertTrue((root / sha / "source" / "package.json").exists())
+            self.assertTrue((root / shas[2] / "prepared.json").exists())
+            self.assertFalse((root / shas[2] / "database.sql.gz").exists())
+            self.assertFalse((root / shas[2] / "source").exists())
+
+    def test_swap_image_prune_drops_old_tags_but_never_the_current_sha(self):
+        listing = "\n".join(
+            f"radar-candidate:{sha} 2026-12-11 10:00:00 -0500 EST"
+            for sha in [chr(ord("a") + index) * 40 for index in range(6)]
+        )
+        removed = []
+
+        def fake_run(args, data=None, retry_codes=()):
+            if args[:2] == ["docker", "images"]:
+                return listing
+            removed.append(args)
+            return ""
+
+        current = "f" * 40
+        with patch.object(release, "run", side_effect=fake_run):
+            release.prune_swap_images(current)
+
+        self.assertNotIn(["docker", "rmi", f"radar-candidate:{current}"], removed)
+        self.assertEqual(removed, [["docker", "rmi", f"radar-candidate:{'e' * 40}"]])
 
     def test_missing_checkout_is_explicitly_retried_but_other_failures_are_fatal(self):
         from subprocess import CompletedProcess

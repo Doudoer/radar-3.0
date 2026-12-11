@@ -761,15 +761,27 @@ export const evaluateAndSendVpsAlerts = async (
   return { sent, reasons, vps };
 };
 
+export const runScheduledMaintenance = async (pool: Pool): Promise<void> => {
+  const settings = await readMaintenanceSettings(pool);
+  if (!settings.autoEnabled) return;
+  if (settings.lastRunAt && Date.now() - Date.parse(settings.lastRunAt) < 23 * 60 * 60 * 1000) return;
+  await runMaintenanceCleanup(pool, { dryRun: false });
+  if (!settings.dockerPruneUrl || !settings.dockerPruneSecretConfigured) return;
+  try {
+    const prune = await triggerRemoteDockerPrune(pool);
+    console.log(
+      `[Maintenance] Prune Docker automático: releases=${prune.releasesRemoved ?? 0} `
+      + `stripped=${prune.releasesStripped ?? 0} liberado=${prune.releasesBytesFreed ?? 0}B`,
+    );
+  } catch (err) {
+    console.warn('[Maintenance] Prune Docker automático falló:', err);
+  }
+};
+
 export const startMaintenanceScheduler = (pool: Pool, wasender?: any): NodeJS.Timeout => {
   const tick = async () => {
     try {
-      const settings = await readMaintenanceSettings(pool);
-      if (settings.autoEnabled) {
-        if (!settings.lastRunAt || Date.now() - Date.parse(settings.lastRunAt) >= 23 * 60 * 60 * 1000) {
-          await runMaintenanceCleanup(pool, { dryRun: false });
-        }
-      }
+      await runScheduledMaintenance(pool);
       if (wasender) {
         await evaluateAndSendVpsAlerts(pool, wasender);
       }
@@ -794,6 +806,9 @@ export const triggerRemoteDockerPrune = async (
   builderOutput?: string;
   releasesRemoved?: number;
   releasesBytesFreed?: number;
+  releasesStripped?: number;
+  releasesBytesStripped?: number;
+  diskFreeBytesAfter?: number | null;
   message?: string;
 }> => {
   const [rows] = await pool.query<RowDataPacket[]>(
@@ -821,5 +836,8 @@ export const triggerRemoteDockerPrune = async (
     builderOutput: String(payload.builderOutput || ''),
     releasesRemoved: Number(payload.releasesRemoved || 0),
     releasesBytesFreed: Number(payload.releasesBytesFreed || 0),
+    releasesStripped: Number(payload.releasesStripped || 0),
+    releasesBytesStripped: Number(payload.releasesBytesStripped || 0),
+    diskFreeBytesAfter: payload.diskAfter?.freeBytes != null ? Number(payload.diskAfter.freeBytes) : null,
   };
 };

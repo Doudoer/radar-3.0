@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """
 Agente ligero de limpieza para el host del VPS (Dokploy / RADAR).
-- Ejecuta prune seguro de imágenes Docker y caché de builds (> 7 días),
+- Ejecuta prune seguro de imágenes Docker y caché de builds (por defecto > 48 horas),
   sin tocar contenedores activos ni volúmenes de base de datos/uploads.
-- Limpia carpetas antiguas de /root/radar-releases conservando siempre las 5 más recientes.
+- Limpia carpetas antiguas de /root/radar-releases conservando las 3 más recientes y
+  elimina respaldos pesados (dump SQL, archivos, fuente) de las conservadas más viejas.
 
 Uso en el VPS:
   MAINTENANCE_SECRET=tu_secreto HOST=172.18.0.1 PORT=9898 python3 scripts/vps-docker-prune-agent.py
+
+Variables opcionales: IMAGE_PRUNE_AGE_HOURS (48), KEEP_RELEASES (3), FULL_KEEP_RELEASES (2).
 """
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hmac
@@ -21,7 +24,10 @@ PORT = int(os.environ.get('PORT', '9898'))
 HOST = os.environ.get('HOST', '172.18.0.1')
 SECRET = os.environ.get('MAINTENANCE_SECRET', '').strip()
 RELEASES_DIR = os.environ.get('RADAR_RELEASES_DIR', '/root/radar-releases')
-KEEP_RELEASES = max(3, int(os.environ.get('KEEP_RELEASES', '5')))
+KEEP_RELEASES = max(2, int(os.environ.get('KEEP_RELEASES', '3')))
+FULL_KEEP_RELEASES = max(1, int(os.environ.get('FULL_KEEP_RELEASES', '2')))
+IMAGE_PRUNE_AGE_HOURS = max(1, int(os.environ.get('IMAGE_PRUNE_AGE_HOURS', '48')))
+HEAVY_ARTIFACTS = ('source', 'source.tar', 'database.sql.gz', 'database.sha256', 'files.tar.gz', 'build.log')
 SHA_DIR_RE = re.compile(r'^[0-9a-f]{40}$')
 
 if not SECRET:
@@ -41,9 +47,35 @@ def dir_size_bytes(path: str) -> int:
     return total
 
 
+def strip_heavy_artifacts(release_dir: str) -> int:
+    freed = 0
+    for name in HEAVY_ARTIFACTS:
+        target = os.path.join(release_dir, name)
+        if os.path.islink(target) or not os.path.exists(target):
+            continue
+        try:
+            if os.path.isdir(target):
+                freed += dir_size_bytes(target)
+                shutil.rmtree(target, ignore_errors=False)
+            else:
+                freed += os.path.getsize(target)
+                os.unlink(target)
+        except OSError:
+            continue
+    return freed
+
+
+def disk_snapshot() -> dict:
+    try:
+        usage = shutil.disk_usage(RELEASES_DIR if os.path.isdir(RELEASES_DIR) else '/')
+        return {'freeBytes': usage.free, 'totalBytes': usage.total}
+    except OSError:
+        return {}
+
+
 def prune_old_releases() -> dict:
     if not os.path.isdir(RELEASES_DIR):
-        return {'removedCount': 0, 'keptCount': 0, 'freedBytes': 0}
+        return {'removedCount': 0, 'keptCount': 0, 'freedBytes': 0, 'strippedCount': 0, 'strippedBytes': 0}
 
     entries = []
     now = time.time()
@@ -66,20 +98,36 @@ def prune_old_releases() -> dict:
 
     removed_count = 0
     freed_bytes = 0
+    fresh_names = set()
     for mtime, _name, full in candidates:
         # Nunca borrar una carpeta modificada en las últimas 2 horas (por seguridad ante deploys en curso)
         if (now - mtime) < 7200:
             to_keep.append((mtime, _name, full))
+            fresh_names.add(_name)
             continue
         size = dir_size_bytes(full)
         shutil.rmtree(full, ignore_errors=False)
         removed_count += 1
         freed_bytes += size
 
+    # Las releases conservadas más viejas pierden respaldos pesados (dump SQL + archivos + fuente).
+    to_keep.sort(key=lambda item: item[0], reverse=True)
+    stripped_count = 0
+    stripped_bytes = 0
+    for _mtime, name, full in to_keep[FULL_KEEP_RELEASES:]:
+        if name in fresh_names:
+            continue
+        stripped = strip_heavy_artifacts(full)
+        if stripped > 0:
+            stripped_count += 1
+            stripped_bytes += stripped
+
     return {
         'removedCount': removed_count,
         'keptCount': len(to_keep),
         'freedBytes': freed_bytes,
+        'strippedCount': stripped_count,
+        'strippedBytes': stripped_bytes,
     }
 
 
@@ -125,21 +173,36 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == '/prune':
             try:
+                age_filter = f'until={IMAGE_PRUNE_AGE_HOURS}h'
+                disk_before = disk_snapshot()
+                df_before = subprocess.run(
+                    ['docker', 'system', 'df'],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                ).stdout.strip()
                 img = subprocess.run(
-                    ['docker', 'image', 'prune', '-af', '--filter', 'until=168h'],
+                    ['docker', 'image', 'prune', '-af', '--filter', age_filter],
                     capture_output=True,
                     text=True,
                     timeout=120,
                     check=True,
                 )
                 bld = subprocess.run(
-                    ['docker', 'builder', 'prune', '-af', '--filter', 'until=168h'],
+                    ['docker', 'builder', 'prune', '-af', '--filter', age_filter],
                     capture_output=True,
                     text=True,
                     timeout=120,
                     check=True,
                 )
                 releases = prune_old_releases()
+                disk_after = disk_snapshot()
+                df_after = subprocess.run(
+                    ['docker', 'system', 'df'],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                ).stdout.strip()
                 self.send_json(
                     200,
                     {
@@ -149,6 +212,13 @@ class Handler(BaseHTTPRequestHandler):
                         'releasesRemoved': releases['removedCount'],
                         'releasesKept': releases['keptCount'],
                         'releasesBytesFreed': releases['freedBytes'],
+                        'releasesStripped': releases['strippedCount'],
+                        'releasesBytesStripped': releases['strippedBytes'],
+                        'imageAgeHours': IMAGE_PRUNE_AGE_HOURS,
+                        'systemDfBefore': df_before,
+                        'systemDfAfter': df_after,
+                        'diskBefore': disk_before,
+                        'diskAfter': disk_after,
                     },
                 )
             except Exception as exc:

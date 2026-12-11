@@ -10,6 +10,7 @@ import {
   purgeOrderFiles,
   readMaintenanceSettings,
   runMaintenanceCleanup,
+  runScheduledMaintenance,
   startMaintenanceScheduler,
   triggerRemoteDockerPrune,
   writeMaintenanceSettings,
@@ -212,6 +213,34 @@ describe('Maintenance Settings, VPS Health, Alerts & Remote Prune', () => {
     expect(report.dryRun).toBe(true);
     expect(report.backupsExpired).toBeDefined();
     expect(report.totalFiles).toBeGreaterThanOrEqual(0);
+  });
+
+  it('el scheduler diario ejecuta también el prune de Docker cuando está configurado', async () => {
+    const pool = makeMockPool([
+      { setting_key: 'maintenance.auto_enabled', setting_value: '1' },
+      { setting_key: 'maintenance.alerts_enabled', setting_value: '0' },
+      { setting_key: 'maintenance.docker_prune_url', setting_value: 'http://172.18.0.1:9898' },
+      { setting_key: 'maintenance.docker_prune_secret', setting_value: 'secret123' },
+    ]);
+    const fetchMock = vi.fn(async (_url: string, _init?: any) => ({
+      ok: true,
+      json: async () => ({
+        ok: true,
+        releasesRemoved: 2,
+        releasesBytesFreed: 2048,
+        releasesStripped: 1,
+        releasesBytesStripped: 512,
+        diskAfter: { freeBytes: 4096 },
+      }),
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await runScheduledMaintenance(pool);
+    vi.unstubAllGlobals();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0][0])).toBe('http://172.18.0.1:9898/prune');
+    expect((fetchMock.mock.calls[0] as any)[1].headers['x-maintenance-secret']).toBe('secret123');
   });
 
   it('triggers remote docker prune agent and handles unconfigured/error states', async () => {

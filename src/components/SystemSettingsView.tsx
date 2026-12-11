@@ -532,10 +532,18 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
         if (payload.vps) setVpsStats(payload.vps);
         const relCount = Number(payload.releasesRemoved || 0);
         const relBytes = Number(payload.releasesBytesFreed || 0);
-        const relInfo = relCount > 0 ? `Releases limpiadas: ${relCount} (${formatBytesLabel(relBytes)}).` : 'Releases antiguas: al día.';
+        const strippedCount = Number(payload.releasesStripped || 0);
+        const strippedBytes = Number(payload.releasesBytesStripped || 0);
+        const relInfo = relCount > 0 ? `Releases eliminadas: ${relCount} (${formatBytesLabel(relBytes)}).` : 'Releases antiguas: al día.';
+        const stripInfo = strippedCount > 0
+          ? ` Respaldos pesados liberados en ${strippedCount} release(s): ${formatBytesLabel(strippedBytes)}.`
+          : '';
+        const freeInfo = payload.diskFreeBytesAfter != null
+          ? ` Espacio libre ahora: ${formatBytesLabel(Number(payload.diskFreeBytesAfter))}.`
+          : '';
         setMaintenanceMessage({
           type: 'success',
-          text: `Limpieza VPS completada. ${relInfo} ${payload.imagesOutput || ''} ${payload.builderOutput || ''}`.trim(),
+          text: `Limpieza VPS completada. ${relInfo}${stripInfo}${freeInfo} ${payload.imagesOutput || ''} ${payload.builderOutput || ''}`.trim(),
         });
       } else {
         setMaintenanceReport(payload.report || null);
@@ -1872,6 +1880,9 @@ node scripts/issabel-ami-bridge.mjs`}
                 </button>
               </div>
             </div>
+            <p className="text-[10px] text-[var(--text-muted)]">
+              Estos botones aplican solo la retención de archivos de la app. Las imágenes Docker y releases del VPS se limpian con el botón “Limpiar Docker ahora” o automáticamente en la limpieza diaria.
+            </p>
           </form>
 
           {maintenanceMessage && (
@@ -1923,7 +1934,7 @@ node scripts/issabel-ami-bridge.mjs`}
                   Limpieza de Docker en el VPS (Imágenes de Deploys / Dokploy)
                 </h3>
                 <p className="mt-1 text-[11px] text-[var(--text-muted)]">
-                  Elimina imágenes Docker viejas y caché de builds (&gt; 7 días) en el servidor anfitrión sin tocar volúmenes ni la base de datos.
+                  Elimina imágenes Docker y caché de builds con más de 48 horas, releases antiguas y sus respaldos pesados, sin tocar volúmenes ni la base de datos. Se ejecuta automáticamente con la limpieza diaria.
                 </p>
               </div>
               <button
