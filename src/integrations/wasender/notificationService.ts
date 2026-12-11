@@ -59,34 +59,7 @@ export async function ensureNotificationTables(pool: Pool): Promise<void> {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
   `);
 
-  // Seed default 8 channels if missing
-  for (const def of DEFAULT_NOTIFICATION_CHANNELS) {
-    const [existing] = await pool.query<RowDataPacket[]>(
-      'SELECT id FROM whatsapp_notification_settings WHERE channel_key = ?',
-      [def.key]
-    );
-    if (existing.length === 0) {
-      await pool.query(
-        `INSERT INTO whatsapp_notification_settings 
-          (channel_key, channel_name, category, description, is_enabled, target_type, superadmin_enabled, operator_ids, external_contact_ids, trigger_notes, badge_label, icon)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          def.key,
-          def.name,
-          def.category,
-          def.description,
-          def.isEnabled ? 1 : 0,
-          def.targetType,
-          def.superadminEnabled ? 1 : 0,
-          JSON.stringify(def.operatorIds),
-          JSON.stringify(def.externalContactIds),
-          def.triggerNotes,
-          def.badgeLabel,
-          def.icon,
-        ]
-      );
-    }
-  }
+  await seedMissingNotificationChannels(pool);
 
   // Ensure primary admin user has the official Super Admin phone configured if null or empty
   try {
@@ -95,6 +68,36 @@ export async function ensureNotificationTables(pool: Pool): Promise<void> {
     );
   } catch {
     // Non-blocking in case users table schema is during initial migration
+  }
+}
+
+/**
+ * Inserts any missing default channels. DDL-free and idempotent so it can run
+ * on every server start even if the migration step never runs.
+ */
+export async function seedMissingNotificationChannels(pool: Pool): Promise<void> {
+  for (const def of DEFAULT_NOTIFICATION_CHANNELS) {
+    await pool.query(
+      `INSERT INTO whatsapp_notification_settings
+        (channel_key, channel_name, category, description, is_enabled, target_type, superadmin_enabled, operator_ids, external_contact_ids, trigger_notes, badge_label, icon)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM DUAL
+       WHERE NOT EXISTS (SELECT 1 FROM whatsapp_notification_settings WHERE channel_key = ?)`,
+      [
+        def.key,
+        def.name,
+        def.category,
+        def.description,
+        def.isEnabled ? 1 : 0,
+        def.targetType,
+        def.superadminEnabled ? 1 : 0,
+        JSON.stringify(def.operatorIds),
+        JSON.stringify(def.externalContactIds),
+        def.triggerNotes,
+        def.badgeLabel,
+        def.icon,
+        def.key,
+      ]
+    );
   }
 }
 

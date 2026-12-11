@@ -15,7 +15,7 @@ import {
   formatSolicitudReembolsoMessage,
   formatCambioEstatusMessage,
 } from '../src/integrations/wasender/notificationTemplates';
-import { resolveRecipientsForEvent } from '../src/integrations/wasender/notificationService';
+import { resolveRecipientsForEvent, seedMissingNotificationChannels } from '../src/integrations/wasender/notificationService';
 
 describe('Wasender WhatsApp Notification Routing Rules', () => {
   it('should define all 11 business channels with correct defaults', () => {
@@ -60,6 +60,27 @@ describe('Wasender WhatsApp Notification Routing Rules', () => {
     expect(formatWasenderPhone('+58 412-730-7933')).toBe('+584127307933');
     expect(formatWasenderPhone('13055551234')).toBe('+13055551234');
     expect(formatWasenderPhone('+1 (305) 555-1234')).toBe('+13055551234');
+  });
+
+  it('seeds missing channels on every server start with an idempotent insert', async () => {
+    const calls: Array<{ sql: string; params: unknown[] }> = [];
+    const mockPool: any = {
+      query: async (sql: string, params: unknown[]) => {
+        calls.push({ sql, params });
+        return [{ affectedRows: 1 }];
+      },
+    };
+
+    await seedMissingNotificationChannels(mockPool);
+
+    expect(calls.length).toBe(DEFAULT_NOTIFICATION_CHANNELS.length);
+    for (const call of calls) {
+      expect(call.sql).toContain('INSERT INTO whatsapp_notification_settings');
+      expect(call.sql).toContain('WHERE NOT EXISTS');
+      expect(call.params[call.params.length - 1]).toBe(call.params[0]);
+    }
+    const keys = calls.map((call) => call.params[0]);
+    expect(keys).toContain('PATIO_COMPATIBILIDAD');
   });
 
   it('validates CAMBIO_ESTATUS condition logic for ready states', () => {

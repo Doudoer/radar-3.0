@@ -184,7 +184,7 @@ import {
   deleteExternalContact,
   dispatchSystemNotification,
   queueSystemNotification,
-  ensureNotificationTables,
+  seedMissingNotificationChannels,
   startDailyClaimsReportScheduler,
 } from './src/integrations/wasender/notificationService';
 import {
@@ -7211,6 +7211,9 @@ const server = createServer(async (request, response) => {
 
 async function startServer() {
   await autoApplyPendingMigrations(pool);
+  await seedMissingNotificationChannels(pool).catch((err) => {
+    console.warn('[Startup] Advertencia al sembrar canales de notificación:', err);
+  });
   await cleanExemptCallPenalties(pool).catch((err) => {
     console.warn('[Startup] Advertencia al limpiar amonestaciones exentas:', err);
   });

@@ -827,6 +827,7 @@ export const WasenderNotificationsManager: React.FC<WasenderNotificationsManager
                   <option value="SOLICITUD_REEMBOLSO">💸 Solicitud de Reembolso (Super Admin)</option>
                   <option value="CAMBIO_ESTATUS">🔔 Cambio de Estatus / Pieza Lista (Dinámica: Creador)</option>
                   <option value="ALERTA_SEGURIDAD">🚨 Alertas de Seguridad & Anomalías (Super Admin)</option>
+                  <option value="PATIO_COMPATIBILIDAD">🔧 Patio · Compatibilidad y Fotos (Multidestino)</option>
                 </select>
               </div>
 
@@ -1087,6 +1088,7 @@ export const WasenderNotificationsManager: React.FC<WasenderNotificationsManager
                     { key: 'ORDEN_CANCELADA', label: '❌ Orden Cancelada' },
                     { key: 'SOLICITUD_REEMBOLSO', label: '💸 Solicitud de Reembolso' },
                     { key: 'ALERTA_SEGURIDAD', label: '🚨 Alerta de Seguridad' },
+                    { key: 'PATIO_COMPATIBILIDAD', label: '🔧 Patio · Compatibilidad y Fotos' },
                   ].map((ch) => {
                     const isChecked = contactForm.subscribedChannels.includes(
                       ch.key as NotificationChannelKey
