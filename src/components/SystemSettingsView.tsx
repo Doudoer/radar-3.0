@@ -214,7 +214,21 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
     totalBytesFreed: number;
   } | null>(null);
   const [maintenanceBusy, setMaintenanceBusy] = useState<'loading' | 'saving' | 'preview' | 'run' | null>(null);
-  const [maintenanceMessage, setMaintenanceMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [maintenanceMessage, setMaintenanceMessage] = useState<{ type: 'success' | 'error' | 'warning'; text: string } | null>(null);
+  const [dockerPruneInfo, setDockerPruneInfo] = useState<{
+    deep?: boolean;
+    imagesOutput?: string;
+    builderOutput?: string;
+    diskFreeBytesBefore?: number | null;
+    diskFreeBytesAfter?: number | null;
+    systemDfBefore?: string;
+    systemDfAfter?: string;
+    spaceReport?: {
+      dirs?: Array<{ path: string; bytes: number | null }>;
+      jsonLogsBytes?: number | null;
+      journalBytes?: number | null;
+    } | null;
+  } | null>(null);
   const [showPbxGuide, setShowPbxGuide] = useState(false);
   const [pbxSaving, setPbxSaving] = useState(false);
   const [pbxRefreshing, setPbxRefreshing] = useState(false);
@@ -509,15 +523,20 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
     }
   };
 
-  const runMaintenanceAction = async (mode: 'preview' | 'run' | 'test-alert' | 'docker-prune') => {
+  const runMaintenanceAction = async (mode: 'preview' | 'run' | 'test-alert' | 'docker-prune' | 'docker-prune-deep') => {
     if (maintenanceBusy) return;
     if (mode === 'run' && typeof window !== 'undefined' && !window.confirm('¿Confirmas eliminar permanentemente los archivos vencidos según las reglas de retención? Los registros de órdenes y llamadas se conservan.')) {
       return;
     }
-    setMaintenanceBusy(mode === 'test-alert' || mode === 'docker-prune' ? 'saving' : mode);
+    if (mode === 'docker-prune-deep' && typeof window !== 'undefined' && !window.confirm('La limpieza profunda elimina TODAS las imágenes Docker sin usar (incluidas las de rollback recientes) y toda la caché de builds. No toca contenedores activos, volúmenes ni la base de datos. ¿Continuar?')) {
+      return;
+    }
+    const isDockerMode = mode === 'docker-prune' || mode === 'docker-prune-deep';
+    setMaintenanceBusy(isDockerMode || mode === 'test-alert' ? 'saving' : mode);
     setMaintenanceMessage(null);
     try {
-      const response = await apiFetch(`/settings/maintenance/${mode}`, { method: 'POST' });
+      const endpoint = mode === 'docker-prune-deep' ? '/settings/maintenance/docker-prune?deep=1' : `/settings/maintenance/${mode}`;
+      const response = await apiFetch(endpoint, { method: 'POST' });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(payload.message || 'No se pudo ejecutar la operación.');
       if (mode === 'test-alert') {
@@ -528,8 +547,9 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
             ? 'Alerta de prueba enviada por WhatsApp (Wasender) al Super Administrador.'
             : 'No se pudo enviar la alerta (verifica que Wasender esté activo y el Super Admin tenga teléfono registrado).',
         });
-      } else if (mode === 'docker-prune') {
+      } else if (isDockerMode) {
         if (payload.vps) setVpsStats(payload.vps);
+        setDockerPruneInfo(payload);
         const relCount = Number(payload.releasesRemoved || 0);
         const relBytes = Number(payload.releasesBytesFreed || 0);
         const strippedCount = Number(payload.releasesStripped || 0);
@@ -538,13 +558,39 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
         const stripInfo = strippedCount > 0
           ? ` Respaldos pesados liberados en ${strippedCount} release(s): ${formatBytesLabel(strippedBytes)}.`
           : '';
-        const freeInfo = payload.diskFreeBytesAfter != null
-          ? ` Espacio libre ahora: ${formatBytesLabel(Number(payload.diskFreeBytesAfter))}.`
-          : '';
-        setMaintenanceMessage({
-          type: 'success',
-          text: `Limpieza VPS completada. ${relInfo}${stripInfo}${freeInfo} ${payload.imagesOutput || ''} ${payload.builderOutput || ''}`.trim(),
-        });
+        const before = payload.diskFreeBytesBefore != null ? Number(payload.diskFreeBytesBefore) : null;
+        const after = payload.diskFreeBytesAfter != null ? Number(payload.diskFreeBytesAfter) : null;
+        const diskDelta = before != null && after != null ? after - before : null;
+        const freeInfo = before != null && after != null
+          ? ` Espacio libre: ${formatBytesLabel(before)} → ${formatBytesLabel(after)}${diskDelta != null && diskDelta > 0 ? ` (+${formatBytesLabel(diskDelta)})` : ''}.`
+          : after != null
+            ? ` Espacio libre ahora: ${formatBytesLabel(after)}.`
+            : '';
+        const reclaimText = [payload.imagesOutput, payload.builderOutput].filter(Boolean).join(' ').trim();
+        const report = payload.spaceReport || null;
+        const consumers: Array<{ label: string; bytes: number }> = [];
+        if (report) {
+          for (const dir of report.dirs || []) {
+            if (dir?.bytes != null && Number(dir.bytes) > 0) consumers.push({ label: String(dir.path || '').replace('/var/lib/docker/', 'docker:'), bytes: Number(dir.bytes) });
+          }
+          if (report.jsonLogsBytes != null && Number(report.jsonLogsBytes) > 0) consumers.push({ label: 'logs de contenedor', bytes: Number(report.jsonLogsBytes) });
+          consumers.sort((a, b) => b.bytes - a.bytes);
+        }
+        const topConsumer = consumers[0] && consumers[0].bytes > 1024 * 1024 * 1024 ? consumers[0] : null;
+        const nothingFreed = diskDelta == null || diskDelta < 50 * 1024 * 1024;
+        const baseText = `${mode === 'docker-prune-deep' ? 'Limpieza profunda' : 'Limpieza'} VPS completada. ${relInfo}${stripInfo}${freeInfo} ${reclaimText}`.trim();
+        const agentHint = !report ? ' El agente del VPS aún no reporta diagnóstico de disco (versión anterior). Actualízalo para ver el desglose abajo.' : '';
+        if (nothingFreed) {
+          const topHint = topConsumer
+            ? ` Mayor consumidor actual: ${topConsumer.label} (${formatBytesLabel(topConsumer.bytes)}).`
+            : '';
+          setMaintenanceMessage({
+            type: 'warning',
+            text: `${baseText} — El disco no liberó espacio medible: lo que ocupa lugar (volúmenes de la base/uploads, logs de contenedor u otro) no lo elimina esta limpieza.${topHint}${agentHint} Revisa el diagnóstico de abajo.`,
+          });
+        } else {
+          setMaintenanceMessage({ type: 'success', text: `${baseText}${agentHint}` });
+        }
       } else {
         setMaintenanceReport(payload.report || null);
         setMaintenanceStorage(payload.storage || null);
@@ -1889,7 +1935,9 @@ node scripts/issabel-ami-bridge.mjs`}
             <p className={`rounded-xl px-3 py-2 text-xs font-mono ${
               maintenanceMessage.type === 'success'
                 ? 'border border-emerald-500/40 bg-emerald-950/40 text-emerald-300'
-                : 'border border-rose-500/40 bg-rose-950/40 text-rose-300'
+                : maintenanceMessage.type === 'warning'
+                  ? 'border border-amber-500/40 bg-amber-950/40 text-amber-200'
+                  : 'border border-rose-500/40 bg-rose-950/40 text-rose-300'
             }`}>
               {maintenanceMessage.text}
             </p>
@@ -1999,16 +2047,107 @@ MAINTENANCE_SECRET=&lt;SECRETO&gt; HOST=172.18.0.1 PORT=9898 python3 scripts/vps
               >
                 {maintenanceBusy === 'saving' ? 'Guardando…' : 'Guardar'}
               </button>
-              <button
-                type="button"
-                disabled={maintenanceBusy !== null || !maintenanceDraft.dockerPruneUrl.trim()}
-                onClick={() => { void runMaintenanceAction('docker-prune'); }}
-                className="rounded-xl border border-amber-500/40 bg-amber-500/15 px-3.5 py-2 font-mono text-xs font-bold text-amber-300 hover:bg-amber-500/25 disabled:opacity-50 cursor-pointer"
-              >
-                {maintenanceBusy === 'docker-prune' ? 'Limpiando Docker…' : 'Limpiar Docker ahora'}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={maintenanceBusy !== null || !maintenanceDraft.dockerPruneUrl.trim()}
+                  onClick={() => { void runMaintenanceAction('docker-prune'); }}
+                  className="rounded-xl border border-amber-500/40 bg-amber-500/15 px-3.5 py-2 font-mono text-xs font-bold text-amber-300 hover:bg-amber-500/25 disabled:opacity-50 cursor-pointer"
+                >
+                  {maintenanceBusy === 'docker-prune' ? 'Limpiando Docker…' : 'Limpiar Docker ahora'}
+                </button>
+                <button
+                  type="button"
+                  disabled={maintenanceBusy !== null || !maintenanceDraft.dockerPruneUrl.trim()}
+                  onClick={() => { void runMaintenanceAction('docker-prune-deep'); }}
+                  className="rounded-xl border border-rose-500/40 bg-rose-500/15 px-3.5 py-2 font-mono text-xs font-bold text-rose-300 hover:bg-rose-500/25 disabled:opacity-50 cursor-pointer"
+                >
+                  {maintenanceBusy === 'docker-prune-deep' ? 'Limpiando todo…' : 'Limpieza profunda'}
+                </button>
+              </div>
             </div>
+            <p className="text-[10px] text-[var(--text-muted)]">
+              La limpieza profunda ignora la ventana de 48 horas y elimina todas las imágenes sin usar (incluidas las de rollback) y la caché de builds. Nunca toca contenedores activos, volúmenes ni la base de datos.
+            </p>
           </div>
+
+          {dockerPruneInfo && (
+            <div className="rounded-2xl border border-cyan-500/20 bg-[var(--bg-surface)] p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-black uppercase tracking-wider text-[var(--text-heading)] flex items-center gap-2">
+                  <span aria-hidden="true" className="material-symbols-outlined text-[16px] text-cyan-400">hard_drive</span>
+                  Diagnóstico de disco del VPS
+                </h3>
+                <span className="rounded-full border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 font-mono text-[10px] font-bold text-cyan-300">
+                  {dockerPruneInfo.deep ? 'Limpieza profunda' : 'Limpieza > 48 h'}
+                </span>
+              </div>
+
+              {dockerPruneInfo.spaceReport ? (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-2.5">
+                    <p className="text-[10.5px] font-bold text-[var(--text-muted)] mb-1">Ocupación en /var/lib/docker</p>
+                    <div className="space-y-0.5 font-mono text-[11px] text-[var(--text-primary)]">
+                      {(dockerPruneInfo.spaceReport.dirs || []).map((dir) => (
+                        <div key={dir.path} className="flex items-center justify-between gap-2">
+                          <span className="truncate text-[var(--text-muted)]">{String(dir.path || '').replace('/var/lib/docker/', '')}</span>
+                          <span className="font-bold">{dir.bytes != null ? formatBytesLabel(Number(dir.bytes)) : '—'}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-2.5 space-y-1">
+                    <p className="text-[10.5px] font-bold text-[var(--text-muted)]">Logs y journal</p>
+                    <div className="flex items-center justify-between gap-2 font-mono text-[11px]">
+                      <span className="text-[var(--text-muted)]">Logs de contenedor (json)</span>
+                      <span className="font-bold">{dockerPruneInfo.spaceReport.jsonLogsBytes != null ? formatBytesLabel(Number(dockerPruneInfo.spaceReport.jsonLogsBytes)) : '—'}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 font-mono text-[11px]">
+                      <span className="text-[var(--text-muted)]">Journal del sistema</span>
+                      <span className="font-bold">{dockerPruneInfo.spaceReport.journalBytes != null ? formatBytesLabel(Number(dockerPruneInfo.spaceReport.journalBytes)) : '—'}</span>
+                    </div>
+                    {(dockerPruneInfo.spaceReport.jsonLogsBytes || 0) > 1024 * 1024 * 1024 && (
+                      <p className="text-[10.5px] text-amber-300">
+                        Los logs de contenedor son grandes: se pueden truncar o rotar (Docker log-opts max-size) sin afectar la app.
+                      </p>
+                    )}
+                    {(dockerPruneInfo.spaceReport.journalBytes || 0) > 1024 * 1024 * 1024 && (
+                      <p className="text-[10.5px] text-amber-300">
+                        El journal ocupa mucho: en el VPS puedes reducirlo con journalctl --vacuum-size=500M.
+                      </p>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  El agente del VPS todavía no reporta el diagnóstico (versión anterior). Actualiza el agente en el VPS para ver qué ocupa el disco.
+                </p>
+              )}
+
+              {dockerPruneInfo.systemDfBefore || dockerPruneInfo.systemDfAfter ? (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {dockerPruneInfo.systemDfBefore && (
+                    <div>
+                      <p className="text-[10.5px] font-bold text-[var(--text-muted)] mb-1">docker system df (antes)</p>
+                      <pre className="overflow-x-auto rounded-lg bg-black/40 p-2 font-mono text-[10.5px] text-slate-300 max-h-48">{dockerPruneInfo.systemDfBefore}</pre>
+                    </div>
+                  )}
+                  {dockerPruneInfo.systemDfAfter && (
+                    <div>
+                      <p className="text-[10.5px] font-bold text-[var(--text-muted)] mb-1">docker system df (después)</p>
+                      <pre className="overflow-x-auto rounded-lg bg-black/40 p-2 font-mono text-[10.5px] text-slate-300 max-h-48">{dockerPruneInfo.systemDfAfter}</pre>
+                    </div>
+                  )}
+                </div>
+              ) : null}
+
+              {(dockerPruneInfo.imagesOutput || dockerPruneInfo.builderOutput) ? (
+                <pre className="overflow-x-auto rounded-lg bg-black/40 p-2 font-mono text-[10.5px] text-emerald-300 max-h-40">
+                  {[dockerPruneInfo.imagesOutput, dockerPruneInfo.builderOutput].filter(Boolean).join('\n')}
+                </pre>
+              ) : null}
+            </div>
+          )}
         </div>
         </div>
       )}

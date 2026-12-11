@@ -5181,7 +5181,8 @@ const server = createServer(async (request, response) => {
     if (request.method === 'POST' && pathname === '/api/settings/maintenance/docker-prune') {
       if (!requireRoleOrPermission(response, authenticatedClaims, ['admin'], 'settings:manage')) return;
       try {
-        const result = await triggerRemoteDockerPrune(pool);
+        const deep = new URL(request.url || '/', 'http://localhost').searchParams.get('deep') === '1';
+        const result = await triggerRemoteDockerPrune(pool, { deep });
         const vps = await getVpsStats();
         void recordAuditLog(pool, {
           userId: Number(authenticatedClaims?.sub || 0),

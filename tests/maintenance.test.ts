@@ -282,6 +282,48 @@ describe('Maintenance Settings, VPS Health, Alerts & Remote Prune', () => {
     await expect(triggerRemoteDockerPrune(configuredPool)).rejects.toThrow(/Secreto inválido/i);
   });
 
+  it('requests deep prune and maps disk diagnostics from the agent', async () => {
+    const pool = makeMockPool([
+      { setting_key: 'maintenance.docker_prune_url', setting_value: 'http://172.18.0.1:9898' },
+      { setting_key: 'maintenance.docker_prune_secret', setting_value: 'secret123' },
+    ]);
+    const fetchMock = vi.fn(async (_url: string, _init?: any) => ({
+      ok: true,
+      json: async () => ({
+        ok: true,
+        deep: true,
+        imagesOutput: 'Total reclaimed space: 0B',
+        builderOutput: '',
+        diskBefore: { freeBytes: 1000 },
+        diskAfter: { freeBytes: 900 },
+        systemDfBefore: 'TYPE TOTAL',
+        systemDfAfter: 'TYPE TOTAL',
+        spaceReport: {
+          dirs: [
+            { path: '/var/lib/docker/overlay2', bytes: 5_000_000 },
+            { path: '/var/lib/docker/volumes', bytes: null },
+          ],
+          jsonLogsBytes: 1234,
+          journalBytes: 5678,
+        },
+      }),
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await triggerRemoteDockerPrune(pool, { deep: true });
+    vi.unstubAllGlobals();
+
+    expect(String(fetchMock.mock.calls[0][0])).toBe('http://172.18.0.1:9898/prune?deep=1');
+    expect(result.deep).toBe(true);
+    expect(result.diskFreeBytesBefore).toBe(1000);
+    expect(result.diskFreeBytesAfter).toBe(900);
+    expect(result.systemDfAfter).toBe('TYPE TOTAL');
+    expect(result.spaceReport?.dirs?.[0]).toEqual({ path: '/var/lib/docker/overlay2', bytes: 5_000_000 });
+    expect(result.spaceReport?.dirs?.[1]).toEqual({ path: '/var/lib/docker/volumes', bytes: null });
+    expect(result.spaceReport?.jsonLogsBytes).toBe(1234);
+    expect(result.spaceReport?.journalBytes).toBe(5678);
+  });
+
   it('evaluates delivered, refunded, cancelled and pbx audio cleanup paths and scheduler', async () => {
     const now = new Date('2026-11-16T12:00:00Z');
     const pool = {

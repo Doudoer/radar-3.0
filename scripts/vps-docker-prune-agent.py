@@ -5,9 +5,14 @@ Agente ligero de limpieza para el host del VPS (Dokploy / RADAR).
   sin tocar contenedores activos ni volúmenes de base de datos/uploads.
 - Limpia carpetas antiguas de /root/radar-releases conservando las 3 más recientes y
   elimina respaldos pesados (dump SQL, archivos, fuente) de las conservadas más viejas.
+- Reporta diagnóstico de espacio (docker system df, tamaño de subdirectorios de
+  /var/lib/docker, logs de contenedor y journal) para explicar cuándo el disco no baja.
 
 Uso en el VPS:
   MAINTENANCE_SECRET=tu_secreto HOST=172.18.0.1 PORT=9898 python3 scripts/vps-docker-prune-agent.py
+
+POST /prune?deep=1 omite el filtro de antigüedad y elimina TODAS las imágenes sin usar
+(incluidas las de rollback); nunca toca contenedores activos ni volúmenes.
 
 Variables opcionales: IMAGE_PRUNE_AGE_HOURS (48), KEEP_RELEASES (3), FULL_KEEP_RELEASES (2).
 """
@@ -19,6 +24,7 @@ import re
 import shutil
 import subprocess
 import time
+from urllib.parse import parse_qs, urlparse
 
 PORT = int(os.environ.get('PORT', '9898'))
 HOST = os.environ.get('HOST', '172.18.0.1')
@@ -71,6 +77,56 @@ def disk_snapshot() -> dict:
         return {'freeBytes': usage.free, 'totalBytes': usage.total}
     except OSError:
         return {}
+
+
+JOURNAL_UNITS = {'K': 1024, 'M': 1024 ** 2, 'G': 1024 ** 3, 'T': 1024 ** 4}
+
+
+def du_bytes(path: str):
+    try:
+        proc = subprocess.run(['du', '-xsk', path], capture_output=True, text=True, timeout=60)
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return None
+        return int(proc.stdout.split()[0]) * 1024
+    except Exception:
+        return None
+
+
+def container_logs_bytes():
+    base = '/var/lib/docker/containers'
+    if not os.path.isdir(base):
+        return None
+    total = 0
+    try:
+        for name in os.listdir(base):
+            log_path = os.path.join(base, name, f'{name}-json.log')
+            if os.path.isfile(log_path) and not os.path.islink(log_path):
+                total += os.path.getsize(log_path)
+        return total
+    except OSError:
+        return None
+
+
+def journal_bytes():
+    try:
+        proc = subprocess.run(['journalctl', '--disk-usage'], capture_output=True, text=True, timeout=20)
+        match = re.search(r'([\d.]+)\s*([KMGT]?)i?B', proc.stdout or '')
+        if not match:
+            return None
+        return int(float(match.group(1)) * JOURNAL_UNITS.get(match.group(2), 1))
+    except Exception:
+        return None
+
+
+def space_report() -> dict:
+    return {
+        'dirs': [
+            {'path': f'/var/lib/docker/{subdir}', 'bytes': du_bytes(f'/var/lib/docker/{subdir}')}
+            for subdir in ('overlay2', 'buildkit', 'volumes', 'containers', 'image')
+        ],
+        'jsonLogsBytes': container_logs_bytes(),
+        'journalBytes': journal_bytes(),
+    }
 
 
 def prune_old_releases() -> dict:
@@ -153,7 +209,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         if not self.check_auth():
             return
-        if self.path == '/stats':
+        if urlparse(self.path).path == '/stats':
             try:
                 proc = subprocess.run(
                     ['docker', 'system', 'df'],
@@ -162,7 +218,7 @@ class Handler(BaseHTTPRequestHandler):
                     timeout=30,
                     check=True,
                 )
-                self.send_json(200, {'ok': True, 'output': proc.stdout.strip()})
+                self.send_json(200, {'ok': True, 'output': proc.stdout.strip(), 'spaceReport': space_report()})
             except Exception as exc:
                 self.send_json(500, {'message': str(exc)})
             return
@@ -171,9 +227,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         if not self.check_auth():
             return
-        if self.path == '/prune':
+        parsed = urlparse(self.path)
+        if parsed.path == '/prune':
+            deep = (parse_qs(parsed.query).get('deep', ['0'])[0] or '').lower() in ('1', 'true', 'yes')
             try:
-                age_filter = f'until={IMAGE_PRUNE_AGE_HOURS}h'
                 disk_before = disk_snapshot()
                 df_before = subprocess.run(
                     ['docker', 'system', 'df'],
@@ -181,18 +238,23 @@ class Handler(BaseHTTPRequestHandler):
                     text=True,
                     timeout=30,
                 ).stdout.strip()
+                img_cmd = ['docker', 'image', 'prune', '-af']
+                bld_cmd = ['docker', 'builder', 'prune', '-af']
+                if not deep:
+                    img_cmd.extend(['--filter', f'until={IMAGE_PRUNE_AGE_HOURS}h'])
+                    bld_cmd.extend(['--filter', f'until={IMAGE_PRUNE_AGE_HOURS}h'])
                 img = subprocess.run(
-                    ['docker', 'image', 'prune', '-af', '--filter', age_filter],
+                    img_cmd,
                     capture_output=True,
                     text=True,
-                    timeout=120,
+                    timeout=300,
                     check=True,
                 )
                 bld = subprocess.run(
-                    ['docker', 'builder', 'prune', '-af', '--filter', age_filter],
+                    bld_cmd,
                     capture_output=True,
                     text=True,
-                    timeout=120,
+                    timeout=300,
                     check=True,
                 )
                 releases = prune_old_releases()
@@ -207,6 +269,7 @@ class Handler(BaseHTTPRequestHandler):
                     200,
                     {
                         'ok': True,
+                        'deep': deep,
                         'imagesOutput': img.stdout.strip(),
                         'builderOutput': bld.stdout.strip(),
                         'releasesRemoved': releases['removedCount'],
@@ -219,6 +282,7 @@ class Handler(BaseHTTPRequestHandler):
                         'systemDfAfter': df_after,
                         'diskBefore': disk_before,
                         'diskAfter': disk_after,
+                        'spaceReport': space_report(),
                     },
                 )
             except Exception as exc:

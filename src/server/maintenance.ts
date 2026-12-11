@@ -800,15 +800,25 @@ export const startMaintenanceScheduler = (pool: Pool, wasender?: any): NodeJS.Ti
 
 export const triggerRemoteDockerPrune = async (
   pool: Pool,
+  options: { deep?: boolean } = {},
 ): Promise<{
   ok: boolean;
+  deep: boolean;
   imagesOutput?: string;
   builderOutput?: string;
   releasesRemoved?: number;
   releasesBytesFreed?: number;
   releasesStripped?: number;
   releasesBytesStripped?: number;
+  diskFreeBytesBefore?: number | null;
   diskFreeBytesAfter?: number | null;
+  systemDfBefore?: string;
+  systemDfAfter?: string;
+  spaceReport?: {
+    dirs: Array<{ path: string; bytes: number | null }>;
+    jsonLogsBytes: number | null;
+    journalBytes: number | null;
+  } | null;
   message?: string;
 }> => {
   const [rows] = await pool.query<RowDataPacket[]>(
@@ -821,23 +831,39 @@ export const triggerRemoteDockerPrune = async (
     throw new Error('Configura primero la URL y el Secreto del Agente Docker en el VPS.');
   }
   const targetUrl = baseUrl.endsWith('/prune') ? baseUrl : `${baseUrl}/prune`;
-  const res = await fetch(targetUrl, {
+  const deep = Boolean(options.deep);
+  const finalUrl = deep ? `${targetUrl}${targetUrl.includes('?') ? '&' : '?'}deep=1` : targetUrl;
+  const res = await fetch(finalUrl, {
     method: 'POST',
     headers: { 'x-maintenance-secret': secret },
-    signal: AbortSignal.timeout(120_000),
+    signal: AbortSignal.timeout(deep ? 600_000 : 120_000),
   });
   const payload = await res.json().catch(() => ({})) as Record<string, any>;
   if (!res.ok) {
     throw new Error(payload?.message || `El agente Docker respondió HTTP ${res.status}`);
   }
+  const rawReport = payload.spaceReport && typeof payload.spaceReport === 'object' ? payload.spaceReport : null;
   return {
     ok: true,
+    deep: Boolean(payload.deep ?? deep),
     imagesOutput: String(payload.imagesOutput || ''),
     builderOutput: String(payload.builderOutput || ''),
     releasesRemoved: Number(payload.releasesRemoved || 0),
     releasesBytesFreed: Number(payload.releasesBytesFreed || 0),
     releasesStripped: Number(payload.releasesStripped || 0),
     releasesBytesStripped: Number(payload.releasesBytesStripped || 0),
+    diskFreeBytesBefore: payload.diskBefore?.freeBytes != null ? Number(payload.diskBefore.freeBytes) : null,
     diskFreeBytesAfter: payload.diskAfter?.freeBytes != null ? Number(payload.diskAfter.freeBytes) : null,
+    systemDfBefore: String(payload.systemDfBefore || ''),
+    systemDfAfter: String(payload.systemDfAfter || ''),
+    spaceReport: rawReport
+      ? {
+        dirs: Array.isArray(rawReport.dirs)
+          ? rawReport.dirs.map((d: any) => ({ path: String(d?.path || ''), bytes: d?.bytes != null ? Number(d.bytes) : null }))
+          : [],
+        jsonLogsBytes: rawReport.jsonLogsBytes != null ? Number(rawReport.jsonLogsBytes) : null,
+        journalBytes: rawReport.journalBytes != null ? Number(rawReport.journalBytes) : null,
+      }
+      : null,
   };
 };
