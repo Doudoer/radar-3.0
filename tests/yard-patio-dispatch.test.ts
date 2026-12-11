@@ -67,12 +67,12 @@ describe('patio media tokens', () => {
 describe('formato del mensaje de patio', () => {
   it('incluye tipo de orden, VIN, datos de la pieza, compatibilidad y cantidad de fotos', () => {
     const message = formatPatioMessage(order, compatibility, 2);
-    expect(message).toContain('🚀 *NUEVA VENTA* | `#A-100`');
+    expect(message).toContain('🚀 *VENTA* | `#A-100`');
     expect(message).toContain('VIN · 5N929760');
     expect(message).toContain('Año: 2012');
     expect(message).toContain('Marca: Toyota');
     expect(message).toContain('Modelo: Camry');
-    expect(message).toContain('Motor/Transmisión: Motor');
+    expect(message).toContain('Tipo: Motor');
     expect(message).toContain('Descripción: 2.5L 4 cilindros');
     expect(message).toContain('*Nissan Altima: 2007 y 2012.');
     expect(message.match(/Compatibilidad \(marcas y años\):/g)).toHaveLength(1);
@@ -81,7 +81,7 @@ describe('formato del mensaje de patio', () => {
 
   it('marca los reenvíos de reclamo con su propio encabezado', () => {
     const message = formatPatioMessage({ ...order, kind: 'reclamo', vin: null }, compatibility, 1);
-    expect(message).toContain('⚠️ *RECLAMO* | `#A-100`');
+    expect(message).toContain('🚀 *RECLAMO* | `#A-100`');
     expect(message).not.toContain('VIN ·');
     expect(message).toContain('📷 1 foto a continuación');
   });

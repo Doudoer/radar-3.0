@@ -82,14 +82,14 @@ export const formatPatioMessage = (
   compat: PatioCompatibilityPayload,
   photoCount: number,
 ): string => {
-  const title = order.kind === 'reclamo' ? '⚠️ *RECLAMO*' : '🚀 *NUEVA VENTA*';
+  const title = order.kind === 'reclamo' ? '🚀 *RECLAMO*' : '🚀 *VENTA*';
   const lines = [`${title} | \`#${order.orderCode}\``];
   const vin = String(order.vin || '').trim();
   if (vin) lines.push(`VIN · ${vin}`);
   lines.push(`Año: ${order.vehicleYear ?? 'sin dato'}`);
   lines.push(`Marca: ${order.vehicleMake || 'sin dato'}`);
   lines.push(`Modelo: ${order.vehicleModel || 'sin dato'}`);
-  if (order.mainPart) lines.push(`Motor/Transmisión: ${order.mainPart}`);
+  if (order.mainPart) lines.push(`Tipo: ${order.mainPart}`);
   const specs = String(order.productSpecs || '').trim();
   if (specs) lines.push(`Descripción: ${specs}`);
   lines.push('');
