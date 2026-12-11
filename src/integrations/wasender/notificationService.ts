@@ -694,7 +694,15 @@ export async function dispatchSystemNotification(
   dispatchedCount: number;
   recipients: ResolvedRecipient[];
   skippedReason?: string;
-  deliveryResults: Array<{ phone: string; name: string; success: boolean; data?: any; error?: string }>;
+  deliveryResults: Array<{
+    phone: string;
+    name: string;
+    success: boolean;
+    data?: any;
+    error?: string;
+    recipientUsed?: string;
+    isTestRedirect?: boolean;
+  }>;
 }> {
   if (!wasender.configured) {
     return { ok:false, channelKey:eventKey, channelName:eventKey, totalResolved:0, dispatchedCount:0, recipients:[], skippedReason:'Integración deshabilitada o sin credencial', deliveryResults:[] };
@@ -717,7 +725,15 @@ export async function dispatchSystemNotification(
 
   console.log(`[Wasender Dispatch] Transmitiendo notificación para canal [${eventKey}] a ${resolution.recipients.length} destinatario(s):`, resolution.recipients.map((r) => maskPhoneForLog(r.phone)));
 
-  const deliveryResults: Array<{ phone: string; name: string; success: boolean; data?: any; error?: string }> = [];
+  const deliveryResults: Array<{
+    phone: string;
+    name: string;
+    success: boolean;
+    data?: any;
+    error?: string;
+    recipientUsed?: string;
+    isTestRedirect?: boolean;
+  }> = [];
   let dispatchedCount = 0;
 
   const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -746,6 +762,8 @@ export async function dispatchSystemNotification(
         name: recipient.name,
         success: true,
         data: res.data,
+        recipientUsed: res.recipientUsed,
+        isTestRedirect: res.isTestRedirect,
       });
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : 'Error desconocido al transmitir vía Wasender';

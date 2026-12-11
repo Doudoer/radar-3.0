@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { apiFetch } from '../services/apiFetch';
 import {
   NotificationChannelConfig,
@@ -89,11 +89,63 @@ export const WasenderNotificationsManager: React.FC<WasenderNotificationsManager
     void fetchConfig();
   }, [fetchConfig]);
 
+  // Auto-guardado de cambios de enrutamiento (evita seleccionar operadores sin persistir).
+  const channelsRef = useRef<NotificationChannelConfig[]>([]);
+  const autoSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [pendingSave, setPendingSave] = useState(false);
+
+  useEffect(() => {
+    channelsRef.current = channels;
+  }, [channels]);
+
+  useEffect(() => () => {
+    if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current);
+  }, []);
+
+  const saveChannelsConfig = useCallback(async (list: NotificationChannelConfig[], silent = false) => {
+    if (!isSuperAdmin) return;
+    setSaving(true);
+    if (!silent) setFeedback(null);
+    try {
+      const res = await apiFetch('/wasender/notifications/config', {
+        method: 'PUT',
+        body: JSON.stringify({ channels: list }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || 'Error al guardar configuración');
+      setChannels(data.config?.channels || list);
+      setPendingSave(false);
+      setFeedback({
+        type: 'success',
+        text: silent
+          ? 'Cambios de enrutamiento guardados automáticamente.'
+          : '¡Configuración de enrutamiento de notificaciones WhatsApp guardada exitosamente!',
+      });
+    } catch (err) {
+      setPendingSave(true);
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Error inesperado al guardar',
+      });
+    } finally {
+      setSaving(false);
+    }
+  }, [isSuperAdmin]);
+
+  const scheduleAutoSave = useCallback(() => {
+    setPendingSave(true);
+    if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current);
+    autoSaveTimer.current = setTimeout(() => {
+      void saveChannelsConfig(channelsRef.current, true);
+    }, 900);
+  }, [saveChannelsConfig]);
+
   // Channel update handler
   const handleToggleChannelEnabled = (key: NotificationChannelKey) => {
     setChannels((prev) =>
       prev.map((ch) => (ch.key === key ? { ...ch, isEnabled: !ch.isEnabled } : ch))
     );
+    scheduleAutoSave();
   };
 
   const handleToggleSuperadmin = (key: NotificationChannelKey) => {
@@ -101,6 +153,7 @@ export const WasenderNotificationsManager: React.FC<WasenderNotificationsManager
     setChannels((prev) =>
       prev.map((ch) => (ch.key === key ? { ...ch, superadminEnabled: !ch.superadminEnabled } : ch))
     );
+    scheduleAutoSave();
   };
 
   const handleToggleOperator = (channelKey: NotificationChannelKey, operatorId: number) => {
@@ -115,6 +168,7 @@ export const WasenderNotificationsManager: React.FC<WasenderNotificationsManager
         return { ...ch, operatorIds: newIds };
       })
     );
+    scheduleAutoSave();
   };
 
   const handleToggleExternalContact = (channelKey: NotificationChannelKey, contactId: number) => {
@@ -129,35 +183,12 @@ export const WasenderNotificationsManager: React.FC<WasenderNotificationsManager
         return { ...ch, externalContactIds: newIds };
       })
     );
+    scheduleAutoSave();
   };
 
   const handleSaveChannelsConfig = async () => {
-    if (!isSuperAdmin) return;
-    setSaving(true);
-    setFeedback(null);
-    try {
-      const res = await apiFetch('/wasender/notifications/config', {
-        method: 'PUT',
-        body: JSON.stringify({ channels }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.message || 'Error al guardar configuración');
-
-      setFeedback({
-        type: 'success',
-        text: '¡Configuración de enrutamiento de notificaciones WhatsApp guardada exitosamente!',
-      });
-      if (data.config) {
-        setChannels(data.config.channels);
-      }
-    } catch (err) {
-      setFeedback({
-        type: 'error',
-        text: err instanceof Error ? err.message : 'Error inesperado al guardar',
-      });
-    } finally {
-      setSaving(false);
-    }
+    if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current);
+    await saveChannelsConfig(channelsRef.current, false);
   };
 
   // External Contact Handlers
@@ -318,7 +349,7 @@ export const WasenderNotificationsManager: React.FC<WasenderNotificationsManager
             <span aria-hidden="true" className="material-symbols-outlined text-[18px]">
               {saving ? 'sync' : 'save'}
             </span>
-            <span>{saving ? 'Guardando...' : 'Guardar Configuración'}</span>
+            <span>{saving ? 'Guardando...' : pendingSave ? 'Guardar Cambios Pendientes' : 'Guardar Configuración'}</span>
           </button>
         )}
 
@@ -417,6 +448,21 @@ export const WasenderNotificationsManager: React.FC<WasenderNotificationsManager
       {/* TAB 1: NOTIFICATION CHANNELS MATRIX */}
       {activeTab === 'channels' && (
         <div className="space-y-4">
+          {sandboxInfo?.isTestMode && (
+            <div className="p-3 rounded-2xl bg-amber-950/40 border border-amber-500/40 text-[11.5px] font-mono text-amber-200 flex items-start gap-2.5">
+              <span aria-hidden="true" className="material-symbols-outlined text-[18px] text-amber-400 shrink-0">
+                science
+              </span>
+              <div>
+                <span className="font-bold block text-amber-300">Modo Pruebas activo (WASENDER_FORCE_TEST_RECIPIENT)</span>
+                <span>
+                  Todos los envíos se redirigen a <strong>{sandboxInfo.designatedTestPhone}</strong> sin importar los
+                  operadores configurados en las tarjetas. Para que Alejandro y los demás destinatarios reales reciban
+                  los mensajes, desactiva esta variable en el VPS y reinicia la app.
+                </span>
+              </div>
+            </div>
+          )}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {channels.map((ch) => {
               const isExclusiveAdmin = ch.targetType === 'superadmin_only';
@@ -798,10 +844,16 @@ export const WasenderNotificationsManager: React.FC<WasenderNotificationsManager
                 </p>
               </div>
 
-              {sandboxInfo && (
-                <span className="px-2.5 py-1 rounded-full text-[10.5px] font-mono font-bold bg-emerald-950/80 border border-emerald-500/40 text-emerald-300 flex items-center gap-1.5 self-start sm:self-auto">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  Prueba Segura: {sandboxInfo.designatedTestPhone}
+              {sandboxInfo && sandboxInfo.isTestMode && (
+                <span className="px-2.5 py-1 rounded-full text-[10.5px] font-mono font-bold bg-amber-950/80 border border-amber-500/40 text-amber-300 flex items-center gap-1.5 self-start sm:self-auto">
+                  <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+                  Modo Pruebas: todo se redirige a {sandboxInfo.designatedTestPhone}
+                </span>
+              )}
+              {sandboxInfo && !sandboxInfo.isTestMode && (
+                <span className="px-2.5 py-1 rounded-full text-[10.5px] font-mono font-bold bg-slate-900 border border-slate-600/60 text-slate-300 flex items-center gap-1.5 self-start sm:self-auto">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                  Envío real a los destinatarios configurados
                 </span>
               )}
             </div>
@@ -970,17 +1022,22 @@ export const WasenderNotificationsManager: React.FC<WasenderNotificationsManager
                             : 'bg-rose-950/30 border-rose-500/30 text-rose-300'
                         }`}
                       >
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <span aria-hidden="true" className="material-symbols-outlined text-[14px]">
                             {dr.success ? 'done_all' : 'error'}
                           </span>
                           <span>
                             {dr.name} ({dr.phone})
                           </span>
+                          {dr.isTestRedirect && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-950/70 border border-amber-500/40 text-amber-300 text-[9.5px]">
+                              🧪 Redirigido a {dr.recipientUsed}
+                            </span>
+                          )}
                         </div>
-                        <span className="text-[10px]">
+                        <span className="text-[10px] text-right">
                           {dr.success
-                            ? `Entregado • MsgId: ${dr.data?.data?.msgId || 'OK'}`
+                            ? `Entregado${dr.isTestRedirect ? ' (simulado)' : ''} • MsgId: ${dr.data?.data?.msgId || 'OK'}`
                             : `Error: ${dr.error}`}
                         </span>
                       </div>

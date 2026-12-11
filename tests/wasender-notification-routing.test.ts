@@ -379,4 +379,68 @@ describe('Wasender WhatsApp Notification Routing Rules', () => {
     expect(phones).toContain('+584127307933');
     expect(phones).toContain('+584121213270');
   });
+
+  it('routes PATIO_COMPATIBILIDAD to the admin AND the operator selected in the channel card', async () => {
+    const mockPool: any = {
+      query: async (sql: string) => {
+        if (sql.includes('SELECT * FROM whatsapp_notification_settings WHERE channel_key = ?')) {
+          return [[{
+            channel_key: 'PATIO_COMPATIBILIDAD',
+            channel_name: 'Patio · Compatibilidad y Fotos',
+            is_enabled: 1,
+            target_type: 'configurable_multicast',
+            superadmin_enabled: 1,
+            operator_ids: '[3]',
+            external_contact_ids: '[]',
+          }]];
+        }
+        if (sql.includes("FROM users WHERE role = 'admin'")) {
+          return [[{ id: 1, name: 'System Admin', phone: '+584127307933', role: 'admin' }]];
+        }
+        if (sql.includes('FROM users WHERE id IN (?)')) {
+          return [[{ id: 3, name: 'Alejandro Palacios', phone: '+19146441995', role: 'operador' }]];
+        }
+        if (sql.includes('FROM whatsapp_external_contacts')) {
+          return [[]];
+        }
+        return [[]];
+      },
+    };
+
+    const result = await resolveRecipientsForEvent(mockPool, 'PATIO_COMPATIBILIDAD');
+    expect(result.allowed).toBe(true);
+    const phones = result.recipients.map((r) => r.phone);
+    expect(phones).toContain('+584127307933');
+    expect(phones).toContain('+19146441995');
+    expect(result.recipients.length).toBe(2);
+  });
+
+  it('does not route PATIO_COMPATIBILIDAD to any operator when none is selected in the card', async () => {
+    const mockPool: any = {
+      query: async (sql: string) => {
+        if (sql.includes('SELECT * FROM whatsapp_notification_settings WHERE channel_key = ?')) {
+          return [[{
+            channel_key: 'PATIO_COMPATIBILIDAD',
+            channel_name: 'Patio · Compatibilidad y Fotos',
+            is_enabled: 1,
+            target_type: 'configurable_multicast',
+            superadmin_enabled: 1,
+            operator_ids: '[]',
+            external_contact_ids: '[]',
+          }]];
+        }
+        if (sql.includes("FROM users WHERE role = 'admin'")) {
+          return [[{ id: 1, name: 'System Admin', phone: '+584127307933', role: 'admin' }]];
+        }
+        if (sql.includes('FROM whatsapp_external_contacts')) {
+          return [[]];
+        }
+        return [[]];
+      },
+    };
+
+    const result = await resolveRecipientsForEvent(mockPool, 'PATIO_COMPATIBILIDAD');
+    expect(result.allowed).toBe(true);
+    expect(result.recipients.map((r) => r.phone)).toEqual(['+584127307933']);
+  });
 });
