@@ -60,11 +60,15 @@ const wrapText = (
           lines.push(current);
           if (lines.length >= maxLines) return lines;
         }
-        let trimmed = word;
-        while (trimmed.length > 1 && font.widthOfTextAtSize(`${trimmed}...`, size) > maxWidth) {
-          trimmed = trimmed.slice(0, -1);
+        if (font.widthOfTextAtSize(word, size) <= maxWidth) {
+          current = word;
+        } else {
+          let trimmed = word;
+          while (trimmed.length > 1 && font.widthOfTextAtSize(`${trimmed}...`, size) > maxWidth) {
+            trimmed = trimmed.slice(0, -1);
+          }
+          current = `${trimmed}...`;
         }
-        current = trimmed === word ? word : `${trimmed}...`;
       }
     }
     if (current) {
@@ -126,13 +130,15 @@ const PENDING_COLUMNS: Column[] = [
 
 const CLAIM_COLUMNS: Column[] = [
   { label: 'LISTO / #', width: 42 },
-  { label: 'ORDEN', width: 70 },
-  { label: 'RECLAMO', width: 58 },
-  { label: 'CLIENTE', width: 104 },
-  { label: 'VEHÍCULO', width: 140 },
-  { label: 'TIPO DE PIEZA', width: 82 },
-  { label: 'MOTIVO DEL RECLAMO', width: 166 },
-  { label: 'ESTADO', width: 66 },
+  { label: 'ORDEN', width: 64 },
+  { label: 'RECLAMO', width: 46 },
+  { label: 'CLIENTE', width: 66 },
+  { label: 'VEHÍCULO', width: 86 },
+  { label: 'TIPO DE PIEZA', width: 60 },
+  { label: 'DESCRIPCIÓN', width: 100 },
+  { label: 'COMPATIBILIDAD', width: 124 },
+  { label: 'MOTIVO DEL RECLAMO', width: 88 },
+  { label: 'ESTADO', width: 52 },
 ];
 
 const pendingCell = (order: Order, index: number): string[] => [
@@ -153,6 +159,8 @@ const claimCell = (order: Order, index: number): string[] => [
   order.customer?.name || '-',
   `${order.vehicle?.year || ''} ${order.vehicle?.make || ''} ${order.vehicle?.model || ''}`.trim() || '-',
   order.mainPart || '-',
+  order.productSpecs || (order.stockNumber ? `Stock: ${order.stockNumber}` : '-'),
+  formatCompatibilityBullets(order.yardCompatibility?.compatibilityList),
   order.claimReason || order.notes || '-',
   order.claimPieceReady ? 'LISTA' : 'POR PREPARAR',
 ];
@@ -396,9 +404,9 @@ export const generateYardCompletePdf = async (
     rgb(0.72, 0.46, 0.04),
     {
       columns: CLAIM_COLUMNS,
-      boldIdx: new Set([1, 5, 7]),
-      smallIdx: new Set([0, 1, 2]),
-      maxLines: [2, 2, 2, 2, 3, 2, 8, 2],
+      boldIdx: new Set([1, 5, 9]),
+      smallIdx: new Set([0, 1, 2, 9]),
+      maxLines: [2, 2, 2, 2, 3, 2, 4, 8, 6, 2],
     },
     claims.map(claimCell),
     'No hay reclamos abiertos en este momento.',

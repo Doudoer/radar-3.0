@@ -72,6 +72,8 @@ describe('Yard complete work PDF', () => {
         claimReason: `Reclamo por pieza defectuosa #${i + 1}`,
         claimPieceReady: i % 2 === 0,
         claimLoggedAt: `2026-11-${String(10 + i).padStart(2, '0')}T09:00:00Z`,
+        productSpecs: `Especificacion tecnica de la pieza de cambio #${i + 1}`,
+        yardCompatibility: { compatibilityList: '2013-2015 Honda Civic 1.8L * 2014-2016 Acura ILX 2.0L' },
       }),
     );
 
