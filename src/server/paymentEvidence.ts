@@ -20,6 +20,30 @@ export async function assertUploadedOrderFiles(connection: PoolConnection, order
 export const assertPaymentImages = (connection: PoolConnection, orderId: string | number, images: string[], claims: Claims) =>
   assertUploadedOrderFiles(connection, orderId, images, claims);
 
+export async function assertYardReadyPhotosUploaded(
+  connection: PoolConnection,
+  orderId: string | number,
+  photos: string[],
+  claims: Claims,
+  label = 'pieza lista',
+) {
+  const filenames = photos.map((photo) => photo.slice('/uploads/'.length));
+  const placeholders = filenames.map(() => '?').join(',');
+  const [files] = await connection.query<RowDataPacket[]>(
+    `SELECT filename,content_type,user_id FROM uploaded_files WHERE order_id=? AND filename IN (${placeholders})`,
+    [orderId, ...filenames],
+  );
+  const found = new Map(files.map((file) => [String(file.filename), file]));
+  const expectedTypes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif'];
+  for (const filename of filenames) {
+    const file = found.get(filename);
+    if (!file || !expectedTypes.includes(String(file.content_type)) ||
+        claims.role !== 'admin' && Number(file.user_id) !== Number(claims.sub)) {
+      fail(409, `Las fotos de la ${label} deben ser imágenes subidas para esta orden por el operador o validadas por administración.`);
+    }
+  }
+}
+
 export async function assertUploadedOrderAudio(connection: PoolConnection, orderId: string | number, audios: string[], claims: Claims) {
   for (const audio of audios) {
     const [files] = await connection.query<RowDataPacket[]>(

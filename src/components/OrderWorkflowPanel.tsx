@@ -1998,6 +1998,7 @@ export const OrderWorkflowPanel: React.FC<{ orderId: string; view?: 'workflow' |
           post_7: { label: 'Seguimiento · Día 7', icon: 'build_circle' },
           post_14: { label: 'Seguimiento · Día 14', icon: 'verified_user' },
           incident: { label: 'Gestión de incidencia', icon: 'report_problem' },
+          cancel: { label: 'Cancelación de orden', icon: 'block' },
         };
         const OUTCOME_BADGES: Record<string, { label: string; cls: string; icon: string }> = {
           completed: { label: 'Completada con evidencia', cls: 'bg-emerald-500/15 border-emerald-500/35 text-emerald-500', icon: 'check_circle' },
@@ -2005,6 +2006,7 @@ export const OrderWorkflowPanel: React.FC<{ orderId: string; view?: 'workflow' |
           blocked: { label: 'En espera / Reprogramada', cls: 'bg-cyan-500/15 border-cyan-500/35 text-cyan-400', icon: 'schedule' },
           incident: { label: 'Incidencia / Alerta', cls: 'bg-rose-500/15 border-rose-500/35 text-rose-400', icon: 'warning' },
           reopened: { label: 'Etapa reabierta', cls: 'bg-purple-500/15 border-purple-500/35 text-purple-400', icon: 'restart_alt' },
+          cancelled_by_admin: { label: 'Cancelada por administrador', cls: 'bg-rose-500/15 border-rose-500/35 text-rose-400', icon: 'block' },
         };
         const PART_STATUS_NAMES: Record<string, string> = {
           not_installed: 'Aún no instalada',

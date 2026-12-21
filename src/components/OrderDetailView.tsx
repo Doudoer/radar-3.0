@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Order, OrderStatus, Claim, ClaimCall, ClaimStatus, AuctionLink, AuctionHouse } from '../types';
+import { Order, OrderHistoryEvent, OrderStatus, Claim, ClaimCall, ClaimStatus, AuctionLink, AuctionHouse } from '../types';
 import { ordersApi } from '../services/ordersApi';
 import { InvoiceView } from './InvoiceView';
 import { DispatchLabelView } from './DispatchLabelView';
@@ -20,6 +20,8 @@ import { VaultUnlockModal } from './VaultUnlockModal';
 import { useFeedback } from './FeedbackProvider';
 import { PrintLabelButton } from './PrintLabelButton';
 import { buildOrderPrintPayload } from '../services/printJobsApi';
+import YardReadyPhotosField from './YardReadyPhotosField';
+import { YARD_READY_PHOTOS_MIN } from '../utils/yardReadyPhotos';
 
 interface OrderDetailViewProps {
   order: Order;
@@ -35,6 +37,32 @@ interface OrderDetailViewProps {
   initialTab?: 'resumen' | 'workflow';
   tabRequestId?: number;
 }
+
+const ORDER_HISTORY_META: Record<
+  OrderHistoryEvent['type'],
+  { icon: string; tone: string; actorPrefix: string }
+> = {
+  order_cancelled: {
+    icon: 'block',
+    tone: 'bg-rose-500/15 border-rose-500/30 text-rose-400',
+    actorPrefix: 'Cancelada por',
+  },
+  claim_requested: {
+    icon: 'build_circle',
+    tone: 'bg-cyan-500/15 border-cyan-500/30 text-cyan-400',
+    actorPrefix: 'Registrada por',
+  },
+  refund_completed: {
+    icon: 'payments',
+    tone: 'bg-emerald-500/15 border-emerald-500/30 text-emerald-500',
+    actorPrefix: 'Completado por',
+  },
+  yard_unavailable: {
+    icon: 'production_quantity_limits',
+    tone: 'bg-amber-500/15 border-amber-500/30 text-amber-400',
+    actorPrefix: 'Marcado por',
+  },
+};
 
 export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
   order,
@@ -83,6 +111,10 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
   // Claim Tracking & Follow-up State
   const [associatedClaim, setAssociatedClaim] = useState<Claim | null>(null);
   const [isLoadingClaim, setIsLoadingClaim] = useState<boolean>(false);
+  const [historyEvents, setHistoryEvents] = useState<OrderHistoryEvent[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState('');
+  const [historyReloadKey, setHistoryReloadKey] = useState(0);
   const [isCallModalOpen, setIsCallModalOpen] = useState<boolean>(false);
   const [showCallHistory, setShowCallHistory] = useState<boolean>(false);
   const [isResolveModalOpen, setIsResolveModalOpen] = useState<boolean>(false);
@@ -405,27 +437,46 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
 
   const [markingYardReady, setMarkingYardReady] = useState(false);
   const [revertingYardReady, setRevertingYardReady] = useState(false);
+  const [showYardReadyModal, setShowYardReadyModal] = useState(false);
+  const [yardReadyPhotos, setYardReadyPhotos] = useState<string[]>([]);
+  const [yardReadyUploading, setYardReadyUploading] = useState(false);
+  useEffect(() => {
+    setShowYardReadyModal(false);
+    setYardReadyPhotos([]);
+    setYardReadyUploading(false);
+  }, [order.id]);
   const handleMarkYardReady = async () => {
     if (markingYardReady) return;
+    if (yardReadyPhotos.length < YARD_READY_PHOTOS_MIN) {
+      toast({ title: 'Faltan fotos', message: `Debes subir al menos ${YARD_READY_PHOTOS_MIN} fotos de la pieza lista.`, tone: 'error' });
+      return;
+    }
     setMarkingYardReady(true);
     try {
       const res = await apiFetch(`/orders/${order.id}/yard-ready`, {
         method: 'POST',
-        body: JSON.stringify({ version: order.version || 1, idempotencyKey: crypto.randomUUID() }),
+        body: JSON.stringify({ version: order.version || 1, idempotencyKey: crypto.randomUUID(), photos: yardReadyPhotos }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.message || 'No se pudo marcar la pieza en yarda');
+      const photosToStore = Array.isArray(data.yardReadyPhotos) && data.yardReadyPhotos.length > 0
+        ? data.yardReadyPhotos
+        : yardReadyPhotos;
       onUpdateOrder({
         ...order,
         version: (order.version || 1) + 1,
         yardPieceReady: true,
         yardPieceReadyAt: new Date().toISOString(),
+        yardReadyPhotos: photosToStore,
       });
+      const photosQueued = Number(data.photosQueued) || 0;
       handleToast(
         Number(data.notifiedRecipients) > 0
-          ? `Pieza confirmada como lista en yarda. Se encoló aviso para ${data.notifiedRecipients} contacto(s).`
+          ? `Pieza confirmada como lista en yarda. Se encoló aviso para ${data.notifiedRecipients} contacto(s)${photosQueued > 0 ? ` y ${photosQueued} foto(s) para el super administrador` : ''}.`
           : 'Pieza confirmada como lista en yarda. No se encontraron teléfonos de asesores/admin para avisar.'
       );
+      setShowYardReadyModal(false);
+      setYardReadyPhotos([]);
       window.dispatchEvent(new Event('radar:data-changed'));
     } catch (err) {
       toast({ title: 'No se pudo marcar la pieza en yarda', message: err instanceof Error ? err.message : undefined, tone: 'error' });
@@ -457,6 +508,7 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
         version: (order.version || 1) + 1,
         yardPieceReady: false,
         yardPieceReadyAt: undefined,
+        yardReadyPhotos: [],
       });
       handleToast(returnsToYardQueue
         ? `↩️ Pieza lista de #${order.code} revertida a pendientes de patio.`
@@ -481,6 +533,9 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
   const showYardReadyAlert = isYardReadyAlert(order);
   const yardReadyTargetLabel = order.deliveryType === 'envio_domicilio' ? 'Listo para Despacho' : 'Listo para Retiro';
   const customerPhoneDigits = (order.customer?.phone || order.customer?.whatsapp || '').replace(/\D/g, '');
+  const readyEvidencePhotos = order.status === 'reclamo'
+    ? (order.claimReadyPhotos || [])
+    : (order.yardReadyPhotos || []);
 
   const vehicleName = `${order.vehicle.make} ${order.vehicle.model}`;
   const vehicleMileageText = order.vehicle.mileage ? `${Number(order.vehicle.mileage).toLocaleString()} mi` : null;
@@ -534,6 +589,42 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
   useEffect(() => {
     fetchAssociatedClaim();
   }, [order.id, order.code]);
+
+  useEffect(() => {
+    setHistoryEvents([]);
+    setHistoryError('');
+  }, [order.id]);
+
+  useEffect(() => {
+    if (activeTab !== 'historial') return;
+    let cancelled = false;
+    setHistoryLoading(true);
+    setHistoryError('');
+    apiFetch(`/orders/${order.id}/history`)
+      .then(async (res) => {
+        if (!res.ok) throw new Error('No se pudo cargar el historial');
+        const data = await res.json();
+        if (!cancelled) {
+          setHistoryEvents(Array.isArray(data?.events) ? data.events : []);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setHistoryError('No se pudo cargar el historial. Intenta de nuevo.');
+      })
+      .finally(() => {
+        if (!cancelled) setHistoryLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [order.id, order.status, order.version, activeTab, historyReloadKey]);
+
+  const formatHistoryDate = (value?: string) => {
+    if (!value) return 'Fecha no registrada';
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return value;
+    return date.toLocaleString('es', { timeZone: 'America/New_York', dateStyle: 'medium', timeStyle: 'short' });
+  };
 
   const handleCopy = (text: string, label: string) => {
     if (navigator.clipboard) {
@@ -959,7 +1050,11 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
             {isSuperAdmin && !order.yardPieceReady && YARD_ACTION_STATUSES.has(order.status) && (
               <button
                 type="button"
-                onClick={handleMarkYardReady}
+                onClick={() => {
+                  setYardReadyPhotos([]);
+                  setYardReadyUploading(false);
+                  setShowYardReadyModal(true);
+                }}
                 disabled={markingYardReady}
                 className="px-3 py-1.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/40 text-xs font-mono font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-sm active:scale-95"
                 title="Notificar a los asesores que el patio ya desmontó la pieza y está lista para retiro/envío"
@@ -1587,6 +1682,37 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
       )}
 
       {activeTab === 'resumen' && canRegisterDelivery && <OrderInventoryAvailability order={order} userRole={userRole || currentUser?.role} />}
+      {activeTab === 'resumen' && readyEvidencePhotos.length > 0 && (
+        <section className="cyber-card p-3 sm:p-3.5 space-y-2 shadow-sm">
+          <div className="cyber-laser-bar" />
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] font-mono font-bold text-[var(--text-secondary)] uppercase tracking-wider flex items-center gap-1.5">
+              <span aria-hidden="true" className="material-symbols-outlined text-[16px] text-emerald-400">verified</span>
+              {order.status === 'reclamo' ? 'Fotos de pieza de cambio (operador)' : 'Fotos de pieza lista (operador)'}
+            </span>
+            <span className="text-[10px] font-mono text-[var(--text-secondary)]">{readyEvidencePhotos.length} fotos</span>
+          </div>
+          <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
+            {readyEvidencePhotos.map((photo, index) => (
+              <a
+                key={photo}
+                href={photo}
+                target="_blank"
+                rel="noreferrer"
+                title={`Ampliar foto ${index + 1}`}
+                className="relative block aspect-square rounded-xl overflow-hidden border border-cyan-500/25 bg-black/30"
+              >
+                <img
+                  src={photo}
+                  alt={`Evidencia de pieza lista ${index + 1}`}
+                  className="w-full h-full object-cover"
+                  loading="lazy"
+                />
+              </a>
+            ))}
+          </div>
+        </section>
+      )}
       {activeTab === 'resumen' && (
         <div className="horizon-detail-grid grid grid-cols-1 md:grid-cols-3 gap-2.5 sm:gap-3">
           {/* COLUMN 1: VEHÍCULO & REFACCIÓN */}
@@ -1962,7 +2088,7 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
                     Hitos de Auditoría del Sistema
                   </h3>
                   <p className="text-xs text-[var(--text-secondary)]">
-                    Trazabilidad de creación, asignación y entrega física de la orden #{order.code}
+                    Trazabilidad de creación, entrega y eventos de la orden #{order.code}
                   </p>
                 </div>
               </div>
@@ -2044,6 +2170,122 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
                     En curso
                   </span>
                 </div>
+              )}
+            </div>
+
+            <div className="pt-4 border-t border-[var(--border-color)] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span aria-hidden="true" className="material-symbols-outlined text-[18px] text-cyan-400">history</span>
+                  <h4 className="text-sm font-bold text-[var(--text-primary)]">Historial de eventos</h4>
+                </div>
+                {historyEvents.length > 0 && (
+                  <span className="text-[11px] font-mono font-semibold px-2.5 py-0.5 rounded-full bg-[var(--bg-card-subtle)] border border-[var(--border-color)] text-[var(--text-secondary)]">
+                    {historyEvents.length} {historyEvents.length === 1 ? 'evento' : 'eventos'}
+                  </span>
+                )}
+              </div>
+
+              {historyLoading && historyEvents.length === 0 && (
+                <p className="flex items-center gap-2 text-xs font-medium text-[var(--text-secondary)]">
+                  <span aria-hidden="true" className="material-symbols-outlined text-[16px] animate-spin">progress_activity</span>
+                  Cargando historial de la orden...
+                </p>
+              )}
+
+              {historyError && (
+                <div role="alert" className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-amber-500">
+                  <span className="flex items-center gap-1.5">
+                    <span aria-hidden="true" className="material-symbols-outlined text-[16px]">error</span>
+                    {historyError}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setHistoryReloadKey((previous) => previous + 1)}
+                    className="px-2.5 py-1 rounded-lg border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-500 font-bold cursor-pointer transition-colors"
+                  >
+                    Reintentar
+                  </button>
+                </div>
+              )}
+
+              {!historyLoading && !historyError && historyEvents.length === 0 && (
+                <p className="text-xs text-[var(--text-secondary)]">
+                  No hay eventos adicionales registrados para esta orden.
+                </p>
+              )}
+
+              {historyEvents.length > 0 && (
+                <ol className="space-y-2.5">
+                  {historyEvents.map((event) => {
+                    const meta = ORDER_HISTORY_META[event.type];
+                    return (
+                      <li
+                        key={event.id}
+                        className="p-3.5 rounded-2xl bg-[var(--bg-card-subtle)] border border-[var(--border-color)]"
+                      >
+                        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+                          <div className="flex items-start gap-3 min-w-0">
+                            <span className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 ${meta?.tone || 'bg-[var(--bg-card)] border-[var(--border-color)] text-[var(--text-secondary)]'}`}>
+                              <span aria-hidden="true" className="material-symbols-outlined text-[18px]">{meta?.icon || 'event_note'}</span>
+                            </span>
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <strong className="text-xs sm:text-sm font-bold text-[var(--text-primary)] break-words">
+                                  {event.title}
+                                </strong>
+                                {event.reference && (
+                                  <span className="text-[11px] font-mono font-semibold px-2 py-0.5 rounded-md bg-[var(--bg-card)] border border-[var(--border-color)] text-[var(--text-secondary)]">
+                                    {event.reference}
+                                  </span>
+                                )}
+                              </div>
+                              {event.reason && (
+                                <p className="text-xs text-[var(--text-primary)] mt-1.5 leading-relaxed break-words">
+                                  <span className="text-[var(--text-secondary)] font-semibold">Motivo: </span>
+                                  {event.reason}
+                                </p>
+                              )}
+                              {event.detail && (
+                                <p className="text-xs text-[var(--text-secondary)] mt-1 leading-relaxed break-words">
+                                  {event.detail}
+                                </p>
+                              )}
+                              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1.5 text-[11.5px] text-[var(--text-secondary)]">
+                                {event.actorName && (
+                                  <span className="inline-flex items-center gap-1">
+                                    <span aria-hidden="true" className="material-symbols-outlined text-[14px]">person</span>
+                                    <span>
+                                      {meta?.actorPrefix || 'Registrado por'} <strong className="text-[var(--text-primary)]">{event.actorName}</strong>
+                                    </span>
+                                  </span>
+                                )}
+                                {typeof event.amount === 'number' && (
+                                  <span className="inline-flex items-center gap-1 font-semibold text-emerald-500">
+                                    <span aria-hidden="true" className="material-symbols-outlined text-[14px]">payments</span>
+                                    ${event.amount.toFixed(2)}
+                                  </span>
+                                )}
+                                {event.paymentMethod && (
+                                  <span className="inline-flex items-center gap-1">
+                                    <span aria-hidden="true" className="material-symbols-outlined text-[14px]">credit_card</span>
+                                    {event.paymentMethod}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                          <time
+                            dateTime={event.occurredAt}
+                            className="text-xs font-semibold tabular-nums text-[var(--text-primary)] shrink-0 whitespace-nowrap"
+                          >
+                            {formatHistoryDate(event.occurredAt)}
+                          </time>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ol>
               )}
             </div>
           </div>
@@ -2596,6 +2838,67 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
               >
                 <span aria-hidden="true" className="material-symbols-outlined text-[16px]">verified</span>
                 <span>{exemptingDownpayment ? 'Aprobando…' : 'Aprobar a Pagado (Exonerar)'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {isSuperAdmin && showYardReadyModal && (
+        <div className="horizon-modal fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-fade-in" role="dialog" aria-modal="true" aria-label="Marcar pieza lista en yarda">
+          <div className="w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-2xl border border-cyan-500/35 bg-[#0b1324] p-4 sm:p-5 shadow-2xl space-y-3.5 font-mono">
+            <div className="flex items-center justify-between gap-2 border-b border-cyan-500/20 pb-3">
+              <div>
+                <h3 className="text-sm font-black text-white tracking-tight">Marcar pieza lista en yarda</h3>
+                <p className="text-[11px] text-cyan-300/90">
+                  #{order.code} · {order.vehicle.year} {order.vehicle.make} {order.vehicle.model} · {order.mainPart}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => { setShowYardReadyModal(false); setYardReadyPhotos([]); }}
+                className="w-10 h-10 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+                title="Cerrar"
+                aria-label="Cerrar"
+              >
+                <span aria-hidden="true" className="material-symbols-outlined text-[18px]">close</span>
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-300 leading-relaxed">
+              Adjunta evidencia fotográfica de la pieza física. Se notificará por WhatsApp al super administrador con las fotos y al asesor con el texto.
+            </p>
+            <div className="rounded-xl border border-slate-700/70 bg-slate-900/90 p-3">
+              <YardReadyPhotosField
+                orderId={order.id}
+                photos={yardReadyPhotos}
+                onChange={setYardReadyPhotos}
+                disabled={markingYardReady}
+                onBusyChange={setYardReadyUploading}
+              />
+            </div>
+            <div className="flex items-center gap-2 border-t border-slate-800 pt-3">
+              <button
+                type="button"
+                disabled={markingYardReady}
+                onClick={() => { setShowYardReadyModal(false); setYardReadyPhotos([]); }}
+                className="flex-1 min-h-[46px] px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs transition-colors cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={markingYardReady || yardReadyUploading || yardReadyPhotos.length < YARD_READY_PHOTOS_MIN}
+                onClick={() => { void handleMarkYardReady(); }}
+                className="flex-1 min-h-[46px] px-3 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 disabled:cursor-not-allowed text-slate-950 font-black text-xs transition-colors cursor-pointer flex items-center justify-center gap-1.5"
+              >
+                <span aria-hidden="true" className="material-symbols-outlined text-[16px]">check_circle</span>
+                <span>
+                  {markingYardReady
+                    ? 'Confirmando…'
+                    : yardReadyPhotos.length < YARD_READY_PHOTOS_MIN
+                      ? `Faltan ${YARD_READY_PHOTOS_MIN - yardReadyPhotos.length} fotos`
+                      : 'Confirmar pieza lista'}
+                </span>
               </button>
             </div>
           </div>

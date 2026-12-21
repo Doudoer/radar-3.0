@@ -16,6 +16,8 @@ const row = {
   workflow_step: 1, customer_id: 1, customer_first_name: 'Test', customer_phone: '555',
   yard_piece_ready: 0,
   yard_piece_ready_ack_at: null as Date | string | null,
+  yard_ready_photos: null as string | null,
+  claim_ready_photos: null as string | null,
   workflow_data: null as string | null,
   confirmation_policy: null as string | null, confirmation_policy_at: null as Date | null,
 };
@@ -61,8 +63,12 @@ const preparation = preparationSchema.parse({
   corePlan: 'return_core', deliveryType: 'retiro_tienda', address: '', screenshots: [],
 });
 const acknowledged = [{ id: 1, order_id: 901, task: 'ack', outcome: 'completed', notes: 'Existing confirmation', evidence: '', actor_id: 7, created_at: new Date().toISOString() }];
+const readyPhotos = ['/uploads/ready-1.jpg', '/uploads/ready-2.jpg', '/uploads/ready-3.jpg'];
+const uploadedReadyPhotos = readyPhotos.map((photo) => ({ filename: photo.slice('/uploads/'.length), content_type: 'image/jpeg', user_id: 15 }));
 
 describe('workflow API transactional enforcement', () => {
+  beforeEach(() => { process.env.JWT_SECRET = 'test-secret'; });
+  afterEach(() => { delete process.env.JWT_SECRET; });
   it('routes delegated tasks without exposing the seller task to the assignee or unassigned yard followup to the seller', async () => {
     for (const [actor, extra, expected] of [
       ['8', { followup_user_id: 8, followup_advisor: 'Delegated', status: 'Entregado', delivered_at: '2026-11-01T16:00:00Z' }, 1],
@@ -524,34 +530,78 @@ describe('workflow API transactional enforcement', () => {
     connection.query.mockReset()
       .mockResolvedValueOnce([[{
         id: 901, version: 1, order_code: 'ORD-901', status: 'Pagado', yard_piece_ready: 0,
-        user_id: 12, product_type: 'Engine', year: 2020, brand: 'Toyota', model: 'Camry',
+        user_id: 12, product_type: 'Engine', stock_nr: 'A-12', year: 2020, brand: 'Toyota', model: 'Camry',
         customer_name: 'Test Customer',
       }] as RowDataPacket[], []])
-      .mockResolvedValueOnce([[{ phone: '+15550001' }, { phone: '+15550002' }, { phone: '+15550001' }] as RowDataPacket[], []]);
+      .mockResolvedValueOnce([uploadedReadyPhotos as RowDataPacket[], []])
+      .mockResolvedValueOnce([[
+        { phone: '+15550001', is_admin: 1 },
+        { phone: '+15550002', is_admin: 0 },
+        { phone: '+15550001', is_admin: 0 },
+      ] as RowDataPacket[], []])
+      .mockResolvedValueOnce([[{ name: 'Admin Uno' }] as RowDataPacket[], []]);
     const op = request('POST');
     const opDenied = await handleWorkflowRequest(op.req, op.res, '/api/orders/901/yard-ready', { sub: '7', role: 'operator' }, database, vi.fn());
     expect(opDenied).toBe(true);
     expect(op.res.statusCode).toBe(403);
     expect(connection.execute).not.toHaveBeenCalled();
 
-    const admin = request('POST', { version: 1 });
+    const admin = request('POST', { version: 1, photos: readyPhotos });
     const adminAllowed = await handleWorkflowRequest(admin.req, admin.res, '/api/orders/901/yard-ready', { sub: '1', role: 'admin' }, database, vi.fn());
     expect(adminAllowed).toBe(true);
     expect(admin.res.statusCode).toBe(200);
-    expect(connection.execute.mock.calls.some(call => String(call[0]).includes('SET yard_piece_ready=1'))).toBe(true);
+    const readyUpdate = connection.execute.mock.calls.find(call => String(call[0]).includes('SET yard_piece_ready=1'));
+    expect(String(readyUpdate?.[0])).toContain('yard_ready_photos=?');
+    expect(JSON.parse(String(readyUpdate?.[1]?.[1]))).toEqual(readyPhotos);
     const outbox = connection.execute.mock.calls.filter(call => String(call[0]).includes('notification_outbox'));
-    expect(outbox).toHaveLength(2);
-    expect(outbox.map(call => JSON.parse(String(call[1]?.[0])).phone).sort()).toEqual(['+15550001', '+15550002']);
-    expect(outbox[0][1]?.[0]).toContain('PIEZA LISTA EN YARDA');
-    expect(JSON.parse(String(admin.end.mock.calls[0][0]))).toMatchObject({ yardPieceReady: true, notifiedRecipients: 2 });
+    expect(outbox).toHaveLength(5);
+    const payloads = outbox.map(call => JSON.parse(String(call[1]?.[0])));
+    expect(payloads.filter(payload => payload.mediaType === 'image')).toHaveLength(3);
+    expect(payloads.filter(payload => payload.mediaType === 'image').every(payload =>
+      payload.to === '+15550001' && payload.text === '' && String(payload.mediaUrl).includes('/media/patio/')
+    )).toBe(true);
+    expect(payloads.filter(payload => !payload.mediaType).map(payload => payload.to).sort()).toEqual(['+15550001', '+15550002']);
+    expect(payloads.find(payload => payload.mediaType !== 'image' && payload.to === '+15550002')?.text).toContain('PIEZA LISTA EN YARDA');
+    expect(outbox.every(call => String(call[0]).includes('dedupe_key'))).toBe(true);
+    expect(JSON.parse(String(admin.end.mock.calls[0][0]))).toMatchObject({
+      yardPieceReady: true, notifiedRecipients: 2, photosQueued: 3, yardReadyPhotos: readyPhotos,
+    });
     expect(connection.commit).toHaveBeenCalledOnce();
+  });
+  it('requires 3 to 10 valid uploaded photos before confirming a yard piece ready', async () => {
+    for (const photos of [undefined, readyPhotos.slice(0, 2), [...readyPhotos, readyPhotos[0]], Array.from({ length: 11 }, (_, i) => `/uploads/photo-${i}.jpg`)]) {
+      const { database, connection } = setup();
+      connection.query.mockReset().mockResolvedValue([[], []]).mockResolvedValueOnce([[{
+        id: 901, version: 1, order_code: 'ORD-901', status: 'Pagado', yard_piece_ready: 0,
+        user_id: 12, product_type: 'Engine', year: 2020, brand: 'Toyota', model: 'Camry',
+        customer_name: 'Test Customer',
+      }] as RowDataPacket[], []]);
+      const req = request('POST', photos === undefined ? { version: 1 } : { version: 1, photos });
+      await expect(handleWorkflowRequest(req.req, req.res, '/api/orders/901/yard-ready', { sub: '1', role: 'admin' }, database, vi.fn()))
+        .rejects.toMatchObject({ statusCode: 400 });
+      expect(connection.execute).not.toHaveBeenCalled();
+      expect(connection.commit).not.toHaveBeenCalled();
+    }
+
+    const forgedSetup = setup();
+    forgedSetup.connection.query.mockReset().mockResolvedValue([[], []])
+      .mockResolvedValueOnce([[{
+        id: 901, version: 1, order_code: 'ORD-901', status: 'Pagado', yard_piece_ready: 0,
+        user_id: 12, product_type: 'Engine', year: 2020, brand: 'Toyota', model: 'Camry',
+        customer_name: 'Test Customer',
+      }] as RowDataPacket[], []])
+      .mockResolvedValueOnce([[{ filename: 'ready-1.jpg', content_type: 'image/jpeg', user_id: 7 }] as RowDataPacket[], []]);
+    const forged = request('POST', { version: 1, photos: readyPhotos });
+    await expect(handleWorkflowRequest(forged.req, forged.res, '/api/orders/901/yard-ready', { sub: '15', role: 'vendedor_yarda' }, forgedSetup.database, vi.fn()))
+      .rejects.toMatchObject({ statusCode: 409 });
+    expect(forgedSetup.connection.execute).not.toHaveBeenCalled();
   });
   it('clears an active auction search when the piece is found and marked ready', async () => {
     const { database, connection } = setup();
     connection.query.mockReset()
       .mockResolvedValueOnce([[{
         id: 901, version: 1, order_code: 'ORD-901', status: 'Pagado', yard_piece_ready: 0,
-        user_id: 12, product_type: 'Engine', year: 2020, brand: 'Toyota', model: 'Camry',
+        user_id: 12, product_type: 'Engine', stock_nr: 'B-04', year: 2020, brand: 'Toyota', model: 'Camry',
         customer_name: 'Test Customer',
         workflow_data: JSON.stringify({
           yardPieceUnavailable: true,
@@ -559,16 +609,19 @@ describe('workflow API transactional enforcement', () => {
           yardPieceUnavailableAt: '2026-11-10T10:00:00.000Z',
         }),
       }] as RowDataPacket[], []])
-      .mockResolvedValueOnce([[{ phone: '+15550001' }] as RowDataPacket[], []]);
+      .mockResolvedValueOnce([uploadedReadyPhotos as RowDataPacket[], []])
+      .mockResolvedValueOnce([[{ phone: '+15550001', is_admin: 1 }] as RowDataPacket[], []])
+      .mockResolvedValueOnce([[{ name: 'Admin Uno' }] as RowDataPacket[], []]);
 
-    const admin = request('POST', { version: 1 });
+    const admin = request('POST', { version: 1, photos: readyPhotos });
     const broadcast = vi.fn();
     await handleWorkflowRequest(admin.req, admin.res, '/api/orders/901/yard-ready', { sub: '1', role: 'admin' }, database, broadcast);
 
     expect(admin.res.statusCode).toBe(200);
     const readyUpdate = connection.execute.mock.calls.find(call => String(call[0]).includes('SET yard_piece_ready=1'));
     expect(String(readyUpdate?.[0])).toContain('auction_search_active=0');
-    const savedWorkflow = JSON.parse(String(readyUpdate?.[1]?.[1]));
+    expect(String(readyUpdate?.[0])).toContain('yard_ready_photos=?');
+    const savedWorkflow = JSON.parse(String(readyUpdate?.[1]?.[2]));
     expect(savedWorkflow).toMatchObject({
       yardPieceUnavailable: false,
       yardPieceUnavailableReason: 'No encontrada en patio',
@@ -715,16 +768,38 @@ describe('workflow API transactional enforcement', () => {
     expect(JSON.parse(String(pendingReq.end.mock.calls[0][0]))).toMatchObject({ yardPieceReady: false, alreadyPending: true });
     expect(pending.connection.execute).not.toHaveBeenCalled();
   });
-  it('allows vendedor_yarda and admin to mark yard piece unavailable, activates auction search and records timeline and audit', async () => {
+  it('requires both operator confirmations before marking a piece unavailable', async () => {
+    for (const body of [
+      { reason: 'No encontrada en anaqueles', version: 1, searchedAndNotFound: true },
+      { reason: 'No encontrada en anaqueles', version: 1, consultedJoseRodriguez: true },
+      { reason: 'No encontrada en anaqueles', version: 1, consultedJoseRodriguez: 'true', searchedAndNotFound: 1 },
+    ]) {
+      const { database, connection } = setup();
+      const missing = request('POST', body);
+      await expect(handleWorkflowRequest(missing.req, missing.res, '/api/orders/901/yard-unavailable', { sub: '15', role: 'vendedor_yarda' }, database, vi.fn()))
+        .rejects.toMatchObject({ statusCode: 400 });
+      expect(connection.query).not.toHaveBeenCalled();
+      expect(connection.execute).not.toHaveBeenCalled();
+    }
+  });
+  it('allows vendedor_yarda and admin to mark yard piece unavailable with both confirmations, activates auction search and notifies admins directly', async () => {
     const { database, connection } = setup();
-    connection.query.mockReset().mockResolvedValueOnce([[{
-      id: 901,
-      version: 1,
-      order_code: 'ORD-901',
-      status: 'Pagado',
-      user_id: 12,
-      workflow_data: null,
-    }] as RowDataPacket[], []]);
+    connection.query.mockReset()
+      .mockResolvedValueOnce([[{
+        id: 901,
+        version: 1,
+        order_code: 'ORD-901',
+        status: 'Pagado',
+        user_id: 12,
+        workflow_data: null,
+        product_type: 'Motor',
+        year: 2012,
+        brand: 'Toyota',
+        model: 'Camry',
+        customer_name: 'Ana Ruiz',
+      }] as RowDataPacket[], []])
+      .mockResolvedValueOnce([[{ phone: '04141234567' }] as RowDataPacket[], []])
+      .mockResolvedValueOnce([[{ name: 'Luis Pérez' }] as RowDataPacket[], []]);
 
     const op = request('POST', { reason: 'No encontrada en anaqueles', version: 1 });
     const opDenied = await handleWorkflowRequest(op.req, op.res, '/api/orders/901/yard-unavailable', { sub: '7', role: 'operator' }, database, vi.fn());
@@ -732,20 +807,67 @@ describe('workflow API transactional enforcement', () => {
     expect(op.res.statusCode).toBe(403);
     expect(connection.execute).not.toHaveBeenCalled();
 
-    const yardWorker = request('POST', { reason: 'No encontrada en inventario físico', version: 1 });
+    const yardWorker = request('POST', {
+      reason: 'No encontrada en inventario físico',
+      version: 1,
+      consultedJoseRodriguez: true,
+      searchedAndNotFound: true,
+    });
     const broadcastMock = vi.fn();
     const yardAllowed = await handleWorkflowRequest(yardWorker.req, yardWorker.res, '/api/orders/901/yard-unavailable', { sub: '15', role: 'vendedor_yarda' }, database, broadcastMock);
     expect(yardAllowed).toBe(true);
     expect(yardWorker.res.statusCode).toBe(200);
+    const responseBody = JSON.parse(String(yardWorker.end.mock.calls[0][0]));
+    expect(responseBody).toMatchObject({
+      ok: true,
+      auctionActive: true,
+      yardPieceUnavailable: true,
+      reason: 'No encontrada en inventario físico',
+      notifiedRecipients: 1,
+      textQueued: 1,
+    });
     expect(connection.execute.mock.calls.some(call => String(call[0]).includes('auction_search_active=1'))).toBe(true);
     expect(connection.execute.mock.calls.some(call => String(call[0]).includes('status_orders'))).toBe(true);
     expect(connection.execute.mock.calls.some(call => String(call[0]).includes('YARD_PIECE_UNAVAILABLE'))).toBe(true);
+
+    const updateCall = connection.execute.mock.calls.find(call => String(call[0]).includes('auction_search_active=1'));
+    expect(JSON.parse(String(updateCall?.[1]?.[0]))).toMatchObject({
+      yardPieceUnavailable: true,
+      yardPieceUnavailableConsultedJoseRodriguez: true,
+      yardPieceUnavailableSearchedAndNotFound: true,
+    });
+    const auditCall = connection.execute.mock.calls.find(call => String(call[0]).includes('YARD_PIECE_UNAVAILABLE'));
+    expect(JSON.parse(String(auditCall?.[1]?.[3]))).toMatchObject({
+      confirmations: { consultedJoseRodriguez: true, searchedAndNotFound: true },
+    });
+
+    const directAdminCall = connection.execute.mock.calls.find(call =>
+      String(call[0]).includes('INSERT IGNORE INTO notification_outbox') && String(call[1]?.[0]).includes('+584141234567')
+    );
+    expect(directAdminCall).toBeTruthy();
+    const adminPayload = JSON.parse(String(directAdminCall?.[1]?.[0]));
+    expect(adminPayload.to).toBe('+584141234567');
+    expect(adminPayload.text).toContain('José Rodríguez');
+    expect(adminPayload.text).toContain('Buscó la pieza en el patio y no la encontró');
+    expect(adminPayload.text).toContain('Orden: #ORD-901');
+    expect(String(directAdminCall?.[1]?.[1])).toMatch(/^yard-unavailable:901:v1:admin:/);
+
+    const channelCall = connection.execute.mock.calls.find(call =>
+      String(call[0]).includes('INSERT INTO notification_outbox (payload) VALUES (?)')
+    );
+    const channelEvent = JSON.parse(String(channelCall?.[1]?.[0]));
+    expect(channelEvent).toMatchObject({ kind: 'event', eventKey: 'BUSQUEDA_SUBASTAS' });
+    expect(channelEvent.messageText).toContain('José Rodríguez');
+    expect(connection.query.mock.calls.some(call => String(call[0]).includes("role='admin'"))).toBe(true);
+    expect(connection.query.mock.calls.some(call => String(call[0]).includes('phone, name FROM users WHERE id=?'))).toBe(false);
     expect(connection.commit).toHaveBeenCalledOnce();
     expect(broadcastMock).toHaveBeenCalledWith('order:updated', expect.objectContaining({
       orderId: 901,
       action: 'YARD_PIECE_UNAVAILABLE',
       auctionActive: true,
       yardPieceUnavailable: true,
+      consultedJoseRodriguez: true,
+      searchedAndNotFound: true,
     }));
   });
   it('rejects stale or out-of-stage yard confirmations without writing', async () => {
@@ -779,7 +901,7 @@ describe('workflow API transactional enforcement', () => {
     expect(ready.connection.execute).not.toHaveBeenCalled();
 
     const longReason = setup({ status: 'Pagado', yard_piece_ready: 0 });
-    const longReq = request('POST', { version: 1, reason: 'x'.repeat(501) });
+    const longReq = request('POST', { version: 1, reason: 'x'.repeat(501), consultedJoseRodriguez: true, searchedAndNotFound: true });
     await expect(handleWorkflowRequest(longReq.req, longReq.res, '/api/orders/901/yard-unavailable', { sub: '15', role: 'vendedor_yarda' }, longReason.database, vi.fn()))
       .rejects.toMatchObject({ statusCode: 400 });
     expect(longReason.connection.execute).not.toHaveBeenCalled();
@@ -802,26 +924,37 @@ describe('workflow API transactional enforcement', () => {
         claim_reason: 'Consumo de aceite',
         workflow_data: JSON.stringify({}),
       }] as RowDataPacket[], []])
+      .mockResolvedValueOnce([uploadedReadyPhotos as RowDataPacket[], []])
       .mockResolvedValueOnce([[{ first_name: 'Ana', last_name: 'Torres' }] as RowDataPacket[], []])
       .mockResolvedValueOnce([[{ assigned_user_id: 6 }] as RowDataPacket[], []])
       .mockResolvedValueOnce([[
-        { name: 'Admin Uno', phone: '584100000001' },
-        { name: 'Asesor Uno', phone: '584100000001' },
-        { name: 'Asesor Dos', phone: '584100000003' },
-      ] as RowDataPacket[], []]);
+        { name: 'Admin Uno', phone: '584100000001', is_admin: 1 },
+        { name: 'Asesor Dos', phone: '584100000003', is_admin: 0 },
+      ] as RowDataPacket[], []])
+      .mockResolvedValueOnce([[{ name: 'Operador Yarda' }] as RowDataPacket[], []]);
 
-    const { req, res, end } = request('POST', { version: 1 });
+    const { req, res, end } = request('POST', { version: 1, photos: readyPhotos });
     const broadcast = vi.fn();
     await handleWorkflowRequest(req, res, '/api/orders/901/claim-ready', { sub: '15', role: 'vendedor_yarda' }, database, broadcast);
 
     expect(res.statusCode).toBe(200);
-    expect(JSON.parse(String(end.mock.calls[0][0]))).toMatchObject({ claimPieceReady: true, notifiedRecipients: 2 });
-    expect(connection.execute.mock.calls.some(call => String(call[0]).includes('UPDATE orders SET workflow_data=?, version=version+1'))).toBe(true);
+    expect(JSON.parse(String(end.mock.calls[0][0]))).toMatchObject({
+      claimPieceReady: true, notifiedRecipients: 2, photosQueued: 3, claimReadyPhotos: readyPhotos,
+    });
+    const updateCall = connection.execute.mock.calls.find(call => String(call[0]).includes('UPDATE orders SET workflow_data=?, claim_ready_photos=?, version=version+1'));
+    expect(updateCall).toBeDefined();
+    expect(JSON.parse(String((updateCall?.[1] as unknown[])[1]))).toEqual(readyPhotos);
     expect(connection.execute.mock.calls.some(call => String(call[0]).includes('INSERT INTO status_orders'))).toBe(true);
     expect(connection.execute.mock.calls.some(call => String(call[0]).includes('CLAIM_REPLACEMENT_READY'))).toBe(true);
-    const outbox = connection.execute.mock.calls.filter(call => String(call[0]).includes('INSERT INTO notification_outbox'));
-    expect(outbox).toHaveLength(2);
-    expect(outbox.map(call => JSON.parse(String((call[1] as unknown[])[0])).phone)).toEqual(['584100000001', '584100000003']);
+    const outbox = connection.execute.mock.calls.filter(call => String(call[0]).includes('notification_outbox'));
+    expect(outbox).toHaveLength(5);
+    const payloads = outbox.map(call => JSON.parse(String((call[1] as unknown[])[0])));
+    expect(payloads.filter(payload => payload.mediaType === 'image')).toHaveLength(3);
+    expect(payloads.filter(payload => payload.mediaType === 'image').every(payload =>
+      payload.to === '+584100000001' && payload.text === '' && String(payload.mediaUrl).includes('/media/patio/')
+    )).toBe(true);
+    expect(payloads.filter(payload => !payload.mediaType).map(payload => payload.to).sort()).toEqual(['+584100000001', '+584100000003']);
+    expect(payloads.find(payload => payload.mediaType !== 'image' && payload.to === '+584100000003')?.text).toContain('PIEZA DE CAMBIO LISTA');
     expect(broadcast).toHaveBeenCalledWith('order:updated', expect.objectContaining({ action: 'CLAIM_REPLACEMENT_READY', claimPieceReady: true }));
     expect(connection.commit).toHaveBeenCalledOnce();
   });
@@ -849,6 +982,7 @@ describe('workflow API transactional enforcement', () => {
     const { database, connection } = setup({
       status: 'Reclamo',
       workflow_data: JSON.stringify({ claimPieceReady: true, claimPieceReadyAt: '2026-11-12T10:00:00.000Z', claimPieceReadyBy: 15 }),
+      claim_ready_photos: JSON.stringify(readyPhotos),
     });
 
     for (const role of ['operator', 'vendedor_yarda']) {
@@ -864,12 +998,14 @@ describe('workflow API transactional enforcement', () => {
     expect(allowed).toBe(true);
     expect(admin.res.statusCode).toBe(200);
     expect(JSON.parse(String(admin.end.mock.calls[0][0]))).toEqual({ ok: true, claimPieceReady: false, alreadyPending: false });
-    const savedWorkflowCall = connection.execute.mock.calls.find(call => String(call[0]).includes('UPDATE orders SET workflow_data=?, version=version+1'));
+    const savedWorkflowCall = connection.execute.mock.calls.find(call => String(call[0]).includes('UPDATE orders SET workflow_data=?, claim_ready_photos=NULL, version=version+1'));
     expect(savedWorkflowCall).toBeDefined();
     const savedWorkflow = JSON.parse(String((savedWorkflowCall![1] as unknown[])[0]));
     expect(savedWorkflow.claimPieceReady).toBeUndefined();
     expect(savedWorkflow.claimPieceReadyAt).toBeUndefined();
     expect(savedWorkflow.claimPieceReadyRevertedBy).toBe(1);
+    const auditCall = connection.execute.mock.calls.find(call => String(call[0]).includes('CLAIM_REPLACEMENT_READY_REVERTED'));
+    expect(JSON.parse(String((auditCall?.[1] as unknown[])[3])).previousPhotos).toEqual(readyPhotos);
     expect(connection.execute.mock.calls.some(call => String(call[0]).includes('INSERT INTO status_orders'))).toBe(true);
     expect(connection.execute.mock.calls.some(call => String(call[0]).includes('CLAIM_REPLACEMENT_READY_REVERTED'))).toBe(true);
     expect(connection.commit).toHaveBeenCalledOnce();

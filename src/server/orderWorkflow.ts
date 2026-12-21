@@ -17,7 +17,10 @@ import { queueYardPatioDispatch, resolvePublicBaseUrl, type PatioCompatibilityPa
 import { downpaymentSchema } from '../utils/downpaymentConfirmation';
 import { preparationSchema } from '../utils/orderPreparation';
 import { deliveryPhotosSchema } from '../utils/orderDelivery';
-import { assertPaymentImages, assertUploadedOrderAudio } from './paymentEvidence';
+import { assertPaymentImages, assertUploadedOrderAudio, assertYardReadyPhotosUploaded } from './paymentEvidence';
+import { claimReadyPhotosSchema, parseYardReadyPhotoList, yardReadyPhotosSchema } from '../utils/yardReadyPhotos';
+import { queueYardReadyDispatch } from './yardReadyDispatch';
+import { formatYardUnavailableMessage, queueYardUnavailableAdminDispatch } from './yardUnavailableDispatch';
 import { financeVaultExpiry } from './financeVault';
 import { recordDownpaymentCommission } from './commissions';
 import { communicationSchema, hasContactResponse } from '../utils/followupCommunication';
@@ -506,7 +509,7 @@ export async function handleWorkflowRequest(
     const orderId = yardReady[1];
     let parsed: any = {};
     try {
-      parsed = (await readBody(request, 8 * 1024)) || {};
+      parsed = (await readBody(request, 64 * 1024)) || {};
     } catch {
       parsed = {};
     }
@@ -519,8 +522,8 @@ export async function handleWorkflowRequest(
     try {
       await connection.beginTransaction();
       const [orders] = await connection.query<RowDataPacket[]>(
-        `SELECT id,version,order_code,status,yard_piece_ready,preparation_details,workflow_step,yard_compatibility,workflow_data,
-                auction_search_active,user_id,product_type,year,brand,model,
+        `SELECT id,version,order_code,status,yard_piece_ready,yard_ready_photos,preparation_details,workflow_step,yard_compatibility,workflow_data,
+                auction_search_active,user_id,product_type,stock_nr,year,brand,model,
                 (SELECT TRIM(CONCAT_WS(' ',c.first_name,c.last_name)) FROM customers c WHERE c.id=orders.customer_id LIMIT 1) AS customer_name
          FROM orders WHERE id=? AND deleted_at IS NULL FOR UPDATE`,
         [orderId]
@@ -532,7 +535,10 @@ export async function handleWorkflowRequest(
       }
       if (Boolean(orderRow.yard_piece_ready)) {
         await connection.commit();
-        sendJson(response, 200, { ok: true, yardPieceReady: true, alreadyReady: true, cleanedImagesCount: 0, notifiedRecipients: 0 });
+        sendJson(response, 200, {
+          ok: true, yardPieceReady: true, alreadyReady: true, cleanedImagesCount: 0, notifiedRecipients: 0,
+          yardReadyPhotos: parseYardReadyPhotoList(orderRow.yard_ready_photos),
+        });
         return true;
       }
       if (Number(orderRow.version) !== version) {
@@ -542,10 +548,22 @@ export async function handleWorkflowRequest(
         const replayId = await beginIdempotentRequest(connection, 'yard-ready', idempotencyKey, Number(claims.sub), { orderId: Number(orderId), version });
         if (replayId) {
           await connection.commit();
-          sendJson(response, 200, { ok: true, yardPieceReady: true, alreadyReady: true, cleanedImagesCount: 0, notifiedRecipients: 0 });
+          sendJson(response, 200, {
+            ok: true, yardPieceReady: true, alreadyReady: true, cleanedImagesCount: 0, notifiedRecipients: 0,
+            yardReadyPhotos: parseYardReadyPhotoList(orderRow.yard_ready_photos),
+          });
           return true;
         }
       }
+      if (!Array.isArray(parsed.photos)) {
+        fail(400, 'Debes subir al menos 3 fotos de la pieza lista.');
+      }
+      const parsedPhotos = yardReadyPhotosSchema.safeParse(parsed.photos);
+      if (!parsedPhotos.success) {
+        fail(400, parsedPhotos.error.issues[0]?.message || 'Debes subir al menos 3 fotos de la pieza lista.');
+      }
+      const photos = parsedPhotos.data;
+      await assertYardReadyPhotosUploaded(connection, orderId, photos, claims, 'pieza lista');
 
       let workflowData: Record<string, unknown> = {};
       try {
@@ -570,51 +588,42 @@ export async function handleWorkflowRequest(
 
       if (wasAuctionActive) {
         await connection.execute(
-          'UPDATE orders SET yard_piece_ready=1,yard_piece_ready_at=CURRENT_TIMESTAMP,yard_piece_ready_by=?,yard_piece_ready_ack_at=NULL,yard_piece_ready_ack_by=NULL,auction_search_active=0,workflow_data=?,version=version+1 WHERE id=?',
-          [Number(claims.sub), JSON.stringify(workflowData), orderId]
+          'UPDATE orders SET yard_piece_ready=1,yard_piece_ready_at=CURRENT_TIMESTAMP,yard_piece_ready_by=?,yard_piece_ready_ack_at=NULL,yard_piece_ready_ack_by=NULL,yard_ready_photos=?,auction_search_active=0,workflow_data=?,version=version+1 WHERE id=?',
+          [Number(claims.sub), JSON.stringify(photos), JSON.stringify(workflowData), orderId]
         );
         await connection.execute(
           'INSERT INTO status_orders (order_id,status,description,user_id) VALUES (?,?,?,?)',
           [orderId, orderRow.status || 'Pagado', '✅ Pieza localizada en patio. Se desactivó la búsqueda en subasta.', Number(claims.sub)]
         );
       } else {
-        await connection.execute('UPDATE orders SET yard_piece_ready=1,yard_piece_ready_at=CURRENT_TIMESTAMP,yard_piece_ready_by=?,yard_piece_ready_ack_at=NULL,yard_piece_ready_ack_by=NULL,version=version+1 WHERE id=?',
-          [Number(claims.sub), orderId]);
+        await connection.execute('UPDATE orders SET yard_piece_ready=1,yard_piece_ready_at=CURRENT_TIMESTAMP,yard_piece_ready_by=?,yard_piece_ready_ack_at=NULL,yard_piece_ready_ack_by=NULL,yard_ready_photos=?,version=version+1 WHERE id=?',
+          [Number(claims.sub), JSON.stringify(photos), orderId]);
       }
       await connection.execute("INSERT INTO audit_logs (user_id,username,action,resource_type,resource_id,details) VALUES (?,?,'YARD_PIECE_READY','order',?,?)",
-        [Number(claims.sub), String(claims.sub), String(orderId), JSON.stringify({ orderCode: orderRow.order_code, resolvedUnavailable: wasUnavailable, resolvedAuction: wasAuctionActive })]);
+        [Number(claims.sub), String(claims.sub), String(orderId), JSON.stringify({ orderCode: orderRow.order_code, resolvedUnavailable: wasUnavailable, resolvedAuction: wasAuctionActive, photosCount: photos.length, photos })]);
 
-      // Alert the order advisor and admins even if they are not watching the app.
+      // Alert admins (text + photos) and the order advisor (text) even if they are not watching the app.
       let notifiedRecipients = 0;
+      let photosQueued = 0;
       try {
         const customerName = orderRow.customer_name || 'Cliente';
         const vehicle = [orderRow.year, orderRow.brand, orderRow.model].filter(Boolean).join(' ') || 'Vehículo no especificado';
-        const message = [
-          '✅ *PIEZA LISTA EN YARDA*',
-          `Orden: #${orderRow.order_code}`,
-          `Cliente: ${customerName}`,
-          `Vehículo: ${vehicle}`,
-          `Pieza: ${orderRow.product_type || 'Refacción'}`,
-          '',
-          'La pieza ya está lista en patio. Contacta al cliente para acordar retiro/entrega y pasa la orden a *Listo para Retiro*.'
-        ].join('\n');
-        const [recipientRows] = await connection.query<RowDataPacket[]>(
-          `SELECT phone FROM users
-           WHERE deleted_at IS NULL AND phone IS NOT NULL AND phone <> ''
-             AND (role='admin' OR id=?)`,
-          [Number(orderRow.user_id) || 0]
-        );
-        const phones = new Set<string>();
-        for (const recipient of recipientRows) {
-          const phone = String(recipient.phone || '').trim();
-          if (phone) phones.add(phone);
-        }
-        for (const phone of phones) {
-          await connection.execute('INSERT INTO notification_outbox (payload) VALUES (?)', [
-            JSON.stringify({ phone, text: message })
-          ]);
-        }
-        notifiedRecipients = phones.size;
+        const dispatch = await queueYardReadyDispatch(connection, {
+          kind: 'venta',
+          orderId: Number(orderId),
+          version: Number(orderRow.version),
+          orderCode: String(orderRow.order_code || ''),
+          customerName,
+          vehicle,
+          part: String(orderRow.product_type || 'Refacción'),
+          stockNumber: orderRow.stock_nr ? String(orderRow.stock_nr) : null,
+          operatorId: Number(claims.sub),
+          advisorId: Number(orderRow.user_id) || null,
+          photos,
+          baseUrl: resolvePublicBaseUrl(request),
+        });
+        notifiedRecipients = dispatch.notifiedRecipients;
+        photosQueued = dispatch.photosQueued;
       } catch (notificationError) {
         console.warn('[YardReady] Could not queue notifications:', notificationError);
       }
@@ -643,6 +652,8 @@ export async function handleWorkflowRequest(
         yardPieceReady: true,
         cleanedImagesCount: cleanedCount,
         notifiedRecipients,
+        photosQueued,
+        yardReadyPhotos: photos,
         resolvedUnavailable: wasUnavailable,
       });
       return true;
@@ -726,7 +737,7 @@ export async function handleWorkflowRequest(
     try {
       await connection.beginTransaction();
       const [orders] = await connection.query<RowDataPacket[]>(
-        'SELECT id,version,order_code,status,yard_piece_ready,yard_piece_ready_at FROM orders WHERE id=? AND deleted_at IS NULL FOR UPDATE',
+        'SELECT id,version,order_code,status,yard_piece_ready,yard_piece_ready_at,yard_ready_photos FROM orders WHERE id=? AND deleted_at IS NULL FOR UPDATE',
         [orderId]
       );
       if (!orders[0]) fail(404, 'Orden no encontrada');
@@ -752,7 +763,7 @@ export async function handleWorkflowRequest(
       }
 
       await connection.execute(
-        'UPDATE orders SET yard_piece_ready=0,yard_piece_ready_at=NULL,yard_piece_ready_by=NULL,yard_piece_ready_ack_at=NULL,yard_piece_ready_ack_by=NULL,version=version+1 WHERE id=?',
+        'UPDATE orders SET yard_piece_ready=0,yard_piece_ready_at=NULL,yard_piece_ready_by=NULL,yard_piece_ready_ack_at=NULL,yard_piece_ready_ack_by=NULL,yard_ready_photos=NULL,version=version+1 WHERE id=?',
         [orderId]
       );
       const revertStatus = statusFromDatabase(orderRow.status);
@@ -776,6 +787,7 @@ export async function handleWorkflowRequest(
           JSON.stringify({
             orderCode: orderRow.order_code,
             previousReadyAt: orderRow.yard_piece_ready_at || null,
+            previousPhotos: parseYardReadyPhotoList(orderRow.yard_ready_photos),
           })
         ]
       );
@@ -811,6 +823,12 @@ export async function handleWorkflowRequest(
     if (reason.length > YARD_REASON_MAX_LENGTH) {
       fail(400, `El motivo no puede superar los ${YARD_REASON_MAX_LENGTH} caracteres.`);
     }
+    if (parsed.consultedJoseRodriguez !== true) {
+      fail(400, 'Debes confirmar que consultaste a José Rodríguez y está de acuerdo con marcar la pieza como no disponible.');
+    }
+    if (parsed.searchedAndNotFound !== true) {
+      fail(400, 'Debes confirmar que buscaste la pieza en el patio y no la encontraste.');
+    }
     const version = Number(parsed.version);
     if (!Number.isInteger(version) || version < 1) fail(400, 'Actualiza la orden antes de reportar la pieza.');
     const idempotencyKey = typeof parsed.idempotencyKey === 'string' ? parsed.idempotencyKey.trim() : '';
@@ -820,7 +838,9 @@ export async function handleWorkflowRequest(
     try {
       await connection.beginTransaction();
       const [orders] = await connection.query<RowDataPacket[]>(
-        'SELECT id,version,order_code,user_id,workflow_data,status FROM orders WHERE id=? AND deleted_at IS NULL FOR UPDATE',
+        `SELECT id,version,order_code,user_id,workflow_data,status,product_type,year,brand,model,
+                (SELECT TRIM(CONCAT_WS(' ',c.first_name,c.last_name)) FROM customers c WHERE c.id=orders.customer_id LIMIT 1) AS customer_name
+         FROM orders WHERE id=? AND deleted_at IS NULL FOR UPDATE`,
         [orderId]
       );
       if (!orders[0]) fail(404, 'Orden no encontrada');
@@ -866,6 +886,8 @@ export async function handleWorkflowRequest(
       workflowData.yardPieceUnavailableAt = nowIso;
       workflowData.yardPieceUnavailableBy = Number(claims.sub);
       workflowData.yardPieceUnavailableReason = reason;
+      workflowData.yardPieceUnavailableConsultedJoseRodriguez = true;
+      workflowData.yardPieceUnavailableSearchedAndNotFound = true;
 
       // Update order: activate auction search, mark piece not ready in yard, save workflow_data
       await connection.execute(
@@ -879,7 +901,7 @@ export async function handleWorkflowRequest(
         [
           orderId,
           orderRow.status || 'Pagado',
-          `⚠️ Pieza NO disponible en patio reportada por Yarda. Búsqueda en subasta activada. Se requiere contactar al cliente para extensión de tiempo o definir cancelación/reembolso. Motivo: ${reason}`,
+          `⚠️ Pieza NO disponible en patio reportada por Yarda. Búsqueda en subasta activada. Se requiere contactar al cliente para extensión de tiempo o definir cancelación/reembolso. Confirmó consulta a José Rodríguez y búsqueda en patio sin resultado. Motivo: ${reason}`,
           Number(claims.sub)
         ]
       );
@@ -895,13 +917,46 @@ export async function handleWorkflowRequest(
             orderCode: orderRow.order_code,
             reason,
             auctionActive: true,
-            yardPieceUnavailable: true
+            yardPieceUnavailable: true,
+            confirmations: {
+              consultedJoseRodriguez: true,
+              searchedAndNotFound: true,
+            },
           })
         ]
       );
 
-      // Send alert notification to Admin and Advisor
-      const alertMsg = `⚠️ ALERTA PATIO - PIEZA NO DISPONIBLE\nOrden: ${orderRow.order_code}\nMotivo: ${reason}\n\nSe activó la búsqueda en subasta Copart/IAAI.\nAsesor y Administrador deben contactar al cliente para:\n1. Solicitar extensión de tiempo de entrega.\n2. Evaluar cancelación de orden o reembolso.`;
+      // Send alert notification to the auction channel and directly to admins
+      const vehicle = [orderRow.year, orderRow.brand, orderRow.model].filter(Boolean).join(' ') || 'Vehículo no especificado';
+      let alertMsg = formatYardUnavailableMessage({
+        orderId: Number(orderId),
+        version: Number(orderRow.version),
+        orderCode: String(orderRow.order_code || ''),
+        customerName: orderRow.customer_name ? String(orderRow.customer_name) : null,
+        vehicle,
+        part: orderRow.product_type ? String(orderRow.product_type) : null,
+        reason,
+        operatorId: Number(claims.sub),
+      });
+      let notifiedRecipients = 0;
+      let adminTextsQueued = 0;
+      try {
+        const dispatch = await queueYardUnavailableAdminDispatch(connection, {
+          orderId: Number(orderId),
+          version: Number(orderRow.version),
+          orderCode: String(orderRow.order_code || ''),
+          customerName: orderRow.customer_name ? String(orderRow.customer_name) : null,
+          vehicle,
+          part: orderRow.product_type ? String(orderRow.product_type) : null,
+          reason,
+          operatorId: Number(claims.sub),
+        });
+        alertMsg = dispatch.message;
+        notifiedRecipients = dispatch.notifiedRecipients;
+        adminTextsQueued = dispatch.textQueued;
+      } catch (e) {
+        console.warn('[YardUnavailable] Could not queue direct admin notification:', e);
+      }
 
       // 1. Queue to BUSQUEDA_SUBASTAS channel (superadmin & multicast)
       try {
@@ -912,24 +967,6 @@ export async function handleWorkflowRequest(
         });
       } catch (e) {
         console.warn('[YardUnavailable] Could not queue channel notification:', e);
-      }
-
-      // 2. Also locate advisor's phone and queue direct notification if advisor has phone
-      try {
-        if (orderRow.user_id) {
-          const res = await connection.query<RowDataPacket[]>(
-            'SELECT phone, name FROM users WHERE id=? LIMIT 1',
-            [orderRow.user_id]
-          );
-          const advisorRows = Array.isArray(res) ? res[0] : [];
-          if (Array.isArray(advisorRows) && advisorRows[0]?.phone) {
-            await connection.execute('INSERT INTO notification_outbox (payload) VALUES (?)', [
-              JSON.stringify({ phone: advisorRows[0].phone, text: alertMsg })
-            ]);
-          }
-        }
-      } catch (e) {
-        console.warn('[YardUnavailable] Could not queue advisor direct notification:', e);
       }
 
       if (idempotencyKey) {
@@ -945,6 +982,8 @@ export async function handleWorkflowRequest(
         yardPieceUnavailable: true,
         yardPieceUnavailableReason: reason,
         yardPieceUnavailableAt: nowIso,
+        consultedJoseRodriguez: true,
+        searchedAndNotFound: true,
         timestamp: Date.now()
       });
 
@@ -953,6 +992,8 @@ export async function handleWorkflowRequest(
         auctionActive: true,
         yardPieceUnavailable: true,
         reason,
+        notifiedRecipients,
+        textQueued: adminTextsQueued,
       });
       return true;
     } catch (error) {
@@ -968,7 +1009,7 @@ export async function handleWorkflowRequest(
     const orderId = claimReady[1];
     let parsed: any = {};
     try {
-      parsed = (await readBody(request, 8 * 1024)) || {};
+      parsed = (await readBody(request, 64 * 1024)) || {};
     } catch {
       parsed = {};
     }
@@ -981,7 +1022,7 @@ export async function handleWorkflowRequest(
     try {
       await connection.beginTransaction();
       const [orders] = await connection.query<RowDataPacket[]>(
-        `SELECT id,version,order_code,status,workflow_data,user_id,customer_id,product_type,stock_nr,
+        `SELECT id,version,order_code,status,workflow_data,claim_ready_photos,user_id,customer_id,product_type,stock_nr,
           brand,model,year,claim_reason
          FROM orders WHERE id=? AND deleted_at IS NULL FOR UPDATE`,
         [orderId]
@@ -1008,6 +1049,7 @@ export async function handleWorkflowRequest(
           claimPieceReady: true,
           alreadyReady: true,
           claimPieceReadyAt: typeof workflowData.claimPieceReadyAt === 'string' ? workflowData.claimPieceReadyAt : undefined,
+          claimReadyPhotos: parseYardReadyPhotoList(orderRow.claim_ready_photos),
         });
         return true;
       }
@@ -1018,10 +1060,22 @@ export async function handleWorkflowRequest(
         const replayId = await beginIdempotentRequest(connection, 'claim-ready', idempotencyKey, Number(claims.sub), { orderId: Number(orderId), version });
         if (replayId) {
           await connection.commit();
-          sendJson(response, 200, { ok: true, claimPieceReady: true, alreadyReady: true });
+          sendJson(response, 200, {
+            ok: true, claimPieceReady: true, alreadyReady: true,
+            claimReadyPhotos: parseYardReadyPhotoList(orderRow.claim_ready_photos),
+          });
           return true;
         }
       }
+      if (!Array.isArray(parsed.photos)) {
+        fail(400, 'Debes subir al menos 3 fotos de la pieza de cambio.');
+      }
+      const parsedPhotos = claimReadyPhotosSchema.safeParse(parsed.photos);
+      if (!parsedPhotos.success) {
+        fail(400, parsedPhotos.error.issues[0]?.message || 'Debes subir al menos 3 fotos de la pieza de cambio.');
+      }
+      const photos = parsedPhotos.data;
+      await assertYardReadyPhotosUploaded(connection, orderId, photos, claims, 'pieza de cambio');
 
       const nowIso = new Date().toISOString();
       workflowData.claimPieceReady = true;
@@ -1029,8 +1083,8 @@ export async function handleWorkflowRequest(
       workflowData.claimPieceReadyBy = Number(claims.sub);
 
       await connection.execute(
-        'UPDATE orders SET workflow_data=?, version=version+1 WHERE id=?',
-        [JSON.stringify(workflowData), orderId]
+        'UPDATE orders SET workflow_data=?, claim_ready_photos=?, version=version+1 WHERE id=?',
+        [JSON.stringify(workflowData), JSON.stringify(photos), orderId]
       );
       await connection.execute(
         'INSERT INTO status_orders (order_id,status,description,user_id) VALUES (?,?,?,?)',
@@ -1047,7 +1101,7 @@ export async function handleWorkflowRequest(
           Number(claims.sub),
           String(claims.sub),
           String(orderId),
-          JSON.stringify({ orderCode: orderRow.order_code, claimPieceReadyAt: nowIso })
+          JSON.stringify({ orderCode: orderRow.order_code, claimPieceReadyAt: nowIso, photosCount: photos.length, photos })
         ]
       );
 
@@ -1060,36 +1114,31 @@ export async function handleWorkflowRequest(
         [orderId]
       );
       const claimAssigneeId = Number(claimRows[0]?.assigned_user_id) || 0;
-      const [recipientRows] = await connection.query<RowDataPacket[]>(
-        `SELECT name, phone FROM users
-         WHERE deleted_at IS NULL AND phone IS NOT NULL AND phone <> ''
-           AND (role IN ('admin','operator') OR id IN (?, ?))`,
-        [claimAssigneeId, Number(orderRow.user_id) || 0]
-      );
-
       const customerName = [customerRows[0]?.first_name, customerRows[0]?.last_name].filter(Boolean).join(' ') || 'Cliente';
       const vehicle = [orderRow.year, orderRow.brand, orderRow.model].filter(Boolean).join(' ') || 'Vehículo no especificado';
-      const message = [
-        '🔔 *PIEZA DE CAMBIO LISTA*',
-        `Orden: #${orderRow.order_code}`,
-        `Cliente: ${customerName}`,
-        `Vehículo: ${vehicle}`,
-        `Pieza: ${orderRow.product_type || 'Refacción'}`,
-        `Ubicación / Pallet: ${orderRow.stock_nr || 'Pendiente'}`,
-        orderRow.claim_reason ? `Motivo del reclamo: ${orderRow.claim_reason}` : '',
-        '',
-        'La pieza de cambio está lista en patio. Coordinen con el cliente para realizar el cambio.'
-      ].filter(Boolean).join('\n');
-
-      const phones = new Set<string>();
-      for (const recipient of recipientRows) {
-        const phone = String(recipient.phone || '').trim();
-        if (phone) phones.add(phone);
-      }
-      for (const phone of phones) {
-        await connection.execute('INSERT INTO notification_outbox (payload) VALUES (?)', [
-          JSON.stringify({ phone, text: message })
-        ]);
+      let notifiedRecipients = 0;
+      let photosQueued = 0;
+      try {
+        const dispatch = await queueYardReadyDispatch(connection, {
+          kind: 'reclamo',
+          orderId: Number(orderId),
+          version: Number(orderRow.version),
+          orderCode: String(orderRow.order_code || ''),
+          customerName,
+          vehicle,
+          part: String(orderRow.product_type || 'Refacción'),
+          stockNumber: orderRow.stock_nr ? String(orderRow.stock_nr) : null,
+          claimReason: orderRow.claim_reason ? String(orderRow.claim_reason) : null,
+          operatorId: Number(claims.sub),
+          advisorId: Number(orderRow.user_id) || null,
+          claimAssigneeId: claimAssigneeId || null,
+          photos,
+          baseUrl: resolvePublicBaseUrl(request),
+        });
+        notifiedRecipients = dispatch.notifiedRecipients;
+        photosQueued = dispatch.photosQueued;
+      } catch (notificationError) {
+        console.warn('[ClaimReady] Could not queue notifications:', notificationError);
       }
 
       if (idempotencyKey) {
@@ -1103,6 +1152,7 @@ export async function handleWorkflowRequest(
         action: 'CLAIM_REPLACEMENT_READY',
         claimPieceReady: true,
         claimPieceReadyAt: nowIso,
+        claimReadyPhotos: photos,
         timestamp: Date.now()
       });
 
@@ -1110,7 +1160,9 @@ export async function handleWorkflowRequest(
         ok: true,
         claimPieceReady: true,
         claimPieceReadyAt: nowIso,
-        notifiedRecipients: phones.size,
+        notifiedRecipients,
+        photosQueued,
+        claimReadyPhotos: photos,
       });
       return true;
     } catch (error) {
@@ -1140,7 +1192,7 @@ export async function handleWorkflowRequest(
     try {
       await connection.beginTransaction();
       const [orders] = await connection.query<RowDataPacket[]>(
-        'SELECT id,version,order_code,status,workflow_data FROM orders WHERE id=? AND deleted_at IS NULL FOR UPDATE',
+        'SELECT id,version,order_code,status,workflow_data,claim_ready_photos FROM orders WHERE id=? AND deleted_at IS NULL FOR UPDATE',
         [orderId]
       );
       if (!orders[0]) fail(404, 'Orden no encontrada');
@@ -1183,7 +1235,7 @@ export async function handleWorkflowRequest(
       workflowData.claimPieceReadyRevertedBy = Number(claims.sub);
 
       await connection.execute(
-        'UPDATE orders SET workflow_data=?, version=version+1 WHERE id=?',
+        'UPDATE orders SET workflow_data=?, claim_ready_photos=NULL, version=version+1 WHERE id=?',
         [JSON.stringify(workflowData), orderId]
       );
       await connection.execute(
@@ -1201,7 +1253,11 @@ export async function handleWorkflowRequest(
           Number(claims.sub),
           String(claims.sub),
           String(orderId),
-          JSON.stringify({ orderCode: orderRow.order_code, previousReadyAt })
+          JSON.stringify({
+            orderCode: orderRow.order_code,
+            previousReadyAt,
+            previousPhotos: parseYardReadyPhotoList(orderRow.claim_ready_photos),
+          })
         ]
       );
 

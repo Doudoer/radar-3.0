@@ -4,6 +4,7 @@ import { mapInventoryPartRow } from './inventory';
 import { matchOrderInventory } from '../utils/inventoryMatching';
 import { preparationSchema } from '../utils/orderPreparation';
 import { warrantyTermsSchema, type WarrantyTerms } from '../utils/aftersales';
+import { parseYardReadyPhotoList } from '../utils/yardReadyPhotos';
 import type { Order, OrderStatus } from '../types';
 
 export const statusToDatabase: Record<string, string> = {
@@ -161,6 +162,8 @@ export const mapOrder = (row: RowDataPacket, auctionLinks: any[] = []): Order =>
     downpaymentVerifiedAt: row.downpayment_verified_at ? new Date(row.downpayment_verified_at).toISOString() : undefined,
     downpaymentVerifiedBy: row.downpayment_verified_by ? Number(row.downpayment_verified_by) : undefined,
     yardCompatibility: parseJsonColumn(row.yard_compatibility) ?? undefined,
+    yardReadyPhotos: parseYardReadyPhotoList(row.yard_ready_photos),
+    claimReadyPhotos: parseYardReadyPhotoList(row.claim_ready_photos),
   };
 };
 
@@ -215,6 +218,7 @@ export const getYardOrders = async (options: { limit?: number; offset?: number; 
       o.vin_nr, o.brand, o.model, o.sub_model, o.year, o.transmission_type, o.color, o.mileage,
       o.yard_piece_ready, o.yard_piece_ready_at, o.yard_compatibility, o.workflow_data,
       o.yard_piece_ready_ack_at, o.yard_piece_ready_ack_by,
+      o.yard_ready_photos, o.claim_ready_photos,
       o.auction_search_active,
       c.first_name, c.last_name, c.phone, c.company, c.type,
       u.name AS advisor, u.role AS advisor_role,
@@ -287,6 +291,8 @@ export const getYardOrders = async (options: { limit?: number; offset?: number; 
       claimPieceReady: workflow.claimPieceReady === true,
       claimPieceReadyAt: typeof workflow.claimPieceReadyAt === 'string' ? workflow.claimPieceReadyAt : undefined,
       yardCompatibility: parseJsonColumn(row.yard_compatibility) ?? undefined,
+      yardReadyPhotos: parseYardReadyPhotoList(row.yard_ready_photos),
+      claimReadyPhotos: parseYardReadyPhotoList(row.claim_ready_photos),
     };
   });
 };

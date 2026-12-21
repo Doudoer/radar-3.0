@@ -22,7 +22,7 @@ import { getInterchangeOrder, listInterchangeOrders, saveInterchangeEntry } from
 import { warrantyTermsSchema } from './src/utils/aftersales';
 import { workflowRequired } from './src/utils/orderWorkflow';
 import { INVENTORY_READ_ROLES, inventoryForRole, mapInventoryPartRow } from './src/server/inventory';
-import { canReadOrderUpload } from './src/server/uploadAccess';
+import { canReadOrderUpload, canUploadYardPhotos } from './src/server/uploadAccess';
 import { matchOrderInventory } from './src/utils/inventoryMatching';
 import { filterInventory, inventoryCsv } from './src/utils/inventoryExport';
 import { financeVaultExpiry, lockFinanceVault, revokeFinanceVaults, unlockFinanceVault } from './src/server/financeVault';
@@ -127,6 +127,7 @@ import {
 import { getWeeklyPerformance } from './src/server/performance';
 import { getClaims, handleClaimsListRequest } from './src/server/claims';
 import { handleRefundsListRequest } from './src/server/refunds';
+import { handleOrderHistoryRequest } from './src/server/orderHistory';
 import { getClaimWarrantyError } from './src/utils/orderWarranty';
 import {
   createDatabaseBackup,
@@ -1990,6 +1991,7 @@ const server = createServer(async (request, response) => {
       const orders = await getOrders({ id: Number(detailOrderId), limit: 1 });
       return orders[0] ? sendJson(response, 200, orders[0]) : sendJson(response, 404, { message: 'Orden no encontrada' });
     }
+    if (await handleOrderHistoryRequest(request, response, pathname, authenticatedClaims, pool)) return;
 
     if (request.method === 'POST' && pathname === '/api/orders') {
       if (!requireRole(response, authenticatedClaims, 'admin', 'operator', 'vendedor_yarda')) return;
@@ -6515,12 +6517,18 @@ const server = createServer(async (request, response) => {
       const data = uploadPayloadSchema.parse(await readBody(request, 15 * 1024 * 1024));
       let attachedOrderCode: string | null = null;
       if (data.orderId) {
-        const [orders] = await pool.query<RowDataPacket[]>(`SELECT o.order_code,o.user_id,o.delivered_at,
+        const [orders] = await pool.query<RowDataPacket[]>(`SELECT o.order_code,o.user_id,o.status,o.delivered_at,
           (SELECT MIN(created_at) FROM status_orders WHERE order_id=o.id AND LOWER(status)='entregado') AS delivery_log_at,
           (SELECT advisor_id FROM order_followup_assignments WHERE order_id=o.id) AS followup_user_id
           FROM orders o WHERE o.id=? AND o.deleted_at IS NULL`, [data.orderId]);
         if (!orders[0]) return sendJson(response, 404, { message: 'Orden no encontrada' });
-        assertPaymentAccess(orders[0], authenticatedClaims!, true);
+        if (authenticatedClaims?.role === 'vendedor_yarda') {
+          if (!canUploadYardPhotos(authenticatedClaims, data.subfolder, orders[0].status)) {
+            return sendJson(response, 403, { message: 'El operador de yarda solo puede subir fotos de patio a órdenes activas de su bandeja.' });
+          }
+        } else {
+          assertPaymentAccess(orders[0], authenticatedClaims!, true);
+        }
         attachedOrderCode = orders[0].order_code ? String(orders[0].order_code) : null;
       } else if (authenticatedClaims?.role === 'vendedor_yarda') {
         return sendJson(response, 403, { message: 'Selecciona una orden asignada para adjuntar el comprobante.' });

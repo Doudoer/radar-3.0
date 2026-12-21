@@ -4,6 +4,8 @@ import { apiFetch } from '../services/apiFetch';
 import { CancelOrderModal } from './CancelOrderModal';
 import { YardCompatibilityModal } from './YardCompatibilityModal';
 import { YardPhotoGallery } from './YardPhotoGallery';
+import YardReadyPhotosField from './YardReadyPhotosField';
+import { YARD_READY_PHOTOS_MIN } from '../utils/yardReadyPhotos';
 import { YardCustomerBlock } from './YardCustomerBlock';
 import { expandYearRangesInText } from '../utils/compatibilityFormat';
 import { yardQueueCountsFromOrders, type YardQueueCounts, type YardQueueTab, type YardQueuePage, YARD_QUEUE_MAX_PAGE_SIZE } from '../utils/yardQueue';
@@ -100,13 +102,20 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
   const [orderForClaimRevert, setOrderForClaimRevert] = useState<Order | null>(null);
   const [orderForRevert, setOrderForRevert] = useState<Order | null>(null);
   const [orderForReady, setOrderForReady] = useState<Order | null>(null);
+  const [yardReadyDraftPhotos, setYardReadyDraftPhotos] = useState<string[]>([]);
+  const [yardReadyDraftUploading, setYardReadyDraftUploading] = useState(false);
+  const [claimReadyDraftPhotos, setClaimReadyDraftPhotos] = useState<string[]>([]);
+  const [claimReadyDraftUploading, setClaimReadyDraftUploading] = useState(false);
   const [orderForUnavailable, setOrderForUnavailable] = useState<Order | null>(null);
   const [orderForUnavailableInfo, setOrderForUnavailableInfo] = useState<Order | null>(null);
   const [unavailableReason, setUnavailableReason] = useState<string>('');
+  const [unavailableConsultedJose, setUnavailableConsultedJose] = useState(false);
+  const [unavailableSearchedNotFound, setUnavailableSearchedNotFound] = useState(false);
   const [toastData, setToastData] = useState<{ text: string; type: 'success' | 'warning' | 'error' } | null>(null);
   const [orderForCompatibility, setOrderForCompatibility] = useState<Order | null>(null);
   const [isCompatibilityModalOpen, setIsCompatibilityModalOpen] = useState(false);
   const [photoLightboxIndex, setPhotoLightboxIndex] = useState<number | null>(null);
+  const [readyPhotoLightboxIndex, setReadyPhotoLightboxIndex] = useState<number | null>(null);
   const [copiedField, setCopiedField] = useState<'vin' | 'phone' | null>(null);
   const [isProfileOpen, setIsProfileOpen] = useState(false);
 
@@ -125,6 +134,15 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
     () => orders.find((order) => order.id === selectedOrderId) || null,
     [orders, selectedOrderId]
   );
+  const selectedReadyPhotos = useMemo(() => {
+    if (!selectedOrder) return [];
+    if (selectedOrder.status === 'reclamo') return selectedOrder.claimReadyPhotos || [];
+    if (selectedOrder.status === 'pagado') return selectedOrder.yardReadyPhotos || [];
+    return [];
+  }, [selectedOrder]);
+  const selectedReadyPhotosLabel = selectedOrder?.status === 'reclamo'
+    ? 'Fotos de pieza de cambio (operador)'
+    : 'Fotos de pieza lista (operador)';
 
   const detailAging = selectedOrder
     ? formatYardAging(
@@ -156,6 +174,13 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
     if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
     if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
   }, []);
+
+  useEffect(() => {
+    if (orderForUnavailable) return;
+    setUnavailableReason('');
+    setUnavailableConsultedJose(false);
+    setUnavailableSearchedNotFound(false);
+  }, [orderForUnavailable]);
 
   const triggerHaptic = (ms = 15) => {
     if (typeof window !== 'undefined' && 'navigator' in window && navigator.vibrate) {
@@ -213,6 +238,7 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
 
   const closeTopOverlay = useCallback((): 'dialog' | 'sheet' | null => {
     if (photoLightboxIndex !== null) { setPhotoLightboxIndex(null); return 'dialog'; }
+    if (readyPhotoLightboxIndex !== null) { setReadyPhotoLightboxIndex(null); return 'dialog'; }
     if (isCompatibilityModalOpen) {
       compatibilityCloseRequestRef.current?.();
       return 'dialog';
@@ -220,14 +246,15 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
     if (isCancelModalOpen) { setIsCancelModalOpen(false); setOrderToCancel(null); return 'dialog'; }
     if (orderForUnavailableInfo) { setOrderForUnavailableInfo(null); return 'dialog'; }
     if (orderForUnavailable) { setOrderForUnavailable(null); setUnavailableReason(''); return 'dialog'; }
-    if (orderForReady) { setOrderForReady(null); return 'dialog'; }
+    if (orderForReady) { setOrderForReady(null); setYardReadyDraftPhotos([]); return 'dialog'; }
     if (orderForRevert) { setOrderForRevert(null); return 'dialog'; }
-    if (orderForClaimReady) { setOrderForClaimReady(null); return 'dialog'; }
+    if (orderForClaimReady) { setOrderForClaimReady(null); setClaimReadyDraftPhotos([]); return 'dialog'; }
     if (orderForClaimRevert) { setOrderForClaimRevert(null); return 'dialog'; }
     if (selectedOrderId) { setSelectedOrderId(null); return 'sheet'; }
     return null;
   }, [
     photoLightboxIndex,
+    readyPhotoLightboxIndex,
     isCompatibilityModalOpen, isCancelModalOpen, orderForUnavailableInfo,
     orderForUnavailable, orderForReady, orderForRevert, orderForClaimReady,
     orderForClaimRevert, selectedOrderId,
@@ -246,6 +273,7 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
   // El visor de fotos vive dentro del detalle: nunca debe sobrevivir al cambio o cierre del sheet.
   useEffect(() => {
     setPhotoLightboxIndex(null);
+    setReadyPhotoLightboxIndex(null);
   }, [selectedOrderId]);
 
   // One history entry per open overlay: Android back closes the top-most dialog,
@@ -283,6 +311,7 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
   const overlayDepthKey = [
     selectedOrderId ?? '',
     photoLightboxIndex === null ? '' : `photo-${photoLightboxIndex}`,
+    readyPhotoLightboxIndex === null ? '' : `ready-photo-${readyPhotoLightboxIndex}`,
     orderForUnavailableInfo?.id ?? '',
     orderForUnavailable?.id ?? '',
     orderForReady?.id ?? '',
@@ -453,21 +482,38 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
     return () => window.clearTimeout(timer);
   }, [searchQuery, onSearchYardOrders]);
 
+  const openYardReadyModal = (order: Order) => {
+    setYardReadyDraftPhotos([]);
+    setYardReadyDraftUploading(false);
+    setOrderForReady(order);
+  };
+
+  const openClaimReadyModal = (order: Order) => {
+    setClaimReadyDraftPhotos([]);
+    setClaimReadyDraftUploading(false);
+    setOrderForClaimReady(order);
+  };
+
   // Confirmar pieza lista en patio
-  const handleMarkYardReady = async (order: Order) => {
+  const handleMarkYardReady = async (order: Order, photos: string[]): Promise<boolean> => {
+    if (photos.length < YARD_READY_PHOTOS_MIN) {
+      showToast(`Debes subir al menos ${YARD_READY_PHOTOS_MIN} fotos de la pieza lista.`, 'warning');
+      return false;
+    }
     setMarkingReadyId(order.id);
     triggerHaptic(20);
     try {
       const response = await apiFetch(`/orders/${order.id}/yard-ready`, {
         method: 'POST',
-        body: JSON.stringify({ version: order.version || 1, idempotencyKey: createIdempotencyKey() }),
+        body: JSON.stringify({ version: order.version || 1, idempotencyKey: createIdempotencyKey(), photos }),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.message || 'No se pudo marcar la pieza en yarda.');
 
       const notified = Number(data.notifiedRecipients) || 0;
+      const photosQueued = Number(data.photosQueued) || 0;
       const notifiedNote = notified > 0
-        ? ` Se encoló aviso para ${notified} contacto(s) por WhatsApp.`
+        ? ` Se encoló aviso para ${notified} contacto(s) por WhatsApp.${photosQueued > 0 ? ` ${photosQueued} ${photosQueued === 1 ? 'foto enviada' : 'fotos enviadas'} al super administrador.` : ''}`
         : ' No se encontraron teléfonos de asesores/admin para avisar.';
       showToast(
         data.cleanedImagesCount > 0
@@ -475,8 +521,10 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
           : `¡Pieza #${order.code} confirmada como lista en patio!${notifiedNote}`
       );
       window.dispatchEvent(new Event('radar:data-changed'));
+      return true;
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Error al marcar pieza en yarda', 'error');
+      return false;
     } finally {
       setMarkingReadyId(null);
     }
@@ -505,28 +553,34 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
   };
 
   // Notificar a asesores y administradores que la pieza de cambio está lista
-  const handleNotifyClaimPieceReady = async (order: Order) => {
+  const handleNotifyClaimPieceReady = async (order: Order, photos: string[]): Promise<boolean> => {
+    if (photos.length < YARD_READY_PHOTOS_MIN) {
+      showToast(`Debes subir al menos ${YARD_READY_PHOTOS_MIN} fotos de la pieza de cambio.`, 'warning');
+      return false;
+    }
     setMarkingClaimReadyId(order.id);
     triggerHaptic(20);
     try {
       const response = await apiFetch(`/orders/${order.id}/claim-ready`, {
         method: 'POST',
-        body: JSON.stringify({ version: order.version || 1, idempotencyKey: createIdempotencyKey() }),
+        body: JSON.stringify({ version: order.version || 1, idempotencyKey: createIdempotencyKey(), photos }),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.message || 'No se pudo notificar la pieza de cambio.');
 
       const notified = Number(data.notifiedRecipients) || 0;
-      setOrderForClaimReady(null);
+      const photosQueued = Number(data.photosQueued) || 0;
       showToast(
         notified > 0
-          ? `🔔 Pieza de cambio de #${order.code} encolada para ${notified} contacto(s) por WhatsApp.`
+          ? `🔔 Pieza de cambio de #${order.code} encolada para ${notified} contacto(s) por WhatsApp.${photosQueued > 0 ? ` ${photosQueued} ${photosQueued === 1 ? 'foto enviada' : 'fotos enviadas'} al super administrador.` : ''}`
           : `🔔 Pieza de cambio de #${order.code} marcada como lista, pero no hay teléfonos de asesores/admin para avisar.`,
         notified > 0 ? 'success' : 'warning'
       );
       window.dispatchEvent(new Event('radar:data-changed'));
+      return true;
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Error al notificar la pieza de cambio', 'error');
+      return false;
     } finally {
       setMarkingClaimReadyId(null);
     }
@@ -556,6 +610,10 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
 
   // Reportar pieza no disponible en patio físico
   const handleMarkYardUnavailable = async (order: Order, reason?: string) => {
+    if (!unavailableConsultedJose || !unavailableSearchedNotFound) {
+      showToast('Debes marcar ambas confirmaciones antes de reportar la pieza.', 'warning');
+      return;
+    }
     setMarkingUnavailableId(order.id);
     triggerHaptic(25);
     try {
@@ -566,6 +624,8 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
           reason: finalReason,
           version: order.version || 1,
           idempotencyKey: createIdempotencyKey(),
+          consultedJoseRodriguez: unavailableConsultedJose,
+          searchedAndNotFound: unavailableSearchedNotFound,
         }),
       });
       const data = await response.json();
@@ -573,7 +633,7 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
 
       setOrderForUnavailable(null);
       setUnavailableReason('');
-      showToast(`⚠️ Pieza #${order.code} reportada NO disponible. Subasta activada y alerta encolada para Asesor y Admin.`);
+      showToast(`⚠️ Pieza #${order.code} marcada como búsqueda en subasta. Aviso enviado al administrador por WhatsApp.`);
       window.dispatchEvent(new Event('radar:data-changed'));
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Error al reportar pieza', 'error');
@@ -1115,7 +1175,7 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
                           disabled={markingReadyId === order.id || markingUnavailableId === order.id}
                           onClick={(e) => {
                             e.stopPropagation();
-                            setOrderForReady(order);
+                            openYardReadyModal(order);
                           }}
                           aria-label="Confirmar Pieza Lista en Patio"
                           className="yard-btn yard-btn--primary w-full px-3"
@@ -1146,7 +1206,7 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
                             disabled={markingClaimReadyId === order.id}
                             onClick={(e) => {
                               e.stopPropagation();
-                              setOrderForClaimReady(order);
+                              openClaimReadyModal(order);
                             }}
                             aria-label="Notificar Pieza de Cambio Lista"
                             className="yard-btn yard-btn--success w-full px-3"
@@ -1321,6 +1381,38 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
                 </div>
               </section>
 
+              {/* Evidencia fotográfica de la pieza confirmada como lista por el operador */}
+              {(selectedReadyPhotos.length > 0 || selectedOrder.yardPieceReady || selectedOrder.claimPieceReady) && (
+                <section className="rounded-2xl border border-yard-line bg-yard-surface p-4 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="yard-eyebrow flex items-center gap-1.5">
+                      <span aria-hidden="true" className="material-symbols-outlined text-[15px] text-yard-success-strong">verified</span>
+                      {selectedReadyPhotosLabel}
+                    </p>
+                    <span className="text-[10.5px] font-mono font-bold text-yard-muted">
+                      {selectedReadyPhotos.length} {selectedReadyPhotos.length === 1 ? 'foto' : 'fotos'}
+                    </span>
+                  </div>
+                  {selectedReadyPhotos.length > 0 ? (
+                    <div className="space-y-1.5">
+                      <YardPhotoGallery
+                        images={selectedReadyPhotos}
+                        maxThumbnails={4}
+                        lightboxIndex={readyPhotoLightboxIndex}
+                        onLightboxIndexChange={setReadyPhotoLightboxIndex}
+                      />
+                      <p className="text-[10.5px] font-mono text-yard-muted">
+                        Subidas por el operador al confirmar · Toca una foto para ampliar
+                      </p>
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-yard-muted">
+                      Confirmación sin fotos de evidencia (anterior a este requisito).
+                    </p>
+                  )}
+                </section>
+              )}
+
               {/* Reclamo activo: urgencia operativa en ámbar, nunca rojo */}
               {selectedOrder.status === 'reclamo' && (
                 <div className="rounded-2xl border border-yard-accent bg-yard-accent-soft p-4 space-y-2">
@@ -1481,7 +1573,12 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
                   <button
                     type="button"
                     disabled={markingReadyId === selectedOrder.id || markingUnavailableId === selectedOrder.id}
-                    onClick={() => setOrderForUnavailable(selectedOrder)}
+                    onClick={() => {
+                      setUnavailableReason('');
+                      setUnavailableConsultedJose(false);
+                      setUnavailableSearchedNotFound(false);
+                      setOrderForUnavailable(selectedOrder);
+                    }}
                     title="Reportar pieza no disponible en patio y activar búsqueda en subasta"
                     className="yard-btn yard-btn--secondary flex-1 sm:flex-none px-3"
                   >
@@ -1495,7 +1592,7 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
                 <button
                   type="button"
                   disabled={markingReadyId === selectedOrder.id || markingUnavailableId === selectedOrder.id}
-                  onClick={() => setOrderForReady(selectedOrder)}
+                  onClick={() => openYardReadyModal(selectedOrder)}
                   className="yard-btn yard-btn--primary order-first w-full"
                 >
                   <span aria-hidden="true" className="material-symbols-outlined text-[18px]">check_circle</span>
@@ -1550,7 +1647,7 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
                   <button
                     type="button"
                     disabled={markingClaimReadyId === selectedOrder.id}
-                    onClick={() => setOrderForClaimReady(selectedOrder)}
+                    onClick={() => openClaimReadyModal(selectedOrder)}
                     className="yard-btn yard-btn--success order-first w-full"
                   >
                     <span aria-hidden="true" className="material-symbols-outlined text-[18px]">campaign</span>
@@ -1608,18 +1705,18 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
           <div
             role="dialog"
             aria-modal="true"
-            aria-label="Activar búsqueda en subasta"
-            className="w-full max-w-md bg-[#0d1424] border border-amber-500/30 rounded-2xl p-5 shadow-[0_15px_45px_rgba(0,0,0,0.7)] flex flex-col gap-4 animate-in fade-in zoom-in-95 duration-200"
+            aria-label="Confirmar pieza no disponible"
+            className="w-full max-w-md max-h-[92vh] overflow-y-auto bg-yard-surface text-yard-ink border border-amber-500/30 rounded-2xl p-5 shadow-[0_15px_45px_rgba(0,0,0,0.7)] flex flex-col gap-4 animate-in fade-in zoom-in-95 duration-200"
           >
             {/* Header con botón cerrar */}
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+            <div className="flex items-center justify-between border-b border-yard-line pb-3">
               <div className="flex items-center gap-2.5">
-                <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400">
+                <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-500">
                   <span aria-hidden="true" className="material-symbols-outlined text-[22px]">gavel</span>
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-white tracking-tight">Activar Búsqueda en Subasta</h3>
-                  <p className="text-[11px] text-amber-400/90 font-mono">
+                  <h3 className="text-sm font-bold text-yard-ink tracking-tight">¿Marcar pieza como no disponible?</h3>
+                  <p className="text-[11px] text-yard-ink-soft font-mono">
                     #{orderForUnavailable.code} · {orderForUnavailable.mainPart}
                   </p>
                 </div>
@@ -1630,7 +1727,7 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
                   setOrderForUnavailable(null);
                   setUnavailableReason('');
                 }}
-                className="w-11 h-11 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-400 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+                className="w-11 h-11 rounded-xl bg-yard-sunken hover:bg-yard-line text-yard-muted hover:text-yard-ink flex items-center justify-center transition-colors cursor-pointer"
                 title="Cerrar"
                 aria-label="Cerrar"
               >
@@ -1639,33 +1736,73 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
             </div>
 
             {/* Vehículo */}
-            <div className="text-[11.5px] text-slate-300 font-mono -mt-1">
-              Vehículo: <span className="text-white font-bold">{orderForUnavailable.vehicle?.year} {orderForUnavailable.vehicle?.make} {orderForUnavailable.vehicle?.model}</span>
+            <div className="text-[11.5px] text-yard-ink-soft font-mono -mt-1">
+              Vehículo: <span className="text-yard-ink font-bold">{orderForUnavailable.vehicle?.year} {orderForUnavailable.vehicle?.make} {orderForUnavailable.vehicle?.model}</span>
             </div>
 
             {/* Aviso Operativo */}
-            <div className="bg-slate-900/90 border border-slate-700/70 rounded-xl p-3 text-xs space-y-1.5 font-mono">
-              <div className="flex items-center gap-1.5 text-amber-300 font-bold text-[11.5px]">
+            <div className="bg-yard-raised border border-yard-line rounded-xl p-3 text-xs space-y-1.5 font-mono">
+              <div className="flex items-center gap-1.5 text-amber-600 font-bold text-[11.5px]">
                 <span aria-hidden="true" className="material-symbols-outlined text-[16px]">notification_important</span>
-                <span>Pieza no disponible en patio físico</span>
+                <span>Búsqueda en subasta</span>
               </div>
-              <p className="text-[11px] text-slate-300 leading-relaxed">
-                Se activará la <strong>búsqueda en subasta</strong> (Copart/IAAI) y se alertará de inmediato al <strong>Asesor</strong> y al <strong>Administrador</strong> para contactar al cliente (extensión de tiempo, cancelación o reembolso).
+              <p className="text-[11px] text-yard-ink-soft leading-relaxed">
+                Al confirmar, la pieza se marcará como <strong>búsqueda en subasta</strong> (Copart/IAAI) y se notificará por WhatsApp al <strong>administrador</strong>.
+              </p>
+            </div>
+
+            {/* Confirmaciones obligatorias */}
+            <div className="space-y-2 font-mono">
+              <p className="text-[11px] font-bold text-yard-ink-soft">Confirmaciones obligatorias</p>
+              <button
+                type="button"
+                aria-pressed={unavailableConsultedJose}
+                disabled={markingUnavailableId === orderForUnavailable.id}
+                onClick={() => setUnavailableConsultedJose((value) => !value)}
+                className={`w-full min-h-[56px] px-3 py-2.5 rounded-xl border text-left flex items-start gap-2.5 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${unavailableConsultedJose ? 'bg-yard-accent-soft border-amber-500/50' : 'bg-yard-raised border-yard-line hover:bg-yard-sunken'}`}
+              >
+                <span aria-hidden="true" className={`mt-0.5 w-6 h-6 shrink-0 rounded-lg border flex items-center justify-center ${unavailableConsultedJose ? 'bg-amber-500 border-amber-500 text-slate-950' : 'border-yard-line text-transparent'}`}>
+                  <span className="material-symbols-outlined text-[17px]">check</span>
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-[11.5px] font-bold text-yard-ink">Consulté a José Rodríguez</span>
+                  <span className="block text-[10.5px] text-yard-ink-soft leading-relaxed">Está de acuerdo con marcar la pieza como no disponible.</span>
+                </span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={unavailableSearchedNotFound}
+                disabled={markingUnavailableId === orderForUnavailable.id}
+                onClick={() => setUnavailableSearchedNotFound((value) => !value)}
+                className={`w-full min-h-[56px] px-3 py-2.5 rounded-xl border text-left flex items-start gap-2.5 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${unavailableSearchedNotFound ? 'bg-yard-accent-soft border-amber-500/50' : 'bg-yard-raised border-yard-line hover:bg-yard-sunken'}`}
+              >
+                <span aria-hidden="true" className={`mt-0.5 w-6 h-6 shrink-0 rounded-lg border flex items-center justify-center ${unavailableSearchedNotFound ? 'bg-amber-500 border-amber-500 text-slate-950' : 'border-yard-line text-transparent'}`}>
+                  <span className="material-symbols-outlined text-[17px]">check</span>
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-[11.5px] font-bold text-yard-ink">Busqué la pieza en el patio</span>
+                  <span className="block text-[10.5px] text-yard-ink-soft leading-relaxed">No la encontré.</span>
+                </span>
+              </button>
+              <p className={`text-[10.5px] font-bold ${unavailableConsultedJose && unavailableSearchedNotFound ? 'text-emerald-700' : 'text-amber-700'}`}>
+                {unavailableConsultedJose && unavailableSearchedNotFound
+                  ? 'Confirmaciones completas. Ya puedes marcar la pieza como no disponible.'
+                  : 'Marca ambas confirmaciones para continuar.'}
               </p>
             </div>
 
             {/* Campo Motivo */}
             <div className="space-y-1.5 font-mono">
-              <label className="text-[11px] font-bold text-slate-300 flex items-center gap-1">
-                <span aria-hidden="true" className="material-symbols-outlined text-[14px] text-amber-400">edit_note</span>
-                Motivo / Observación de Patio:
+              <label className="text-[11px] font-bold text-yard-ink-soft flex items-center gap-1">
+                <span aria-hidden="true" className="material-symbols-outlined text-[14px] text-amber-500">edit_note</span>
+                Motivo / Observación de Patio (opcional):
               </label>
               <input
                 type="text"
                 value={unavailableReason}
                 onChange={(e) => setUnavailableReason(e.target.value)}
                 placeholder="Ej: No encontrada en anaqueles, pieza dañada..."
-                className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-400 text-white text-xs placeholder:text-slate-500 focus:outline-none transition-colors"
+                className="w-full px-3 py-2.5 rounded-xl bg-yard-surface border border-yard-line focus:border-amber-500 text-yard-ink text-xs placeholder:text-yard-muted focus:outline-none transition-colors"
               />
               <div className="flex flex-wrap gap-1.5 pt-1">
                 {['No encontrada en patio', 'Pieza con daño o fisura', 'Vehículo no coincide'].map((preset) => (
@@ -1673,7 +1810,7 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
                     key={preset}
                     type="button"
                     onClick={() => setUnavailableReason(preset)}
-                    className="text-[10.5px] min-h-[44px] px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 cursor-pointer active:scale-95 transition-all"
+                    className="text-[10.5px] min-h-[44px] px-3 rounded-lg bg-yard-sunken hover:bg-yard-line text-yard-ink-soft border border-yard-line cursor-pointer active:scale-95 transition-all"
                   >
                     {preset}
                   </button>
@@ -1682,7 +1819,7 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
             </div>
 
             {/* Botones de acción */}
-            <div className="flex items-center gap-2 pt-2 border-t border-slate-800">
+            <div className="flex items-center gap-2 pt-2 border-t border-yard-line">
               <button
                 type="button"
                 disabled={markingUnavailableId === orderForUnavailable.id}
@@ -1690,18 +1827,18 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
                   setOrderForUnavailable(null);
                   setUnavailableReason('');
                 }}
-                className="flex-1 min-h-[48px] px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-mono font-bold text-xs transition-all cursor-pointer"
+                className="flex-1 min-h-[48px] px-3 rounded-xl bg-yard-sunken hover:bg-yard-line text-yard-ink-soft font-mono font-bold text-xs transition-all cursor-pointer disabled:opacity-50"
               >
                 Volver
               </button>
               <button
                 type="button"
-                disabled={markingUnavailableId === orderForUnavailable.id}
+                disabled={markingUnavailableId === orderForUnavailable.id || !unavailableConsultedJose || !unavailableSearchedNotFound}
                 onClick={() => handleMarkYardUnavailable(orderForUnavailable, unavailableReason)}
-                className="flex-1 min-h-[48px] px-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-mono font-black text-xs shadow-[0_0_15px_rgba(245,158,11,0.3)] transition-all cursor-pointer active:scale-95 flex items-center justify-center gap-1.5"
+                className="flex-1 min-h-[48px] px-3 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:hover:bg-amber-500 disabled:opacity-45 disabled:cursor-not-allowed text-slate-950 font-mono font-black text-xs shadow-[0_0_15px_rgba(245,158,11,0.3)] transition-all cursor-pointer active:scale-95 flex items-center justify-center gap-1.5"
               >
                 <span aria-hidden="true" className="material-symbols-outlined text-[16px]">campaign</span>
-                <span>{markingUnavailableId === orderForUnavailable.id ? 'Notificando...' : 'Notificar Alerta'}</span>
+                <span>{markingUnavailableId === orderForUnavailable.id ? 'Notificando...' : 'Marcar no disponible'}</span>
               </button>
             </div>
           </div>
@@ -1720,16 +1857,16 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
             role="dialog"
             aria-modal="true"
             aria-label="Confirmar pieza lista en patio"
-            className="w-full max-w-md bg-[#0d1424] border border-amber-500/30 rounded-2xl p-5 shadow-[0_15px_45px_rgba(0,0,0,0.7)] flex flex-col gap-4 animate-in fade-in zoom-in-95 duration-200"
+            className="w-full max-w-lg max-h-[92vh] overflow-y-auto bg-yard-surface text-yard-ink border border-amber-500/30 rounded-2xl p-5 shadow-[0_15px_45px_rgba(0,0,0,0.7)] flex flex-col gap-4 animate-in fade-in zoom-in-95 duration-200"
           >
             {/* Header con botón cerrar */}
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+            <div className="flex items-center justify-between border-b border-yard-line pb-3">
               <div className="flex items-center gap-2.5">
                 <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400">
                   <span aria-hidden="true" className="material-symbols-outlined text-[22px]">build_circle</span>
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-white tracking-tight">¿Confirmar Pieza Lista?</h3>
+                  <h3 className="text-sm font-bold text-yard-ink tracking-tight">¿Confirmar Pieza Lista?</h3>
                   <p className="text-[11px] text-amber-400/90 font-mono">
                     #{orderForReady.code} · {orderForReady.mainPart}
                   </p>
@@ -1737,8 +1874,8 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => setOrderForReady(null)}
-                className="w-11 h-11 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-400 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+                onClick={() => { setOrderForReady(null); setYardReadyDraftPhotos([]); }}
+                className="w-11 h-11 rounded-xl bg-yard-sunken hover:bg-yard-line text-yard-muted hover:text-yard-ink flex items-center justify-center transition-colors cursor-pointer"
                 title="Cerrar"
                 aria-label="Cerrar"
               >
@@ -1748,12 +1885,12 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
 
             {/* Vehículo y Pallet */}
             <div className="space-y-1.5 text-[11.5px] font-mono">
-              <div className="text-slate-300">
-                Vehículo: <span className="text-white font-bold">{orderForReady.vehicle?.year} {orderForReady.vehicle?.make} {orderForReady.vehicle?.model}</span>
+              <div className="text-yard-ink-soft">
+                Vehículo: <span className="text-yard-ink font-bold">{orderForReady.vehicle?.year} {orderForReady.vehicle?.make} {orderForReady.vehicle?.model}</span>
               </div>
-              <div className="flex items-center gap-2 text-amber-300">
-                <span className="text-slate-400">Ubicación / Pallet:</span>
-                <span className="bg-amber-500/20 px-2 py-0.5 rounded text-white font-bold border border-amber-500/30">
+              <div className="flex items-center gap-2 text-yard-accent-strong">
+                <span className="text-yard-muted">Ubicación / Pallet:</span>
+                <span className="bg-yard-accent-soft px-2 py-0.5 rounded text-yard-ink font-bold border border-amber-500/30">
                   {orderForReady.stockNumber ? orderForReady.stockNumber.toUpperCase() : 'PENDIENTE'}
                 </span>
               </div>
@@ -1770,38 +1907,57 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
             )}
 
             {/* Aviso Operativo */}
-            <div className="bg-slate-900/90 border border-slate-700/70 rounded-xl p-3 text-xs space-y-1 font-mono">
+            <div className="bg-yard-raised border border-yard-line rounded-xl p-3 text-xs space-y-1 font-mono">
               <div className="flex items-center gap-1.5 text-emerald-400 font-bold text-[11.5px]">
                 <span aria-hidden="true" className="material-symbols-outlined text-[16px]">verified</span>
                 <span>Verificación de Patio Físico</span>
               </div>
-              <p className="text-[11px] text-slate-300 leading-relaxed">
+              <p className="text-[11px] text-yard-ink-soft leading-relaxed">
                 Se notificará al sistema y a los asesores que la refacción fue retirada, verificada y está lista para despacho/entrega.
               </p>
             </div>
 
+            <div className="bg-yard-raised border border-yard-line rounded-xl p-3">
+              <YardReadyPhotosField
+                orderId={orderForReady.id}
+                photos={yardReadyDraftPhotos}
+                onChange={setYardReadyDraftPhotos}
+                disabled={markingReadyId === orderForReady.id}
+                onBusyChange={setYardReadyDraftUploading}
+              />
+            </div>
+
             {/* Botones de acción */}
-            <div className="flex items-center gap-2 pt-2 border-t border-slate-800">
+            <div className="flex items-center gap-2 pt-2 border-t border-yard-line">
               <button
                 type="button"
                 disabled={markingReadyId === orderForReady.id}
-                onClick={() => setOrderForReady(null)}
-                className="flex-1 min-h-[48px] px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-mono font-bold text-xs transition-all cursor-pointer"
+                onClick={() => { setOrderForReady(null); setYardReadyDraftPhotos([]); }}
+                className="flex-1 min-h-[48px] px-3 rounded-xl bg-yard-sunken hover:bg-yard-line text-yard-ink-soft font-mono font-bold text-xs transition-all cursor-pointer"
               >
                 Cancelar
               </button>
               <button
                 type="button"
-                disabled={markingReadyId === orderForReady.id}
+                disabled={markingReadyId === orderForReady.id || yardReadyDraftUploading || yardReadyDraftPhotos.length < YARD_READY_PHOTOS_MIN}
                 onClick={async () => {
                   const target = orderForReady;
-                  setOrderForReady(null);
-                  await handleMarkYardReady(target);
+                  const ok = await handleMarkYardReady(target, yardReadyDraftPhotos);
+                  if (ok) {
+                    setOrderForReady(null);
+                    setYardReadyDraftPhotos([]);
+                  }
                 }}
-                className="flex-1 min-h-[48px] px-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-mono font-black text-xs shadow-[0_0_15px_rgba(245,158,11,0.3)] transition-all cursor-pointer active:scale-95 flex items-center justify-center gap-1.5"
+                className="flex-1 min-h-[48px] px-3 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 disabled:cursor-not-allowed text-slate-950 font-mono font-black text-xs shadow-[0_0_15px_rgba(245,158,11,0.3)] transition-all cursor-pointer active:scale-95 flex items-center justify-center gap-1.5"
               >
                 <span aria-hidden="true" className="material-symbols-outlined text-[16px]">check_circle</span>
-                <span>{markingReadyId === orderForReady.id ? 'Confirmando...' : 'Sí, Pieza Lista'}</span>
+                <span>
+                  {markingReadyId === orderForReady.id
+                    ? 'Confirmando...'
+                    : yardReadyDraftPhotos.length < YARD_READY_PHOTOS_MIN
+                      ? `Faltan ${YARD_READY_PHOTOS_MIN - yardReadyDraftPhotos.length} fotos`
+                      : 'Sí, Pieza Lista'}
+                </span>
               </button>
             </div>
           </div>
@@ -1820,15 +1976,15 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
             role="dialog"
             aria-modal="true"
             aria-label="Revertir pieza lista"
-            className="w-full max-w-md bg-[#0d1424] border border-amber-500/30 rounded-2xl p-5 shadow-[0_15px_45px_rgba(0,0,0,0.7)] flex flex-col gap-4 animate-in fade-in zoom-in-95 duration-200"
+            className="w-full max-w-md bg-yard-surface text-yard-ink border border-amber-500/30 rounded-2xl p-5 shadow-[0_15px_45px_rgba(0,0,0,0.7)] flex flex-col gap-4 animate-in fade-in zoom-in-95 duration-200"
           >
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+            <div className="flex items-center justify-between border-b border-yard-line pb-3">
               <div className="flex items-center gap-2.5">
                 <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400">
                   <span aria-hidden="true" className="material-symbols-outlined text-[22px]">undo</span>
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-white tracking-tight">¿Revertir Pieza Lista?</h3>
+                  <h3 className="text-sm font-bold text-yard-ink tracking-tight">¿Revertir Pieza Lista?</h3>
                   <p className="text-[11px] text-amber-400/90 font-mono">
                     #{orderForRevert.code} · {orderForRevert.mainPart}
                   </p>
@@ -1837,7 +1993,7 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
               <button
                 type="button"
                 onClick={() => setOrderForRevert(null)}
-                className="w-11 h-11 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-400 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+                className="w-11 h-11 rounded-xl bg-yard-sunken hover:bg-yard-line text-yard-muted hover:text-yard-ink flex items-center justify-center transition-colors cursor-pointer"
                 title="Cerrar"
                 aria-label="Cerrar"
               >
@@ -1846,12 +2002,12 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
             </div>
 
             <div className="space-y-1.5 text-[11.5px] font-mono">
-              <div className="text-slate-300">
-                Vehículo: <span className="text-white font-bold">{orderForRevert.vehicle?.year} {orderForRevert.vehicle?.make} {orderForRevert.vehicle?.model}</span>
+              <div className="text-yard-ink-soft">
+                Vehículo: <span className="text-yard-ink font-bold">{orderForRevert.vehicle?.year} {orderForRevert.vehicle?.make} {orderForRevert.vehicle?.model}</span>
               </div>
-              <div className="flex items-center gap-2 text-amber-300">
-                <span className="text-slate-400">Ubicación / Pallet:</span>
-                <span className="bg-amber-500/20 px-2 py-0.5 rounded text-white font-bold border border-amber-500/30">
+              <div className="flex items-center gap-2 text-yard-accent-strong">
+                <span className="text-yard-muted">Ubicación / Pallet:</span>
+                <span className="bg-yard-accent-soft px-2 py-0.5 rounded text-yard-ink font-bold border border-amber-500/30">
                   {orderForRevert.stockNumber ? orderForRevert.stockNumber.toUpperCase() : 'PENDIENTE'}
                 </span>
               </div>
@@ -1862,17 +2018,17 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
                 <span aria-hidden="true" className="material-symbols-outlined text-[16px]">info</span>
                 <span>Solo Administradores</span>
               </div>
-              <p className="text-[11px] text-slate-300 leading-relaxed">
+              <p className="text-[11px] text-yard-ink-soft leading-relaxed">
                 La orden volverá a <strong>Pendientes</strong> para que la yarda la confirme de nuevo. No se restauran fotos que se hayan limpiado al confirmarla.
               </p>
             </div>
 
-            <div className="flex items-center gap-2 pt-2 border-t border-slate-800">
+            <div className="flex items-center gap-2 pt-2 border-t border-yard-line">
               <button
                 type="button"
                 disabled={revertingYardReadyId === orderForRevert.id}
                 onClick={() => setOrderForRevert(null)}
-                className="flex-1 min-h-[48px] px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-mono font-bold text-xs transition-all cursor-pointer"
+                className="flex-1 min-h-[48px] px-3 rounded-xl bg-yard-sunken hover:bg-yard-line text-yard-ink-soft font-mono font-bold text-xs transition-all cursor-pointer"
               >
                 Cancelar
               </button>
@@ -1905,15 +2061,15 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
             role="dialog"
             aria-modal="true"
             aria-label="Notificar pieza de cambio lista"
-            className="w-full max-w-md bg-[#0d1424] border border-emerald-500/30 rounded-2xl p-5 shadow-[0_15px_45px_rgba(0,0,0,0.7)] flex flex-col gap-4 animate-in fade-in zoom-in-95 duration-200"
+            className="w-full max-w-lg max-h-[92vh] overflow-y-auto bg-yard-surface text-yard-ink border border-emerald-500/30 rounded-2xl p-5 shadow-[0_15px_45px_rgba(0,0,0,0.7)] flex flex-col gap-4 animate-in fade-in zoom-in-95 duration-200"
           >
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+            <div className="flex items-center justify-between border-b border-yard-line pb-3">
               <div className="flex items-center gap-2.5">
                 <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
                   <span aria-hidden="true" className="material-symbols-outlined text-[22px]">campaign</span>
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-white tracking-tight">¿Notificar Pieza de Cambio?</h3>
+                  <h3 className="text-sm font-bold text-yard-ink tracking-tight">¿Notificar Pieza de Cambio?</h3>
                   <p className="text-[11px] text-emerald-400/90 font-mono">
                     #{orderForClaimReady.code} · {orderForClaimReady.mainPart}
                   </p>
@@ -1921,8 +2077,8 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => setOrderForClaimReady(null)}
-                className="w-11 h-11 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-400 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+                onClick={() => { setOrderForClaimReady(null); setClaimReadyDraftPhotos([]); }}
+                className="w-11 h-11 rounded-xl bg-yard-sunken hover:bg-yard-line text-yard-muted hover:text-yard-ink flex items-center justify-center transition-colors cursor-pointer"
                 title="Cerrar"
                 aria-label="Cerrar"
               >
@@ -1931,47 +2087,67 @@ export const YardPortalView: React.FC<YardPortalViewProps> = ({
             </div>
 
             <div className="space-y-1.5 text-[11.5px] font-mono">
-              <div className="text-slate-300">
-                Vehículo: <span className="text-white font-bold">{orderForClaimReady.vehicle?.year} {orderForClaimReady.vehicle?.make} {orderForClaimReady.vehicle?.model}</span>
+              <div className="text-yard-ink-soft">
+                Vehículo: <span className="text-yard-ink font-bold">{orderForClaimReady.vehicle?.year} {orderForClaimReady.vehicle?.make} {orderForClaimReady.vehicle?.model}</span>
               </div>
-              <div className="flex items-center gap-2 text-emerald-300">
-                <span className="text-slate-400">Ubicación / Pallet:</span>
-                <span className="bg-emerald-500/20 px-2 py-0.5 rounded text-white font-bold border border-emerald-500/30">
+              <div className="flex items-center gap-2 text-yard-success-strong">
+                <span className="text-yard-muted">Ubicación / Pallet:</span>
+                <span className="bg-yard-success-soft px-2 py-0.5 rounded text-yard-ink font-bold border border-emerald-500/30">
                   {orderForClaimReady.stockNumber ? orderForClaimReady.stockNumber.toUpperCase() : 'PENDIENTE'}
                 </span>
               </div>
             </div>
 
-            <div className="bg-slate-900/90 border border-slate-700/70 rounded-xl p-3 text-xs space-y-1 font-mono">
+            <div className="bg-yard-raised border border-yard-line rounded-xl p-3 text-xs space-y-1 font-mono">
               <div className="flex items-center gap-1.5 text-emerald-400 font-bold text-[11.5px]">
                 <span aria-hidden="true" className="material-symbols-outlined text-[16px]">notifications_active</span>
                 <span>Notificación a Asesores y Administradores</span>
               </div>
-              <p className="text-[11px] text-slate-300 leading-relaxed">
-                Se enviará un aviso de que la pieza de cambio está lista en patio para coordinar el cambio con el cliente. Esta acción no modifica el estado de la orden.
+              <p className="text-[11px] text-yard-ink-soft leading-relaxed">
+                Se enviará un aviso de que la pieza de cambio está lista en patio con las fotos de evidencia. Esta acción no modifica el estado de la orden.
               </p>
             </div>
 
-            <div className="flex items-center gap-2 pt-2 border-t border-slate-800">
+            <div className="bg-yard-raised border border-yard-line rounded-xl p-3">
+              <YardReadyPhotosField
+                orderId={orderForClaimReady.id}
+                photos={claimReadyDraftPhotos}
+                onChange={setClaimReadyDraftPhotos}
+                disabled={markingClaimReadyId === orderForClaimReady.id}
+                onBusyChange={setClaimReadyDraftUploading}
+              />
+            </div>
+
+            <div className="flex items-center gap-2 pt-2 border-t border-yard-line">
               <button
                 type="button"
                 disabled={markingClaimReadyId === orderForClaimReady.id}
-                onClick={() => setOrderForClaimReady(null)}
-                className="flex-1 min-h-[48px] px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-mono font-bold text-xs transition-all cursor-pointer"
+                onClick={() => { setOrderForClaimReady(null); setClaimReadyDraftPhotos([]); }}
+                className="flex-1 min-h-[48px] px-3 rounded-xl bg-yard-sunken hover:bg-yard-line text-yard-ink-soft font-mono font-bold text-xs transition-all cursor-pointer"
               >
                 Cancelar
               </button>
               <button
                 type="button"
-                disabled={markingClaimReadyId === orderForClaimReady.id}
+                disabled={markingClaimReadyId === orderForClaimReady.id || claimReadyDraftUploading || claimReadyDraftPhotos.length < YARD_READY_PHOTOS_MIN}
                 onClick={async () => {
                   const target = orderForClaimReady;
-                  await handleNotifyClaimPieceReady(target);
+                  const ok = await handleNotifyClaimPieceReady(target, claimReadyDraftPhotos);
+                  if (ok) {
+                    setOrderForClaimReady(null);
+                    setClaimReadyDraftPhotos([]);
+                  }
                 }}
-                className="flex-1 min-h-[48px] px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-mono font-black text-xs shadow-[0_0_15px_rgba(16,185,129,0.3)] transition-all cursor-pointer active:scale-95 flex items-center justify-center gap-1.5"
+                className="flex-1 min-h-[48px] px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 disabled:cursor-not-allowed text-slate-950 font-mono font-black text-xs shadow-[0_0_15px_rgba(16,185,129,0.3)] transition-all cursor-pointer active:scale-95 flex items-center justify-center gap-1.5"
               >
                 <span aria-hidden="true" className="material-symbols-outlined text-[16px]">send</span>
-                <span>{markingClaimReadyId === orderForClaimReady.id ? 'Notificando...' : 'Sí, Notificar'}</span>
+                <span>
+                  {markingClaimReadyId === orderForClaimReady.id
+                    ? 'Notificando...'
+                    : claimReadyDraftPhotos.length < YARD_READY_PHOTOS_MIN
+                      ? `Faltan ${YARD_READY_PHOTOS_MIN - claimReadyDraftPhotos.length} fotos`
+                      : 'Sí, Notificar'}
+                </span>
               </button>
             </div>
           </div>

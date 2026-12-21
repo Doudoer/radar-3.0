@@ -21,3 +21,14 @@ export const canReadOrderUpload = (
   if (!orderStatus) return true;
   return isYardScopedStatus(orderStatus);
 };
+
+export const canUploadYardPhotos = (
+  claims: Pick<Claims, 'role'> | null,
+  subfolder: string | null | undefined,
+  orderStatus?: string | null
+): boolean => {
+  if (!claims) return false;
+  return String(claims.role || '').toLowerCase() === 'vendedor_yarda'
+    && String(subfolder || '').toLowerCase() === 'yard'
+    && isYardScopedStatus(orderStatus);
+};

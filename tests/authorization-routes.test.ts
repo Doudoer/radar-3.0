@@ -10,7 +10,7 @@ vi.mock('../src/server/config', () => ({
 import { pool } from '../src/server/config';
 import { handleClaimsListRequest } from '../src/server/claims';
 import { handleRefundsListRequest, mapRefundRow } from '../src/server/refunds';
-import { canReadOrderUpload, isYardScopedStatus } from '../src/server/uploadAccess';
+import { canReadOrderUpload, canUploadYardPhotos, isYardScopedStatus } from '../src/server/uploadAccess';
 import { normalizeAuthRole, roleIs, type Claims } from '../src/server/auth';
 
 const claimsFor = (role: string, sub = '7'): Claims => ({ sub, role });
@@ -128,6 +128,18 @@ describe('/uploads order scope', () => {
     expect(isYardScopedStatus('Reclamo')).toBe(true);
     expect(isYardScopedStatus('Archivado')).toBe(false);
     expect(isYardScopedStatus(null)).toBe(false);
+  });
+  it('allows yard sellers to upload only yard-scoped photos on active yard orders', () => {
+    expect(canUploadYardPhotos({ role: 'vendedor_yarda' }, 'yard', 'Pagado')).toBe(true);
+    expect(canUploadYardPhotos({ role: 'vendedor_yarda' }, 'yard', 'Reclamo')).toBe(true);
+    expect(canUploadYardPhotos({ role: 'vendedor_yarda' }, 'YARD', 'pagado')).toBe(true);
+    expect(canUploadYardPhotos({ role: 'vendedor_yarda' }, 'yard', 'En Preparación')).toBe(false);
+    expect(canUploadYardPhotos({ role: 'vendedor_yarda' }, 'yard', 'Entregado')).toBe(false);
+    expect(canUploadYardPhotos({ role: 'vendedor_yarda' }, 'yard', null)).toBe(false);
+    expect(canUploadYardPhotos({ role: 'vendedor_yarda' }, 'payments', 'Pagado')).toBe(false);
+    expect(canUploadYardPhotos({ role: 'vendedor_yarda' }, null, 'Pagado')).toBe(false);
+    expect(canUploadYardPhotos({ role: 'admin' }, 'yard', 'Pagado')).toBe(false);
+    expect(canUploadYardPhotos(null, 'yard', 'Pagado')).toBe(false);
   });
 });
 

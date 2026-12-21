@@ -213,6 +213,33 @@ export interface Order {
 
   // Compatibilidad e Imágenes de Referencia para Patio/Yarda
   yardCompatibility?: YardCompatibility | null;
+  // Fotos de evidencia subidas por el operador al confirmar pieza lista (ventas / reclamos)
+  yardReadyPhotos?: string[];
+  claimReadyPhotos?: string[];
+}
+
+export type OrderHistoryEventType =
+  | 'order_cancelled'
+  | 'claim_requested'
+  | 'refund_completed'
+  | 'yard_unavailable';
+
+export interface OrderHistoryEvent {
+  id: string;
+  type: OrderHistoryEventType;
+  title: string;
+  occurredAt: string;
+  actorName?: string;
+  reason?: string;
+  detail?: string;
+  reference?: string;
+  amount?: number;
+  paymentMethod?: string;
+}
+
+export interface OrderHistoryResponse {
+  orderId: number;
+  events: OrderHistoryEvent[];
 }
 
 export interface CompatibleVehicleItem {
