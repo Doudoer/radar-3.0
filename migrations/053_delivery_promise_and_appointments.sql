@@ -19,8 +19,8 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS appointment_reminder_status VARCHAR(
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS appointment_reminder_sent_at DATETIME NULL AFTER appointment_reminder_status;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS appointment_reminder_last_error VARCHAR(500) NULL AFTER appointment_reminder_sent_at;
 
-ALTER TABLE orders ADD INDEX IF NOT EXISTS idx_orders_appointment_date (scheduled_pickup_date, appointment_status);
-ALTER TABLE orders ADD INDEX IF NOT EXISTS idx_orders_promised_delivery (promised_delivery_date, status);
+CREATE INDEX IF NOT EXISTS idx_orders_appointment_date ON orders (scheduled_pickup_date, appointment_status);
+CREATE INDEX IF NOT EXISTS idx_orders_promised_delivery ON orders (promised_delivery_date, status);
 
 CREATE TABLE IF NOT EXISTS business_holidays (
   id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -53,33 +53,3 @@ CREATE TABLE IF NOT EXISTS order_schedule_history (
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   INDEX idx_order_schedule_history (order_id, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
-INSERT IGNORE INTO business_holidays (holiday_date, location, name, notes) VALUES
-('2026-01-01', 'NC', 'Año Nuevo', 'Feriado federal'),
-('2026-01-19', 'NC', 'Día de Martin Luther King Jr.', 'Feriado federal y estatal'),
-('2026-02-16', 'NC', 'Día de los Presidentes', 'Feriado federal'),
-('2026-04-03', 'NC', 'Viernes Santo', 'Feriado estatal de Carolina del Norte'),
-('2026-05-25', 'NC', 'Día de los Caídos', 'Feriado federal y estatal'),
-('2026-06-19', 'NC', 'Juneteenth', 'Feriado federal'),
-('2026-07-03', 'NC', 'Día de la Independencia (observado)', 'Feriado federal observado'),
-('2026-09-07', 'NC', 'Día del Trabajo', 'Feriado federal y estatal'),
-('2026-10-12', 'NC', 'Día de Colón', 'Feriado estatal de Carolina del Norte'),
-('2026-11-11', 'NC', 'Día de los Veteranos', 'Feriado federal y estatal'),
-('2026-11-26', 'NC', 'Acción de Gracias', 'Feriado federal y estatal'),
-('2026-11-27', 'NC', 'Día después de Acción de Gracias', 'Feriado estatal de Carolina del Norte'),
-('2026-12-24', 'NC', 'Nochebuena', 'Feriado estatal de Carolina del Norte'),
-('2026-12-25', 'NC', 'Navidad', 'Feriado federal y estatal'),
-('2027-01-01', 'NC', 'Año Nuevo', 'Feriado federal y estatal'),
-('2027-01-18', 'NC', 'Día de Martin Luther King Jr.', 'Feriado federal y estatal'),
-('2027-02-15', 'NC', 'Día de los Presidentes', 'Feriado federal'),
-('2027-03-26', 'NC', 'Viernes Santo', 'Feriado estatal de Carolina del Norte'),
-('2027-05-31', 'NC', 'Día de los Caídos', 'Feriado federal y estatal'),
-('2027-06-18', 'NC', 'Juneteenth (observado)', 'Feriado federal observado'),
-('2027-07-05', 'NC', 'Día de la Independencia (observado)', 'Feriado federal observado'),
-('2027-09-06', 'NC', 'Día del Trabajo', 'Feriado federal y estatal'),
-('2027-10-11', 'NC', 'Día de Colón', 'Feriado estatal de Carolina del Norte'),
-('2027-11-11', 'NC', 'Día de los Veteranos', 'Feriado federal y estatal'),
-('2027-11-25', 'NC', 'Acción de Gracias', 'Feriado federal y estatal'),
-('2027-11-26', 'NC', 'Día después de Acción de Gracias', 'Feriado estatal de Carolina del Norte'),
-('2027-12-24', 'NC', 'Nochebuena', 'Feriado estatal de Carolina del Norte'),
-('2027-12-25', 'NC', 'Navidad', 'Feriado federal y estatal');

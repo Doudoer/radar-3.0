@@ -160,6 +160,48 @@ const resolveActorName = async (
   return String(fallback || `Usuario #${claims.sub ?? ''}`).slice(0, 160);
 };
 
+const OFFICIAL_NC_HOLIDAYS: Array<{ date: string; name: string; notes: string }> = [
+  { date: '2026-01-01', name: 'Año Nuevo', notes: 'Feriado federal' },
+  { date: '2026-01-19', name: 'Día de Martin Luther King Jr.', notes: 'Feriado federal y estatal' },
+  { date: '2026-02-16', name: 'Día de los Presidentes', notes: 'Feriado federal' },
+  { date: '2026-04-03', name: 'Viernes Santo', notes: 'Feriado estatal de Carolina del Norte' },
+  { date: '2026-05-25', name: 'Día de los Caídos', notes: 'Feriado federal y estatal' },
+  { date: '2026-06-19', name: 'Juneteenth', notes: 'Feriado federal' },
+  { date: '2026-07-03', name: 'Día de la Independencia (observado)', notes: 'Feriado federal observado' },
+  { date: '2026-09-07', name: 'Día del Trabajo', notes: 'Feriado federal y estatal' },
+  { date: '2026-10-12', name: 'Día de Colón', notes: 'Feriado estatal de Carolina del Norte' },
+  { date: '2026-11-11', name: 'Día de los Veteranos', notes: 'Feriado federal y estatal' },
+  { date: '2026-11-26', name: 'Acción de Gracias', notes: 'Feriado federal y estatal' },
+  { date: '2026-11-27', name: 'Día después de Acción de Gracias', notes: 'Feriado estatal de Carolina del Norte' },
+  { date: '2026-12-24', name: 'Nochebuena', notes: 'Feriado estatal de Carolina del Norte' },
+  { date: '2026-12-25', name: 'Navidad', notes: 'Feriado federal y estatal' },
+  { date: '2027-01-01', name: 'Año Nuevo', notes: 'Feriado oficial' },
+  { date: '2027-01-18', name: 'Natalicio de Martin Luther King Jr.', notes: 'Feriado oficial' },
+  { date: '2027-03-26', name: 'Viernes Santo', notes: 'Feriado oficial' },
+  { date: '2027-05-31', name: 'Día de los Caídos (Memorial Day)', notes: 'Feriado oficial' },
+  { date: '2027-07-05', name: 'Día de la Independencia (observado)', notes: 'Feriado oficial' },
+  { date: '2027-09-06', name: 'Día del Trabajo (Labor Day)', notes: 'Feriado oficial' },
+  { date: '2027-11-11', name: 'Día de los Veteranos', notes: 'Feriado oficial' },
+  { date: '2027-11-25', name: 'Acción de Gracias', notes: 'Feriado oficial' },
+  { date: '2027-11-26', name: 'Día después de Acción de Gracias', notes: 'Feriado oficial' },
+  { date: '2027-12-24', name: 'Navidad / feriado navideño', notes: 'Feriado oficial' },
+  { date: '2027-12-25', name: 'Navidad', notes: 'Feriado oficial' },
+  { date: '2027-12-31', name: 'Fin de año', notes: 'Feriado oficial' },
+];
+
+export async function ensureOfficialBusinessHolidays(db: Queryable): Promise<void> {
+  const [rows] = await db.query<RowDataPacket[]>(
+    "SELECT COUNT(*) AS total FROM business_holidays WHERE location = 'NC'",
+  );
+  if (Number(rows[0]?.total || 0) > 0) return;
+  const placeholders = OFFICIAL_NC_HOLIDAYS.map(() => '(?, ?, ?, ?)').join(', ');
+  const params = OFFICIAL_NC_HOLIDAYS.flatMap((holiday) => [holiday.date, 'NC', holiday.name, holiday.notes]);
+  await db.query(
+    `INSERT INTO business_holidays (holiday_date, location, name, notes) VALUES ${placeholders}`,
+    params,
+  );
+}
+
 /**
  * Devuelve las fechas (YYYY-MM-DD) de feriados activos en Carolina del Norte,
  * opcionalmente acotadas a un rango inclusivo.

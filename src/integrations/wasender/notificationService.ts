@@ -23,7 +23,7 @@ const maskPhoneForLog = (phone: string): string => {
 };
 
 /**
- * Ensures MySQL tables for WhatsApp notification routing exist and seeds default 8 channels.
+ * Ensures MySQL tables for WhatsApp notification routing exist and widens trigger notes when needed.
  */
 export async function ensureNotificationTables(pool: Pool): Promise<void> {
   await pool.query(`
@@ -59,7 +59,15 @@ export async function ensureNotificationTables(pool: Pool): Promise<void> {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
   `);
 
-  await seedMissingNotificationChannels(pool);
+  const [triggerNoteColumns] = await pool.query<RowDataPacket[]>(
+    `SELECT DATA_TYPE FROM information_schema.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'whatsapp_notification_settings' AND COLUMN_NAME = 'trigger_notes'
+     LIMIT 1`,
+  );
+  const triggerNotesType = String(triggerNoteColumns[0]?.DATA_TYPE || '').toLowerCase();
+  if (triggerNotesType && !triggerNotesType.endsWith('text')) {
+    await pool.query('ALTER TABLE whatsapp_notification_settings MODIFY COLUMN trigger_notes TEXT NULL');
+  }
 
   // Ensure primary admin user has the official Super Admin phone configured if null or empty
   try {

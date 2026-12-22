@@ -101,7 +101,7 @@ import { isoDateInTimeZone, PAYROLL_TIME_ZONE, recentWeeks, roundMoney, summariz
 import { getOrders, getYardOrders, getYardQueueCounts, YARD_QUEUE_MAX_LIMIT, mapOrder, normalizeTransmissionType, statusFromDatabase, statusToDatabase, toMysqlDateTime } from './src/server/orders';
 import { ensurePromisedDelivery, handleOrderTimelineRequest } from './src/server/orderTimeline';
 import { enrichActiveIncomingCalls } from './src/server/pbxActiveContext';
-import { handleDeliveryScheduleRequest } from './src/server/deliverySchedule';
+import { ensureOfficialBusinessHolidays, handleDeliveryScheduleRequest } from './src/server/deliverySchedule';
 import { startDeliveryReminderScheduler } from './src/server/deliveryReminderScheduler';
 import { getUserPenaltySnapshot, readPenaltySettings, syncPenaltiesThrottled, writePenaltySettings, cleanExemptCallPenalties } from './src/server/penalties';
 import { recordDownpaymentCommission, recordDeliveryCommission, syncCommissionsSinceDate, COMMISSIONS_EFFECTIVE_DATE } from './src/server/commissions';
@@ -7232,6 +7232,9 @@ const server = createServer(async (request, response) => {
 
 async function startServer() {
   await autoApplyPendingMigrations(pool);
+  await ensureOfficialBusinessHolidays(pool).catch((err) => {
+    console.warn('[Startup] Advertencia al sembrar feriados oficiales:', err);
+  });
   await seedMissingNotificationChannels(pool).catch((err) => {
     console.warn('[Startup] Advertencia al sembrar canales de notificación:', err);
   });

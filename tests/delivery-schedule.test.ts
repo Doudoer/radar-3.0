@@ -9,6 +9,7 @@ import {
   appointmentRequestSchema,
   businessHolidaySchema,
   deliveryPromiseSchema,
+  ensureOfficialBusinessHolidays,
   ensurePromisedDelivery,
   handleDeliveryScheduleRequest,
   loadBusinessHolidays,
@@ -743,5 +744,31 @@ describe('POST /api/orders/:id/appointment', () => {
     const correction = withReason.databaseExecutes.find((call) => call.sql.includes('INSERT IGNORE INTO notification_outbox'));
     expect(correction).toBeTruthy();
     expect(correction!.params[1]).toBe('recogida-correccion:55:2026-06-15:14:00');
+  });
+});
+
+describe('ensureOfficialBusinessHolidays', () => {
+  it('seeds the official NC holiday calendar once when the table is empty', async () => {
+    const calls: Array<{ sql: string; params: any[] }> = [];
+    const db = {
+      query: vi.fn(async (sql: string, params: any[] = []) => {
+        calls.push({ sql, params });
+        if (sql.includes('COUNT(*)')) return [[{ total: 0 }], []];
+        return [{ affectedRows: 26 }, []];
+      }),
+    };
+    await ensureOfficialBusinessHolidays(db as any);
+    expect(calls).toHaveLength(2);
+    expect(calls[0].sql).toContain("location = 'NC'");
+    expect(calls[1].sql).toContain('INSERT INTO business_holidays');
+    expect(calls[1].params.filter((value) => value === 'NC')).toHaveLength(26);
+    expect(calls[1].params).toContain('2027-12-31');
+    expect(calls[1].params).not.toContain('2027-02-15');
+  });
+
+  it('leaves existing official or manually edited holidays untouched', async () => {
+    const query = vi.fn(async () => [[{ total: 26 }], []]);
+    await ensureOfficialBusinessHolidays({ query } as any);
+    expect(query).toHaveBeenCalledTimes(1);
   });
 });

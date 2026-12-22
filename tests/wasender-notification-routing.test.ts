@@ -16,7 +16,7 @@ import {
   formatCambioEstatusMessage,
   formatEntregaProgramadaMessage,
 } from '../src/integrations/wasender/notificationTemplates';
-import { resolveRecipientsForEvent, seedMissingNotificationChannels } from '../src/integrations/wasender/notificationService';
+import { ensureNotificationTables, resolveRecipientsForEvent, seedMissingNotificationChannels } from '../src/integrations/wasender/notificationService';
 
 describe('Wasender WhatsApp Notification Routing Rules', () => {
   it('should define all 12 business channels with correct defaults', () => {
@@ -573,5 +573,40 @@ describe('Wasender WhatsApp Notification Routing Rules', () => {
     expect(result.allowed).toBe(false);
     expect(result.recipients).toEqual([]);
     expect(result.skippedReason).toContain('Sin destinatarios configurados');
+  });
+});
+
+describe('ensureNotificationTables', () => {
+  it('widens trigger_notes when needed without seeding channel rows during migration', async () => {
+    const calls: string[] = [];
+    const mockPool: any = {
+      query: async (sql: string) => {
+        calls.push(sql);
+        if (sql.includes('information_schema.COLUMNS')) return [[{ DATA_TYPE: 'varchar' }], []];
+        if (sql.includes('UPDATE users')) return [{ affectedRows: 0 }, []];
+        return [{}, []];
+      },
+    };
+
+    await ensureNotificationTables(mockPool);
+
+    expect(calls.some((sql) => sql.includes('ALTER TABLE whatsapp_notification_settings MODIFY COLUMN trigger_notes TEXT NULL'))).toBe(true);
+    expect(calls.some((sql) => sql.includes('INSERT INTO whatsapp_notification_settings'))).toBe(false);
+  });
+
+  it('does not alter trigger_notes when the column is already text', async () => {
+    const calls: string[] = [];
+    const mockPool: any = {
+      query: async (sql: string) => {
+        calls.push(sql);
+        if (sql.includes('information_schema.COLUMNS')) return [[{ DATA_TYPE: 'text' }], []];
+        if (sql.includes('UPDATE users')) return [{ affectedRows: 0 }, []];
+        return [{}, []];
+      },
+    };
+
+    await ensureNotificationTables(mockPool);
+
+    expect(calls.some((sql) => sql.includes('ALTER TABLE whatsapp_notification_settings'))).toBe(false);
   });
 });
