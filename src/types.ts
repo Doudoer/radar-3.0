@@ -2,6 +2,7 @@ import type { Preparation } from './utils/orderPreparation';
 
 export type NavScreen = 
   | 'mi_trabajo'
+  | 'calendario_entregas'
   | 'dashboard'
   | 'ordenes'
   | 'clientes'
@@ -186,6 +187,28 @@ export interface Order {
   callConfirmed?: boolean;
   termsAckAttachment?: string; // Captura comprobante acuse
   scheduledPickupAt?: string; // Fecha/hora programada de entrega o retiro
+  promisedDeliveryFrom?: string;
+  promisedDeliveryDate?: string;
+  promisedDeliverySource?: 'calculated' | 'manual';
+  promisedDeliveryUpdatedAt?: string;
+  promisedDeliveryUpdatedBy?: number;
+  promisedDeliveryNote?: string;
+  appointmentStatus?: 'unscheduled' | 'pending_confirmation' | 'confirmed' | 'completed' | 'cancelled';
+  appointmentDate?: string;
+  appointmentTime?: string;
+  appointmentConfirmedAt?: string;
+  appointmentConfirmedBy?: number;
+  appointmentChangeReason?: string;
+  appointmentReminderStatus?: 'pending' | 'sent' | 'failed' | 'skipped' | null;
+  appointmentReminderSentAt?: string;
+  appointmentReminderLastError?: string;
+  deliveryPromise?: {
+    state: 'overdue' | 'today' | 'upcoming' | 'none';
+    label: string;
+    from?: string;
+    date?: string;
+    daysLeft?: number;
+  };
   preparation?: Preparation | null;
   yardPieceReady?: boolean;
   yardPieceReadyAt?: string;
@@ -222,7 +245,8 @@ export type OrderHistoryEventType =
   | 'order_cancelled'
   | 'claim_requested'
   | 'refund_completed'
-  | 'yard_unavailable';
+  | 'yard_unavailable'
+  | 'yard_ready_admin';
 
 export interface OrderHistoryEvent {
   id: string;
@@ -435,6 +459,8 @@ export interface Claim {
 export interface RefundRequest {
   reviewStage?: string;
   refundScope?: 'purchase' | 'core';
+  advisorName?: string;
+  requestedByName?: string;
   id: string; // e.g. "REF-2026-0012"
   orderId: string;
   orderCode: string;

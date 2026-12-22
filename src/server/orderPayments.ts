@@ -48,6 +48,24 @@ export function assertPaymentAccess(row: RowDataPacket, claims: Claims, allowFol
   const assignedFollowup = allowFollowup && (row.delivered_at || row.delivery_log_at) && Number(row.followup_user_id) === Number(claims.sub);
   if (claims.role !== 'admin' && Number(row.user_id) !== Number(claims.sub) && !assignedFollowup) fail(403, 'Solo el operador asignado o administración puede consultar esta orden.');
 }
+export const AFTERSALES_TEAM_ROLES = ['admin', 'operator', 'dispatcher', 'rct', 'marketing'] as const;
+export const isAftersalesTeamRole = (role?: string | null) =>
+  AFTERSALES_TEAM_ROLES.includes(String(role || '').trim().toLowerCase() as (typeof AFTERSALES_TEAM_ROLES)[number]);
+/**
+ * Lectura de posventa y gestión de contacto: cualquier rol del equipo puede consultar
+ * la orden (incluso entre asesores) y registrar una nota de contacto. vendedor_yarda
+ * conserva el acceso restringido que ya tenía para facturación (solo su propia orden).
+ * No usar para cobros ni para mutaciones de reclamos/reembolsos.
+ */
+export function assertAftersalesReadAccess(row: RowDataPacket, claims: Claims) {
+  if (row.deleted_at) fail(404, 'Orden no encontrada');
+  if (isAftersalesTeamRole(claims.role)) return;
+  if (String(claims.role || '').trim().toLowerCase() === 'vendedor_yarda') {
+    assertPaymentAccess(row, claims, true);
+    return;
+  }
+  fail(403, 'Solo el operador asignado o administración puede consultar esta orden.');
+}
 async function assertUnrefundedSale(connection: PoolConnection, row: RowDataPacket) {
   if (row.delivered_at) return;
   const [refunds] = await connection.query<RowDataPacket[]>(

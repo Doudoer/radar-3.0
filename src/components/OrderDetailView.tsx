@@ -14,6 +14,8 @@ import { YARD_ACTION_STATUSES } from '../utils/yardStatuses';
 import { OrderWorkflowPanel } from './OrderWorkflowPanel';
 import { OrderPaymentsModal } from './OrderPayments';
 import { OrderAftersalesPanel } from './OrderAftersales';
+import { OrderConversationsPanel } from './OrderConversationsPanel';
+import { formatDateEt, formatTimeEt } from '../utils/businessCalendar';
 import { CancelOrderModal } from './CancelOrderModal';
 import { OrderArchiveSecurityModal, OrderSecurityModalMode } from './OrderArchiveSecurityModal';
 import { VaultUnlockModal } from './VaultUnlockModal';
@@ -21,7 +23,6 @@ import { useFeedback } from './FeedbackProvider';
 import { PrintLabelButton } from './PrintLabelButton';
 import { buildOrderPrintPayload } from '../services/printJobsApi';
 import YardReadyPhotosField from './YardReadyPhotosField';
-import { YARD_READY_PHOTOS_MIN } from '../utils/yardReadyPhotos';
 
 interface OrderDetailViewProps {
   order: Order;
@@ -34,7 +35,7 @@ interface OrderDetailViewProps {
   userRole?: 'admin' | 'operador' | 'vendedor_yarda' | string;
   openDeliveryPayment?: boolean;
   onDeliveryPaymentOpened?: () => void;
-  initialTab?: 'resumen' | 'workflow';
+  initialTab?: 'resumen' | 'workflow' | 'conversaciones' | 'followup';
   tabRequestId?: number;
 }
 
@@ -62,6 +63,11 @@ const ORDER_HISTORY_META: Record<
     tone: 'bg-amber-500/15 border-amber-500/30 text-amber-400',
     actorPrefix: 'Marcado por',
   },
+  yard_ready_admin: {
+    icon: 'verified',
+    tone: 'bg-cyan-500/15 border-cyan-500/30 text-cyan-400',
+    actorPrefix: 'Confirmada por',
+  },
 };
 
 export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
@@ -79,9 +85,9 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
   tabRequestId,
 }) => {
   const { toast, confirm } = useFeedback();
-  const [activeTab, setActiveTab] = useState<'resumen' | 'workflow' | 'historial' | 'followup'>('resumen');
+  const [activeTab, setActiveTab] = useState<'resumen' | 'workflow' | 'historial' | 'followup' | 'conversaciones'>('resumen');
   useEffect(() => {
-    setActiveTab(initialTab === 'workflow' ? 'workflow' : 'resumen');
+    setActiveTab(initialTab === 'workflow' ? 'workflow' : initialTab === 'conversaciones' ? 'conversaciones' : initialTab === 'followup' ? 'followup' : 'resumen');
   }, [order.id, initialTab, tabRequestId]);
   useEffect(() => {
     if (activeTab === 'followup' && order.status !== 'entregado') setActiveTab('resumen');
@@ -439,23 +445,34 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
   const [revertingYardReady, setRevertingYardReady] = useState(false);
   const [showYardReadyModal, setShowYardReadyModal] = useState(false);
   const [yardReadyPhotos, setYardReadyPhotos] = useState<string[]>([]);
+  const [yardReadyOwnerConfirmed, setYardReadyOwnerConfirmed] = useState(false);
   const [yardReadyUploading, setYardReadyUploading] = useState(false);
   useEffect(() => {
     setShowYardReadyModal(false);
     setYardReadyPhotos([]);
+    setYardReadyOwnerConfirmed(false);
     setYardReadyUploading(false);
   }, [order.id]);
   const handleMarkYardReady = async () => {
     if (markingYardReady) return;
-    if (yardReadyPhotos.length < YARD_READY_PHOTOS_MIN) {
-      toast({ title: 'Faltan fotos', message: `Debes subir al menos ${YARD_READY_PHOTOS_MIN} fotos de la pieza lista.`, tone: 'error' });
+    if (!yardReadyOwnerConfirmed) {
+      toast({
+        title: 'Falta confirmación del dueño',
+        message: 'Marca que José Rodríguez (Dueño) notificó que la pieza está lista en yarda.',
+        tone: 'error',
+      });
       return;
     }
     setMarkingYardReady(true);
     try {
       const res = await apiFetch(`/orders/${order.id}/yard-ready`, {
         method: 'POST',
-        body: JSON.stringify({ version: order.version || 1, idempotencyKey: crypto.randomUUID(), photos: yardReadyPhotos }),
+        body: JSON.stringify({
+          version: order.version || 1,
+          idempotencyKey: crypto.randomUUID(),
+          photos: yardReadyPhotos,
+          ownerNotifiedReady: true,
+        }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.message || 'No se pudo marcar la pieza en yarda');
@@ -472,11 +489,12 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
       const photosQueued = Number(data.photosQueued) || 0;
       handleToast(
         Number(data.notifiedRecipients) > 0
-          ? `Pieza confirmada como lista en yarda. Se encoló aviso para ${data.notifiedRecipients} contacto(s)${photosQueued > 0 ? ` y ${photosQueued} foto(s) para el super administrador` : ''}.`
-          : 'Pieza confirmada como lista en yarda. No se encontraron teléfonos de asesores/admin para avisar.'
+          ? `Pieza confirmada como lista en yarda con autorización del dueño. Se encoló aviso para ${data.notifiedRecipients} contacto(s)${photosQueued > 0 ? ` y ${photosQueued} foto(s) para el super administrador` : ''}. La autorización quedó registrada en el historial.`
+          : 'Pieza confirmada como lista en yarda con autorización del dueño. La autorización quedó registrada en el historial.'
       );
       setShowYardReadyModal(false);
       setYardReadyPhotos([]);
+      setYardReadyOwnerConfirmed(false);
       window.dispatchEvent(new Event('radar:data-changed'));
     } catch (err) {
       toast({ title: 'No se pudo marcar la pieza en yarda', message: err instanceof Error ? err.message : undefined, tone: 'error' });
@@ -1052,6 +1070,7 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
                 type="button"
                 onClick={() => {
                   setYardReadyPhotos([]);
+                  setYardReadyOwnerConfirmed(false);
                   setYardReadyUploading(false);
                   setShowYardReadyModal(true);
                 }}
@@ -1388,6 +1407,43 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
           </div>
         )}
 
+            {((order.status === 'pagado' || order.deliveryPromise?.state === 'overdue' || order.deliveryPromise?.state === 'today') || (order.appointmentStatus && order.appointmentStatus !== 'unscheduled')) && (
+              <div className="mb-2 flex flex-wrap items-center gap-2 text-[11px]">
+                {order.deliveryPromise && order.deliveryPromise.state !== 'none' && (
+                  <span className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 font-bold ${
+                    order.deliveryPromise.state === 'overdue'
+                      ? 'border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-secondary)]'
+                  }`}>
+                    <span aria-hidden="true" className="material-symbols-outlined text-[14px]">local_shipping</span>
+                    <span>{order.deliveryPromise.label}</span>
+                    {order.promisedDeliveryFrom && order.promisedDeliveryDate && (
+                      <span className="font-normal opacity-80">· {formatDateEt(order.promisedDeliveryFrom)} a {formatDateEt(order.promisedDeliveryDate)}</span>
+                    )}
+                  </span>
+                )}
+                {order.appointmentStatus && order.appointmentStatus !== 'unscheduled' && (
+                  <span className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 font-bold ${
+                    order.appointmentStatus === 'pending_confirmation'
+                      ? 'border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                      : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                  }`}>
+                    <span aria-hidden="true" className="material-symbols-outlined text-[14px]">event_available</span>
+                    {order.appointmentStatus === 'pending_confirmation'
+                      ? 'Cita pendiente de confirmar fecha y hora'
+                      : `Cita: ${formatDateEt(order.appointmentDate || '')}${order.appointmentTime ? ` · ${formatTimeEt(order.appointmentTime)}` : ''}`}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('conversaciones')}
+                  className="inline-flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-1 font-bold text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]"
+                >
+                  <span aria-hidden="true" className="material-symbols-outlined text-[14px]">forum</span>
+                  <span>Registrar conversación</span>
+                </button>
+              </div>
+            )}
             <div className="horizon-detail-tabs horizon-view-tabs flex flex-wrap items-center gap-2">
               <button
                 type="button"
@@ -1424,6 +1480,18 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
                 }`}
               >
                 Historial
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('conversaciones')}
+                aria-pressed={activeTab === 'conversaciones'}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-mono font-bold whitespace-nowrap transition-all cursor-pointer ${
+                  activeTab === 'conversaciones'
+                    ? 'bg-gradient-to-r from-cyan-400 to-emerald-400 text-slate-950 font-black shadow-sm'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                Conversaciones
               </button>
               {order.status === 'entregado' && <button type="button"
                 onClick={() => setActiveTab('followup')} aria-pressed={activeTab === 'followup'}
@@ -1680,6 +1748,7 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
           <OrderWorkflowPanel orderId={order.id} view="followup" />
         </section>
       )}
+      {activeTab === 'conversaciones' && <OrderConversationsPanel orderId={order.id} />}
 
       {activeTab === 'resumen' && canRegisterDelivery && <OrderInventoryAvailability order={order} userRole={userRole || currentUser?.role} />}
       {activeTab === 'resumen' && readyEvidencePhotos.length > 0 && (
@@ -2856,7 +2925,7 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => { setShowYardReadyModal(false); setYardReadyPhotos([]); }}
+                onClick={() => { setShowYardReadyModal(false); setYardReadyPhotos([]); setYardReadyOwnerConfirmed(false); }}
                 className="w-10 h-10 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
                 title="Cerrar"
                 aria-label="Cerrar"
@@ -2865,8 +2934,25 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
               </button>
             </div>
             <p className="text-[11px] text-slate-300 leading-relaxed">
-              Adjunta evidencia fotográfica de la pieza física. Se notificará por WhatsApp al super administrador con las fotos y al asesor con el texto.
+              Marca la pieza como lista en yarda solo cuando José Rodríguez (Dueño) notifique que está disponible. Las fotos son opcionales; si las adjuntas se enviarán por WhatsApp al super administrador y al asesor se le avisará con el texto.
             </p>
+            <label className="flex items-start gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={yardReadyOwnerConfirmed}
+                onChange={(event) => setYardReadyOwnerConfirmed(event.target.checked)}
+                disabled={markingYardReady}
+                className="mt-0.5 h-5 w-5 rounded border-slate-500 bg-slate-900 accent-amber-500 cursor-pointer"
+              />
+              <span className="space-y-1">
+                <span className="block text-[11.5px] font-bold text-amber-200">
+                  José Rodríguez (Dueño) notificó al administrador que la pieza está lista en yarda.
+                </span>
+                <span className="block text-[10.5px] text-slate-300 leading-relaxed">
+                  Esta autorización queda registrada en el historial de la orden.
+                </span>
+              </span>
+            </label>
             <div className="rounded-xl border border-slate-700/70 bg-slate-900/90 p-3">
               <YardReadyPhotosField
                 orderId={order.id}
@@ -2874,20 +2960,21 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
                 onChange={setYardReadyPhotos}
                 disabled={markingYardReady}
                 onBusyChange={setYardReadyUploading}
+                minPhotos={0}
               />
             </div>
             <div className="flex items-center gap-2 border-t border-slate-800 pt-3">
               <button
                 type="button"
                 disabled={markingYardReady}
-                onClick={() => { setShowYardReadyModal(false); setYardReadyPhotos([]); }}
+                onClick={() => { setShowYardReadyModal(false); setYardReadyPhotos([]); setYardReadyOwnerConfirmed(false); }}
                 className="flex-1 min-h-[46px] px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs transition-colors cursor-pointer"
               >
                 Cancelar
               </button>
               <button
                 type="button"
-                disabled={markingYardReady || yardReadyUploading || yardReadyPhotos.length < YARD_READY_PHOTOS_MIN}
+                disabled={markingYardReady || yardReadyUploading || !yardReadyOwnerConfirmed}
                 onClick={() => { void handleMarkYardReady(); }}
                 className="flex-1 min-h-[46px] px-3 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 disabled:cursor-not-allowed text-slate-950 font-black text-xs transition-colors cursor-pointer flex items-center justify-center gap-1.5"
               >
@@ -2895,8 +2982,8 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
                 <span>
                   {markingYardReady
                     ? 'Confirmando…'
-                    : yardReadyPhotos.length < YARD_READY_PHOTOS_MIN
-                      ? `Faltan ${YARD_READY_PHOTOS_MIN - yardReadyPhotos.length} fotos`
+                    : !yardReadyOwnerConfirmed
+                      ? 'Falta autorización'
                       : 'Confirmar pieza lista'}
                 </span>
               </button>

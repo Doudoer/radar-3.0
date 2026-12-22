@@ -21,6 +21,8 @@
     --brand-solid: #7551ff;
     --brand-soft: #252152;
     --brand-hover: #6940ef;
+    --brand-disabled-bg: #252152;
+    --brand-disabled-text: #c2cbe6;
     --overlay: rgba(11, 20, 55, 0.65);
     --modal-shadow: 0 24px 80px rgba(0, 0, 0, 0.3);
     --positive: #5eead4;
@@ -45,7 +47,7 @@
     --bg-card: #ffffff;
     --bg-card-subtle: #f4f7fe;
     --text-primary: #1b2559;
-    --text-secondary: #657398;
+    --text-secondary: #55617f;
     --text-heading: #1b2559;
     --border-color: #e9edf7;
     --border-subtle: #eef1f8;
@@ -58,6 +60,8 @@
     --brand-solid: #422afb;
     --brand-soft: #efebff;
     --brand-hover: #3311db;
+    --brand-disabled-bg: #e8e3ff;
+    --brand-disabled-text: #4f5b79;
     --overlay: rgba(11, 20, 55, 0.45);
     --modal-shadow: 0 24px 80px rgba(112, 144, 176, 0.24);
     --positive: #047857;
@@ -137,8 +141,13 @@
   html :is(#root, .horizon-followup-portal) :is([class*="text-cyan-"], [class*="text-[#388bfd]"],
     [class*="text-[#58a6ff]"], [class*="text-[#22d3ee]"],
     [class*="text-[#38bdf8]"]) { color: var(--brand) !important; }
-  html.light #root :is([class*="text-blue-300"], [class*="text-blue-400"],
-    [class*="text-[#60a5fa]"]) { color: #3965ff !important; }
+  html.light :is(#root, .horizon-modal, .horizon-followup-portal) :is([class~="text-blue-300"], [class~="text-blue-400"],
+    [class~="text-[#60a5fa]"]) { color: #2e54d8 !important; }
+  html.light :is(#root, .horizon-modal, .horizon-followup-portal) :is([class~="text-indigo-300"], [class~="text-indigo-400"],
+    [class~="text-[#818cf8]"], [class~="text-[#a5b4fc]"]) { color: #3730a3 !important; }
+  html.light :is(#root, .horizon-modal, .horizon-followup-portal) :is([class~="text-fuchsia-300"], [class~="text-fuchsia-400"],
+    [class~="text-[#e879f9]"], [class~="text-[#d946ef]"]) { color: #a21caf !important; }
+  html.light :is(#root, .horizon-modal, .horizon-followup-portal) :is([class~="bg-amber-400"], [class~="bg-amber-300"]) { color: #78350f !important; }
   html :is(#root, .horizon-followup-portal) :is([class^="bg-cyan-500/"], [class*=" bg-cyan-500/"],
     [class^="bg-cyan-400/"], [class*=" bg-cyan-400/"],
     [class^="bg-cyan-950"], [class*=" bg-cyan-950"],
@@ -146,16 +155,23 @@
     background: var(--brand-soft) !important;
     color: var(--brand) !important;
   }
-  html :is(#root, .horizon-followup-portal, .horizon-payment-overlay) :is(.bg-cyan-500, .bg-cyan-400, .bg-blue-500, .bg-blue-600, .bg-indigo-600,
-    [class~="bg-[#388bfd]"], [class~="bg-[#2563eb]"], .cyber-btn-primary, .horizon-primary, .horizon-followup-primary,
-    [class*="bg-gradient-"][class*="from-cyan-"]) {
+  html :is(#root, .horizon-followup-portal, .horizon-payment-overlay, .horizon-modal) :is(.bg-cyan-500, .bg-cyan-400, .bg-blue-500, .bg-blue-600, .bg-indigo-600,
+    [class~="bg-[#388bfd]"], [class~="bg-[#2563eb]"],
+    [class~="bg-[var(--brand-solid)]"], [class~="bg-[var(--brand)]"], [class~="bg-[var(--brand-hover)]"],
+    .cyber-btn-primary, .horizon-primary, .horizon-followup-primary,
+    [class*="bg-gradient-"][class*="from-cyan-"], [class*="bg-gradient-"][class~="from-blue-600"],
+    [class*="bg-gradient-"][class~="from-indigo-600"]) {
     background: var(--brand-solid) !important;
     color: #ffffff !important;
     border-color: transparent !important;
     box-shadow: none !important;
   }
-  html #root :is(.bg-cyan-500, .bg-cyan-400, .cyber-btn-primary, .horizon-primary,
-    [class*="bg-gradient-"][class*="from-cyan-"]) :is(span, .material-symbols-outlined) {
+  html :is(#root, .horizon-followup-portal, .horizon-payment-overlay, .horizon-modal) :is(.bg-cyan-500, .bg-cyan-400, .bg-blue-500, .bg-blue-600, .bg-indigo-600,
+    [class~="bg-[#388bfd]"], [class~="bg-[#2563eb]"],
+    [class~="bg-[var(--brand-solid)]"], [class~="bg-[var(--brand)]"], [class~="bg-[var(--brand-hover)]"],
+    .cyber-btn-primary, .horizon-primary, .horizon-followup-primary,
+    [class*="bg-gradient-"][class*="from-cyan-"], [class*="bg-gradient-"][class~="from-blue-600"],
+    [class*="bg-gradient-"][class~="from-indigo-600"]) * {
     color: inherit !important;
   }
 
@@ -236,6 +252,7 @@
   }
   #root button:disabled { cursor: not-allowed; }
   html #root button:disabled { opacity: 0.5; }
+  html #root button:disabled[class~="disabled:opacity-100"] { opacity: 1 !important; }
   html #root :is(input[type="checkbox"], input[type="radio"]) { accent-color: var(--brand-solid); }
   html #root :is(.cyber-btn-primary, .cyber-btn-secondary) { border-radius: 16px; min-height: 40px; }
   html #root .cyber-btn-secondary {
@@ -253,12 +270,48 @@
   html #root :is(.horizon-primary, .cyber-btn-primary):hover:not(:disabled) {
     background: var(--brand-hover) !important;
   }
-  html #root :is(.horizon-primary, .cyber-btn-primary):disabled { background: var(--brand-solid) !important; }
+  html :is(#root, .horizon-followup-portal, .horizon-payment-overlay, .horizon-modal) :is(.bg-cyan-500, .bg-cyan-400, .bg-blue-500, .bg-blue-600, .bg-indigo-600,
+    [class~="bg-[#388bfd]"], [class~="bg-[#2563eb]"],
+    [class~="bg-[var(--brand-solid)]"], [class~="bg-[var(--brand)]"], [class~="bg-[var(--brand-hover)]"],
+    .cyber-btn-primary, .horizon-primary, .horizon-followup-primary,
+    [class*="bg-gradient-"][class*="from-cyan-"], [class*="bg-gradient-"][class~="from-blue-600"],
+    [class*="bg-gradient-"][class~="from-indigo-600"]):disabled {
+    background: var(--brand-disabled-bg) !important;
+    color: var(--brand-disabled-text) !important;
+    border-color: var(--border-color) !important;
+    opacity: 1 !important;
+    box-shadow: none !important;
+  }
+  html :is(#root, .horizon-followup-portal, .horizon-payment-overlay, .horizon-modal) :is(.bg-cyan-500, .bg-cyan-400, .bg-blue-500, .bg-blue-600, .bg-indigo-600,
+    [class~="bg-[#388bfd]"], [class~="bg-[#2563eb]"],
+    [class~="bg-[var(--brand-solid)]"], [class~="bg-[var(--brand)]"], [class~="bg-[var(--brand-hover)]"],
+    .cyber-btn-primary, .horizon-primary, .horizon-followup-primary,
+    [class*="bg-gradient-"][class*="from-cyan-"], [class*="bg-gradient-"][class~="from-blue-600"],
+    [class*="bg-gradient-"][class~="from-indigo-600"]):disabled * {
+    color: inherit !important;
+  }
   html :is(#root, .horizon-followup-portal) :is(.horizon-primary, .horizon-followup-primary, .cyber-btn-primary, [class*="bg-gradient-"][class*="from-cyan-"]) * {
     color: inherit !important;
   }
   html #root :is(.bg-blue-500, .bg-blue-600, .bg-indigo-600, [class~="bg-[#388bfd]"], [class~="bg-[#2563eb]"]) * {
     color: inherit !important;
+  }
+  html.light :is(#root, .horizon-modal, .horizon-followup-portal) :is(
+    [class^="bg-indigo-950"], [class*=" bg-indigo-950"],
+    [class^="bg-indigo-500/"], [class*=" bg-indigo-500/"]) {
+    background-color: #eef2ff !important;
+    color: #3730a3 !important;
+    border-color: #a5b4fc !important;
+    font-weight: 700 !important;
+  }
+  html.light :is(#root, .horizon-modal, .horizon-followup-portal) :is(
+    [class^="bg-orange-950"], [class*=" bg-orange-950"],
+    [class^="bg-orange-500/"], [class*=" bg-orange-500/"],
+    [class^="bg-stone-900"], [class*=" bg-stone-900"]) {
+    background-color: #fff7ed !important;
+    color: #9a3412 !important;
+    border-color: #fdba74 !important;
+    font-weight: 700 !important;
   }
   html :is(#root, .horizon-followup-portal) :is([class*="text-emerald-"], [class*="text-green-"]) { color: var(--positive) !important; }
   html :is(#root, .horizon-followup-portal) :is([class*="text-amber-"], [class*="text-orange-"], [class*="text-yellow-"]) { color: var(--warning) !important; }

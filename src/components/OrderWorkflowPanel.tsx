@@ -12,17 +12,27 @@ import { DownpaymentFields, uploadDownpaymentReceipt } from './DownpaymentConfir
 import { PreparationFields } from './OrderPreparation';
 import { emptyPreparation, preparationSchema, type Preparation } from '../utils/orderPreparation';
 import { OrderDeliveryFields, OrderImageFields } from './OrderDeliveryFields';
-import { uploadFollowupAudio } from '../services/orderFiles';
 import { readDeliveryPhotos } from '../utils/orderDelivery';
 import { decodeCommunicationEvidence, followupTemplate, hasContactResponse, validateCommunication, type FollowupCommunication } from '../utils/followupCommunication';
 import type { FollowupCallResult } from '../types';
 import { warrantyDeadline } from '../utils/aftersales';
 import { VaultUnlockModal } from './VaultUnlockModal';
+import { businessDaysBetween, formatDateEt } from '../utils/businessCalendar';
 import { useFeedback } from './FeedbackProvider';
 
 export interface WorkflowDetail {
   order: WorkflowOrder; required: boolean; events: WorkflowEvent[]; tasks: WorkflowTask[];
   contacts?: { id: string; actor: string; notes: string; createdAt: string }[];
+}
+interface FollowupPbxCall {
+  id: number; direction: string; status: string; startedAt: string;
+  durationSeconds: number | null; attendedBy: string | null;
+}
+interface FollowupPbxContext {
+  calls: FollowupPbxCall[]; totalCalls: number; lastCallAt: string | null; isRepeatCaller: boolean;
+}
+interface FollowupTimelineData {
+  lastConversation?: { type: string; title: string; summary: string; author: string; timestamp: string } | null;
 }
 export const workflowResponse = async <T,>(response: Response): Promise<T> => {
   const data = await response.json();
@@ -339,7 +349,7 @@ const DownpaymentConfirmationForm: React.FC<{
   const paymentAlreadyVerified = requiresAckNotification && Boolean(
     task.order.downpaymentVerified || task.order.status === 'pagado' || task.order.status === 'espera_confirmacion',
   );
-  const submit = async (event: React.FormEvent) => {
+  const submit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (saving.current || uploadInFlight.current) return;
     saving.current = true; setBusy(true); setError('');
@@ -534,82 +544,17 @@ const DownpaymentConfirmationForm: React.FC<{
   </>;
 };
 export const WorkflowActionForm: React.FC<{
-  task: WorkflowTask; onSaved: () => Promise<void>; onCancel?: () => void;
+  task: WorkflowTask; onSaved: () => Promise<void>; onSavedNext?: () => Promise<void>; onCancel?: () => void;
 }> = props => props.task.task === 'ack'
   ? <DownpaymentConfirmationForm {...props} /> : <WorkflowManagementForm {...props} />;
-const FollowupAudioFields: React.FC<{
-  orderId: string; audio: string[]; onChange: (audio: string[]) => void; disabled?: boolean;
-  required?: boolean; onUploadingChange?: (active: boolean) => void;
-}> = ({ orderId, audio, onChange, disabled, required = false, onUploadingChange }) => {
-  const [uploading, setUploading] = useState(false);
-  const [error, setError] = useState('');
-  const inFlight = useRef(false);
-  const upload = async (files: File[]) => {
-    if (inFlight.current) return;
-    if (files.length + audio.length > 3) { setError('Adjunta un máximo de 3 audios.'); return; }
-    inFlight.current = true; setUploading(true); onUploadingChange?.(true); setError('');
-    const saved = [...audio];
-    try {
-      for (const file of files) {
-        saved.push(await uploadFollowupAudio(orderId, file));
-        onChange([...saved]);
-      }
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'No se pudo subir el audio.');
-    } finally {
-      inFlight.current = false; setUploading(false); onUploadingChange?.(false);
-    }
-  };
-  return (
-    <section className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-card)] p-3.5 space-y-2.5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
-          <span aria-hidden="true" className="material-symbols-outlined text-[16px] text-cyan-400">graphic_eq</span>
-          Audio de la llamada {required ? '(obligatorio para demostrar el contacto)' : '(opcional)'}
-        </span>
-        <span className="text-[11px] text-[var(--text-secondary)]">{audio.length}/3 audios</span>
-      </div>
-      <fieldset disabled={disabled || uploading} className="min-w-0">
-        <label className="flex items-center gap-2.5 rounded-xl border border-dashed border-[var(--border-color)] bg-[var(--bg-card-subtle)] px-3 py-2.5 text-xs font-semibold text-[var(--text-primary)] cursor-pointer hover:border-cyan-500/60">
-          <span aria-hidden="true" className="material-symbols-outlined text-[18px] text-cyan-400">upload_file</span>
-          <span>{uploading ? 'Subiendo audio…' : 'Adjunta la grabación o el audio del cliente'}</span>
-          <input type="file" className="sr-only" accept="audio/mpeg,audio/mp4,audio/x-m4a,audio/aac,audio/ogg,audio/wav,audio/x-wav,audio/webm"
-            onChange={event => {
-              const files = Array.from<File>(event.currentTarget.files || []);
-              event.currentTarget.value = '';
-              if (files.length) void upload(files);
-            }} />
-        </label>
-        <p className="text-[11px] text-[var(--text-secondary)] mt-1.5">MP3, M4A, AAC, OGG, WAV o WEBM (hasta 10 MB).</p>
-      </fieldset>
-      {audio.length > 0 && (
-        <ul className="space-y-2">
-          {audio.map((url, index) => (
-            <li key={`${url}-${index}`} className="flex items-center gap-2 rounded-xl border border-[var(--border-color)] bg-[var(--bg-card-subtle)] p-2">
-              <audio controls preload="metadata" src={url} className="w-full h-9" aria-label={`Audio de la llamada ${index + 1}`} />
-              <button type="button" disabled={disabled || uploading} onClick={() => onChange(audio.filter((_, i) => i !== index))}
-                className="shrink-0 p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-rose-400" aria-label={`Quitar audio ${index + 1}`}>
-                <span aria-hidden="true" className="material-symbols-outlined text-[18px]">delete</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-      {error && <p role="alert" className="text-xs font-semibold text-rose-400">{error}</p>}
-    </section>
-  );
-};
 const WorkflowManagementForm: React.FC<{
-  task: WorkflowTask; onSaved: () => Promise<void>; onCancel?: () => void;
-}> = ({ task, onSaved, onCancel }) => {
+  task: WorkflowTask; onSaved: () => Promise<void>; onSavedNext?: () => Promise<void>; onCancel?: () => void;
+}> = ({ task, onSaved, onSavedNext, onCancel }) => {
   const today = workflowDate(new Date());
   const [outcome, setOutcome] = useState<WorkflowAction['outcome']>(task.task === 'incident' ? 'blocked' : 'completed');
   const [notes, setNotes] = useState('');
   const [evidence, setEvidence] = useState('');
   const [deliveryPhotos, setDeliveryPhotos] = useState<string[]>([]);
-  const [screenshots, setScreenshots] = useState<string[]>([]);
-  const [callAudio, setCallAudio] = useState<string[]>([]);
-  const [audioUnavailable, setAudioUnavailable] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
   const [nextAction, setNextAction] = useState('');
   const [nextDueDate, setNextDueDate] = useState(addWorkingDays(today, 1));
@@ -632,6 +577,21 @@ const WorkflowManagementForm: React.FC<{
   const completed = outcome === 'completed';
   const postDelivery = task.task.startsWith('post_');
   const directContact = hasContactResponse(contactResult);
+  const [pbxContext, setPbxContext] = useState<FollowupPbxContext | null>(null);
+  const [lastConversation, setLastConversation] = useState<FollowupTimelineData['lastConversation']>(null);
+  useEffect(() => {
+    if (!postDelivery) return;
+    let cancelled = false;
+    void apiFetch(`/orders/${task.order.id}/pbx-context`)
+      .then(response => response.ok ? response.json() : null)
+      .then((data: FollowupPbxContext | null) => { if (!cancelled && data) setPbxContext(data); })
+      .catch(() => {});
+    void apiFetch(`/orders/${task.order.id}/timeline`)
+      .then(response => response.ok ? response.json() : null)
+      .then((data: FollowupTimelineData | null) => { if (!cancelled && data) setLastConversation(data.lastConversation || null); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [postDelivery, task.order.id]);
   const applyPostDeliveryOutcome = (
     nextResult: FollowupCallResult,
     nextPartStatus: typeof partStatus
@@ -723,20 +683,16 @@ const WorkflowManagementForm: React.FC<{
       });
     }
   }, [deliverySettlement, paymentDetail, task.order.preparation?.corePlan]);
-  const submit = async (event: React.FormEvent) => {
+  const submit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    const submitter = (event.nativeEvent as SubmitEvent).submitter;
+    const saveNext = submitter instanceof HTMLButtonElement && submitter.value === 'next';
     if (saving.current || uploadInFlight.current) return;
     saving.current = true; setBusy(true); setError('');
     try {
       if (postDelivery) {
         const communicationError = validateCommunication(
-          {
-            channel,
-            warrantyWarningGiven,
-            audioUnavailable: channel === 'call' ? audioUnavailable : undefined,
-            screenshots,
-            audio: callAudio,
-          },
+          { channel, warrantyWarningGiven },
           contactResult,
           directContact ? partStatus : null,
           outcome,
@@ -769,11 +725,6 @@ const WorkflowManagementForm: React.FC<{
         partStatus: postDelivery && directContact ? partStatus : undefined,
         communication: postDelivery ? {
           channel, warrantyWarningGiven: directContact && warrantyWarningGiven,
-          ...(channel === 'call'
-            ? (audioUnavailable
-                ? { audioUnavailable: true, ...(screenshots.length ? { screenshots } : {}) }
-                : (callAudio.length ? { audio: callAudio } : {}))
-            : (screenshots.length ? { screenshots } : {})),
         } : undefined,
         settlement: verifiedSettlement,
         preparation: verifiedPreparation,
@@ -782,7 +733,7 @@ const WorkflowManagementForm: React.FC<{
       if (saved.version !== task.order.version + 1 || !saved.eventId) throw new Error('Respuesta de guardado inválida; recarga para comprobar el registro antes de reintentar.');
       window.dispatchEvent(new Event('radar:data-changed'));
       window.dispatchEvent(new CustomEvent('radar:followup-updated', { detail: { orderId: task.order.id } }));
-      await onSaved();
+      if (saveNext && onSavedNext) await onSavedNext(); else await onSaved();
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'No se guardó la gestión.'); }
     finally { saving.current = false; setBusy(false); }
   };
@@ -806,6 +757,38 @@ const WorkflowManagementForm: React.FC<{
               </p>
             </div>
           </div>
+        )}
+
+        {(pbxContext?.totalCalls || lastConversation) && (
+          <section className="rounded-2xl border border-[var(--border-color)] bg-[var(--bg-card-subtle)]/60 p-4 space-y-2">
+            <strong className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)] block">
+              Contexto previo del cliente
+            </strong>
+            {pbxContext && pbxContext.totalCalls > 0 && (
+              <div className="space-y-1">
+                <p className="text-xs font-semibold text-[var(--text-primary)]">
+                  {pbxContext.isRepeatCaller ? 'Cliente con llamadas repetidas' : 'Llamadas registradas'}: {pbxContext.totalCalls}
+                  {pbxContext.lastCallAt ? ` · última llamada ${new Date(pbxContext.lastCallAt).toLocaleString('es', { timeZone: 'America/New_York' })}` : ''}
+                </p>
+                <ul className="space-y-1">
+                  {pbxContext.calls.slice(0, 3).map(call => (
+                    <li key={call.id} className="text-[11px] text-[var(--text-secondary)] flex flex-wrap gap-x-2">
+                      <span>{(call.direction === 'inbound' ? 'Entrante' : 'Saliente')}</span>
+                      <span>{new Date(call.startedAt).toLocaleString('es', { timeZone: 'America/New_York' })}</span>
+                      <span>{call.attendedBy ? `Atendió: ${call.attendedBy}` : call.status}</span>
+                      {call.durationSeconds != null && call.durationSeconds > 0 && <span>{call.durationSeconds}s</span>}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {lastConversation && (
+              <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-card)] p-2.5">
+                <p className="text-[11px] font-bold text-[var(--text-secondary)]">Última conversación documentada · {lastConversation.author} · {new Date(lastConversation.timestamp).toLocaleString('es', { timeZone: 'America/New_York' })}</p>
+                <p className="text-xs text-[var(--text-primary)] mt-0.5 whitespace-pre-wrap">{lastConversation.summary || lastConversation.title}</p>
+              </div>
+            )}
+          </section>
         )}
 
         {/* Paso 1: Canal y Respuesta del Cliente */}
@@ -834,9 +817,6 @@ const WorkflowManagementForm: React.FC<{
                   onChange={event => {
                     const next = event.target.value as FollowupCommunication['channel'];
                     setChannel(next);
-                    setScreenshots([]);
-                    setCallAudio([]);
-                    setAudioUnavailable(false);
                     changeContact(next === 'call' ? 'answered' : 'sms_replied');
                     setCopied(false);
                   }}
@@ -858,9 +838,6 @@ const WorkflowManagementForm: React.FC<{
                       disabled={busy || uploading}
                       onClick={() => {
                         setChannel(item.id);
-                        setScreenshots([]);
-                        setCallAudio([]);
-                        setAudioUnavailable(false);
                         changeContact(item.id === 'call' ? 'answered' : 'sms_replied');
                         setCopied(false);
                       }}
@@ -956,57 +933,6 @@ const WorkflowManagementForm: React.FC<{
             </div>
           )}
 
-          {channel === 'call' && (
-            <div className="space-y-3">
-              <label className="flex items-start gap-2.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs font-semibold text-[var(--text-primary)] cursor-pointer hover:border-amber-500/60">
-                <input
-                  type="checkbox"
-                  checked={audioUnavailable}
-                  disabled={busy || uploading}
-                  onChange={event => {
-                    const checked = event.target.checked;
-                    setAudioUnavailable(checked);
-                    if (checked) {
-                      setCallAudio([]);
-                    } else {
-                      setScreenshots([]);
-                    }
-                  }}
-                  className="mt-0.5 h-4 w-4 rounded border-[var(--border-color)] text-amber-500 focus:ring-amber-500"
-                />
-                <span className="leading-snug">
-                  No se puede subir el audio de la llamada
-                  <span className="block text-[11px] font-normal text-[var(--text-secondary)]">
-                    Marca esta opción si la grabación no está disponible para adjuntar un screenshot de la llamada con el cliente.
-                  </span>
-                </span>
-              </label>
-
-              {!audioUnavailable ? (
-                <FollowupAudioFields
-                  orderId={task.order.id}
-                  audio={callAudio}
-                  onChange={setCallAudio}
-                  disabled={busy}
-                  required={directContact}
-                  onUploadingChange={value => { uploadInFlight.current = value; setUploading(value); }}
-                />
-              ) : (
-                <OrderImageFields
-                  onUpload={file => uploadDownpaymentReceipt(task.order.id, file)}
-                  photos={screenshots}
-                  onChange={setScreenshots}
-                  label={directContact ? 'Screenshot de la llamada (obligatorio sin audio)' : 'Screenshot de la llamada (opcional)'}
-                  description={directContact ? 'Adjunta la captura de pantalla de la llamada con el cliente para demostrar el contacto.' : 'Puedes registrar el intento sin captura o adjuntar un screenshot de la llamada.'}
-                  imageLabel="Ver screenshot de llamada"
-                  disabled={busy}
-                  required={directContact}
-                  onUploadingChange={value => { uploadInFlight.current = value; setUploading(value); }}
-                />
-              )}
-            </div>
-          )}
-
           {channel !== 'call' && (
             <div className="grid gap-3 pt-1">
               <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-card)] p-3.5 space-y-2.5">
@@ -1051,17 +977,6 @@ const WorkflowManagementForm: React.FC<{
                 </p>
               </div>
 
-              <OrderImageFields
-                onUpload={file => uploadDownpaymentReceipt(task.order.id, file)}
-                photos={screenshots}
-                onChange={setScreenshots}
-                label={directContact ? 'Capturas de la conversación (obligatorias para demostrar el contacto)' : 'Capturas de la conversación (opcional)'}
-                description={directContact ? 'Adjunta la captura del chat donde el cliente confirma la información.' : 'Puedes registrar el intento sin capturas o adjuntar imágenes de SMS.'}
-                imageLabel="Ver captura de conversación"
-                disabled={busy}
-                required={directContact}
-                onUploadingChange={value => { uploadInFlight.current = value; setUploading(value); }}
-              />
             </div>
           )}
         </section>
@@ -1334,6 +1249,7 @@ const WorkflowManagementForm: React.FC<{
     {error && <p role="alert" className="text-sm text-red-600">{error} Si la orden cambió, cancela y recarga antes de reintentar.</p>}
     <div className="flex flex-wrap gap-3">
       <button type="submit" disabled={busy || uploading} className="horizon-primary rounded-xl px-4 py-2.5 font-bold">{busy ? 'Registrando…' : 'Registrar gestión'}</button>
+      {onSavedNext && <button type="submit" name="saveMode" value="next" disabled={busy || uploading} className="cyber-btn-secondary rounded-xl px-4 py-2.5 font-bold">Guardar y siguiente</button>}
       {onCancel && <button type="button" disabled={busy || uploading} onClick={onCancel} className="cyber-btn-secondary px-4 py-2">Cancelar</button>}
     </div>
   </form>;
@@ -1694,6 +1610,7 @@ export const OrderWorkflowPanel: React.FC<{ orderId: string; view?: 'workflow' |
         </div>
       )}</>}
       {view === 'followup' && (() => {
+        const currentToday = workflowDate(new Date());
         const postMilestones = [
           {
             id: 'post_3' as const,
@@ -1857,6 +1774,9 @@ export const OrderWorkflowPanel: React.FC<{ orderId: string; view?: 'workflow' |
                     const isDone = Boolean(doneEvent) || autoFinalized;
                     const isCurrent = !isDone && task?.task === m.id;
                     const targetDate = deliveredDateStr ? shiftWorkflowDate(deliveredDateStr, m.day) : null;
+                    const overdueDays = isCurrent && !autoFinalized && targetDate && targetDate < currentToday
+                      ? Math.max(1, businessDaysBetween(targetDate, currentToday))
+                      : 0;
                     return (
                       <li
                         key={m.id}
@@ -1913,9 +1833,14 @@ export const OrderWorkflowPanel: React.FC<{ orderId: string; view?: 'workflow' |
                                       : 'Pendiente'}
                               </span>
                             </span>
+                            {overdueDays > 0 && (
+                              <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 py-0.5 text-[11px] font-bold text-amber-700 dark:text-amber-300">
+                                Vencida hace {overdueDays} {overdueDays === 1 ? 'día' : 'días'}
+                              </span>
+                            )}
                             {targetDate && (
                               <span className="text-[11px] font-mono text-[var(--text-secondary)]">
-                                Meta: {targetDate}
+                                Meta: {formatDateEt(targetDate) || targetDate}
                               </span>
                             )}
                           </div>

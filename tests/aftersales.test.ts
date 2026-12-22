@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { getOrderWarrantyInfo } from '../src/utils/orderWarranty';
-import { coreDeadline, refundExecutionSchema, validateRefundBudget, warrantyTermsSchema } from '../src/utils/aftersales';
+import { aftersalesActionSchema, coreDeadline, refundExecutionSchema, validateRefundBudget, warrantyTermsSchema } from '../src/utils/aftersales';
 
 describe('aftersales time and money contract', () => {
   it('keeps new calendar warranty active through its final local day across DST', () => {
@@ -37,5 +37,15 @@ describe('aftersales time and money contract', () => {
     expect(validateRefundBudget(1000, 100, 150, 750)).toBeNull();
     expect(validateRefundBudget(1000, 100, 150, 750.01)).toBeTruthy();
     expect(validateRefundBudget(1000, 1000, 0, 150)).toBeTruthy();
+  });
+  it('validates written contact notes with channel defaults and bounds', () => {
+    const parsed = aftersalesActionSchema.parse({ action: 'contact_note', notes: '  Cliente confirmó entrega  ' });
+    expect(parsed).toMatchObject({ action: 'contact_note', notes: 'Cliente confirmó entrega', channel: 'call' });
+    expect(aftersalesActionSchema.safeParse({ action: 'contact_note', notes: 'abc' }).success).toBe(false);
+    expect(aftersalesActionSchema.safeParse({ action: 'contact_note', notes: 'x'.repeat(2001) }).success).toBe(false);
+    expect(aftersalesActionSchema.safeParse({ action: 'contact_note', notes: 'Nota válida', channel: 'email' }).success).toBe(false);
+    expect(aftersalesActionSchema.safeParse({ action: 'contact_note', notes: 'Nota válida', channel: 'in_person',
+      claimId: 8, refundId: 9 }).success).toBe(true);
+    expect(aftersalesActionSchema.safeParse({ action: 'contact_note', notes: 'Nota válida', claimId: 0 }).success).toBe(false);
   });
 });

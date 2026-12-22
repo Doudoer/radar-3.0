@@ -1,7 +1,8 @@
 import React from 'react';
 import { NavScreen } from '../types';
 import { useTheme } from '../hooks/useTheme';
-import { isYardReadyUrgent } from '../utils/yardAlerts';
+import { NotificationCenter } from './NotificationCenter';
+import type { AdvisorNotificationItem } from '../utils/advisorNotifications';
 
 interface TopHeaderProps {
   currentScreen: NavScreen;
@@ -11,15 +12,7 @@ interface TopHeaderProps {
   onLogout: () => void;
   onToggleMobileMenu: () => void;
   onOpenNewOrder?: () => void;
-  onOpenFollowups?: () => void;
-  pendingFollowupsCount?: number;
-  overdueFollowupsCount?: number;
-  yardReadyCount?: number;
-  yardReadyOldestMinutes?: number | null;
-  onOpenYardReady?: () => void;
-  claimReadyCount?: number;
-  claimReadyOldestMinutes?: number | null;
-  onOpenClaims?: () => void;
+  notifications?: AdvisorNotificationItem[];
   userRole?: string;
   unreadCount?: number;
   onToggleYardPortal?: () => void;
@@ -30,6 +23,7 @@ const SCREEN_METADATA: Record<string, { title: string; category: string; icon: s
   ordenes: { title: 'Lista de Órdenes', category: 'Operaciones', icon: 'inventory_2' },
   taller: { title: 'Lista de Órdenes', category: 'Operaciones', icon: 'inventory_2' },
   mi_trabajo: { title: 'Mi trabajo de hoy', category: 'Operaciones', icon: 'task_alt' },
+  calendario_entregas: { title: 'Calendario de entregas', category: 'Operaciones', icon: 'calendar_month' },
   inventario: { title: 'Inventario & HOLD', category: 'Almacén', icon: 'sell' },
   piezas: { title: 'Inventario & HOLD', category: 'Almacén', icon: 'sell' },
   hold: { title: 'Inventario & HOLD', category: 'Almacén', icon: 'sell' },
@@ -60,15 +54,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   onLogout,
   onToggleMobileMenu,
   onOpenNewOrder,
-  onOpenFollowups,
-  pendingFollowupsCount = 0,
-  overdueFollowupsCount = 0,
-  yardReadyCount = 0,
-  yardReadyOldestMinutes = null,
-  onOpenYardReady,
-  claimReadyCount = 0,
-  claimReadyOldestMinutes = null,
-  onOpenClaims,
+  notifications = [],
   userRole,
   onToggleYardPortal,
 }) => {
@@ -81,16 +67,14 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   };
 
   const isOrderDetail = currentScreen === 'order-detail' && Boolean(selectedOrderCode);
-  const yardUrgent = yardReadyCount > 0 && isYardReadyUrgent(yardReadyOldestMinutes);
-  const claimUrgent = claimReadyCount > 0 && isYardReadyUrgent(claimReadyOldestMinutes);
   const displayTitle = isOrderDetail ? selectedOrderCode! : meta.title;
   const displayCategory = isOrderDetail ? 'Orden' : meta.category;
   const displayIcon = isOrderDetail ? 'receipt_long' : meta.icon;
 
   return (
-    <header className="horizon-topbar sticky top-0 z-30 shrink-0 w-full flex justify-between items-center px-4 sm:px-6 lg:px-8 transition-all gap-4">
+    <header className="horizon-topbar sticky top-0 z-30 shrink-0 w-full flex justify-between items-center px-3 sm:px-6 lg:px-8 transition-all gap-2 sm:gap-4">
       {/* Left: Mobile Menu Toggle & Brand */}
-      <div className="flex md:hidden items-center gap-2.5">
+      <div className="flex md:hidden items-center gap-2.5 min-w-0 flex-1">
         <button
           type="button"
           onClick={onToggleMobileMenu}
@@ -99,8 +83,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
         >
           <span aria-hidden="true" className="material-symbols-outlined text-[24px]">menu</span>
         </button>
-        <div className="flex items-center gap-2">
-          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-cyan-500/20 to-blue-600/20 border border-cyan-500/30 flex items-center justify-center text-cyan-400 shadow-sm">
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="hidden sm:flex w-8 h-8 rounded-lg bg-gradient-to-br from-cyan-500/20 to-blue-600/20 border border-cyan-500/30 items-center justify-center text-cyan-400 shadow-sm">
             <span aria-hidden="true" className="material-symbols-outlined text-[18px]">{displayIcon}</span>
           </div>
           <span className="font-bold text-sm text-[var(--text-heading)] truncate">{displayTitle}</span>
@@ -122,7 +106,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               <span aria-hidden="true" className="material-symbols-outlined text-[13px] text-cyan-400">radar</span>
               <span>Radar</span>
             </button>
-            <span className="text-[var(--text-tertiary)] opacity-60">/</span>
+            <span aria-hidden="true" className="text-[var(--text-secondary)]">/</span>
             <span className="px-1.5 py-0.5 rounded bg-cyan-500/10 text-cyan-300 font-mono text-[10px] border border-cyan-500/20">
               {displayCategory}
             </span>
@@ -163,7 +147,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
         <button
           type="button"
           onClick={onOpenSearch}
-          className="lg:hidden p-2 text-[var(--text-secondary)] hover:text-cyan-400 hover:bg-[var(--bg-primary)] rounded-xl transition-colors cursor-pointer"
+          className="inline-flex lg:hidden shrink-0 p-2 text-[var(--text-secondary)] hover:text-cyan-400 hover:bg-[var(--bg-primary)] rounded-xl transition-colors cursor-pointer"
           aria-label="Buscar"
           title="Buscar en Radar"
         >
@@ -172,7 +156,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
         <button
           type="button"
           onClick={onOpenSearch}
-          className="hidden lg:inline-flex 2xl:hidden p-2 text-[var(--text-secondary)] hover:text-cyan-400 hover:bg-[var(--bg-primary)] rounded-xl transition-colors cursor-pointer"
+          className="hidden lg:inline-flex 2xl:hidden shrink-0 p-2 text-[var(--text-secondary)] hover:text-cyan-400 hover:bg-[var(--bg-primary)] rounded-xl transition-colors cursor-pointer"
           aria-label="Buscar"
           title="Buscar en Radar"
         >
@@ -184,7 +168,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           type="button"
           onClick={toggleTheme}
           title={isDark ? 'Cambiar a Modo Claro' : 'Cambiar a Modo Oscuro'}
-          className="horizon-icon-button hover:rotate-12 transition-transform cursor-pointer"
+          className="horizon-icon-button shrink-0 hover:rotate-12 transition-transform cursor-pointer"
           aria-label={isDark ? 'Activar modo claro' : 'Activar modo oscuro'}
         >
           <span aria-hidden="true" className="material-symbols-outlined text-[19px]">
@@ -192,78 +176,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           </span>
         </button>
 
-        {/* Yard-Ready Alert Opener */}
-        {yardReadyCount > 0 && onOpenYardReady && (
-          <button
-            type="button"
-            onClick={onOpenYardReady}
-            title={`${yardReadyCount} pieza(s) lista(s) en yarda pendiente(s) de notificar al cliente${yardUrgent ? ' · atención requerida' : ''}`}
-            aria-label={`${yardReadyCount} ${yardReadyCount === 1 ? 'pieza lista' : 'piezas listas'} en yarda pendiente(s) de notificar al cliente${yardUrgent ? ', atención requerida' : ''}`}
-            className={`relative inline-flex items-center gap-1.5 py-1.5 px-2.5 rounded-xl text-xs font-mono font-black transition-all cursor-pointer active:scale-95 ${
-              yardUrgent
-                ? 'bg-amber-400 text-slate-950 border border-amber-700/40 shadow-[0_0_16px_rgba(245,158,11,0.45)]'
-                : 'bg-[var(--state-urgency-tint)] border border-[var(--state-urgency-border)] text-[var(--state-urgency-text)] hover:bg-amber-500/25'
-            }`}
-          >
-            <span aria-hidden="true" className="material-symbols-outlined text-[18px]">campaign</span>
-            <span className="hidden min-[1800px]:inline">Yarda</span>
-            <span className="hidden min-[1800px]:inline text-[10px] opacity-80">
-              por notificar
-            </span>
-            <span
-              className={`inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 text-[10px] font-black rounded-full ${
-                yardUrgent ? 'bg-slate-950 text-amber-300' : 'bg-amber-400 text-slate-950'
-              }`}
-            >
-              {yardReadyCount > 99 ? '99+' : yardReadyCount}
-            </span>
-          </button>
-        )}
-
-        {/* Claim-Piece-Ready Alert Opener */}
-        {claimReadyCount > 0 && onOpenClaims && (
-          <button
-            type="button"
-            onClick={onOpenClaims}
-            title={`${claimReadyCount} pieza(s) de reclamo lista(s) en yarda${claimUrgent ? ' · atención requerida' : ''}`}
-            aria-label={`${claimReadyCount} ${claimReadyCount === 1 ? 'pieza de reclamo lista' : 'piezas de reclamo listas'} en yarda${claimUrgent ? ', atención requerida' : ''}`}
-            className="relative inline-flex items-center gap-1.5 py-1.5 px-2.5 rounded-xl text-xs font-mono font-black transition-all cursor-pointer active:scale-95 bg-amber-500 text-slate-950 border border-amber-700/40 shadow-[0_0_14px_rgba(245,158,11,0.4)]"
-          >
-            <span aria-hidden="true" className="material-symbols-outlined text-[18px]">build_circle</span>
-            <span className="hidden min-[1800px]:inline">Reclamo</span>
-            <span className="hidden min-[1800px]:inline text-[10px] opacity-80">
-              listo
-            </span>
-            <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 text-[10px] font-black rounded-full bg-slate-950 text-amber-300">
-              {claimReadyCount > 99 ? '99+' : claimReadyCount}
-            </span>
-          </button>
-        )}
-
-        {/* Post-Delivery Followup Badge & Modal Opener */}
-        {onOpenFollowups && (
-          <button
-            type="button"
-            onClick={onOpenFollowups}
-            title={`Seguimiento de órdenes · Mi trabajo de hoy${overdueFollowupsCount ? ` · ${overdueFollowupsCount} vencidas` : ''}`}
-            aria-label={`Mi trabajo de hoy${pendingFollowupsCount ? `: ${pendingFollowupsCount} pendientes` : ''}${overdueFollowupsCount ? `, ${overdueFollowupsCount} vencidas` : ''}`}
-            className={`relative inline-flex items-center gap-1.5 py-1.5 px-2.5 sm:px-3 rounded-xl text-xs font-mono font-bold transition-all cursor-pointer active:scale-95 ${
-              overdueFollowupsCount > 0
-                ? 'bg-[var(--state-urgency-tint)] border border-[var(--state-urgency-border)] text-[var(--state-urgency-text)] hover:bg-amber-500/25 shadow-[0_0_12px_rgba(245,158,11,0.2)]'
-                : pendingFollowupsCount > 0
-                ? 'bg-[var(--state-urgency-tint)] border border-[var(--state-urgency-border)] text-[var(--state-urgency-text)] hover:bg-amber-500/25'
-                : 'bg-[var(--bg-primary)] border border-cyan-500/30 text-cyan-300 hover:bg-cyan-500/15 shadow-sm'
-            }`}
-          >
-            <span aria-hidden="true" className="material-symbols-outlined text-[18px]">phone_in_talk</span>
-            <span className="sr-only">Seguimiento</span>
-            {pendingFollowupsCount > 0 && (
-              <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 text-[10px] font-black rounded-full shadow-sm bg-amber-400 text-slate-950">
-                {pendingFollowupsCount}
-              </span>
-            )}
-          </button>
-        )}
+        {/* Deployable Notification Center */}
+        <NotificationCenter notifications={notifications} />
 
         {/* New Order CTA */}
         {onOpenNewOrder && (
@@ -302,7 +216,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           onClick={onLogout}
           title="Cerrar sesión segura"
           aria-label="Cerrar sesión"
-          className="w-9 h-9 rounded-xl border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 hover:text-rose-300 transition-all cursor-pointer flex items-center justify-center shadow-sm active:scale-95"
+          className="w-9 h-9 shrink-0 rounded-xl border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 hover:text-rose-300 transition-all cursor-pointer flex items-center justify-center shadow-sm active:scale-95"
         >
           <span aria-hidden="true" className="material-symbols-outlined text-[17px]">logout</span>
         </button>

@@ -26,6 +26,35 @@ const STAGE_BADGES: Record<string, { label: string; cls: string }> = {
   cancelled: { label: 'Cancelado', cls: 'bg-[var(--bg-card-subtle)] border-[var(--border-color)] text-[var(--text-secondary)]' },
 };
 
+const refundNextResponsible = (refund: RefundRequest): string => {
+  const stage = refund.reviewStage || refund.status;
+  if (refund.status === 'completed') return 'Cerrado · devolución registrada';
+  if (refund.status === 'cancelled' || stage === 'rejected') return 'Cerrado · sin acción pendiente';
+  if (stage === 'approved') return 'Administración · registrar dinero devuelto';
+  if (stage === 'review') return 'Administración · aprobar importe';
+  return 'Administración · revisión inicial';
+};
+
+const refundRequestedBy = (refund: RefundRequest): string =>
+  refund.requestedByName || refund.advisorName || 'Sin registrar';
+
+const refundStatusNotice = (refund: RefundRequest): string => {
+  const stage = refund.reviewStage || refund.status;
+  if (refund.status !== 'pending') return '';
+  if (stage === 'review') return 'En revisión por administración';
+  if (stage === 'approved') return 'Aprobada por administración; falta registrar la devolución del dinero';
+  return 'Solicitud enviada, esperando revisión de administración';
+};
+
+const refundStamp = (value?: string): string => {
+  if (!value) return 'Fecha no registrada';
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return 'Fecha no registrada';
+  return new Intl.DateTimeFormat('es-VE', {
+    timeZone: 'America/New_York', dateStyle: 'medium', timeStyle: 'short',
+  }).format(date);
+};
+
 export const RefundsView: React.FC<RefundsViewProps> = ({ orders, userRole = 'operador', onSelectOrder }) => {
   const [refunds, setRefunds] = useState<RefundRequest[]>([]);
   const [hasLoaded, setHasLoaded] = useState(false);
@@ -40,6 +69,7 @@ export const RefundsView: React.FC<RefundsViewProps> = ({ orders, userRole = 'op
   const busyRef = useRef(false);
   const generation = useRef(0);
   const [scopeFilter, setScopeFilter] = useState<'all' | 'purchase' | 'core'>('all');
+  const [advisorFilter, setAdvisorFilter] = useState('all');
   const [view, setView] = useState<'board' | 'list'>(() => {
     try {
       const saved = typeof window !== 'undefined' ? window.localStorage.getItem('radar.refunds.view') : null;
@@ -106,9 +136,15 @@ export const RefundsView: React.FC<RefundsViewProps> = ({ orders, userRole = 'op
           .join(' ')
           .toLowerCase()
           .includes(search.toLowerCase());
-        return matchesStatus && matchesScope && matchesSearch;
+        const matchesAdvisor = advisorFilter === 'all' || refundRequestedBy(refund) === advisorFilter;
+        return matchesStatus && matchesScope && matchesSearch && matchesAdvisor;
       }),
-    [refunds, search, status, scopeFilter]
+    [refunds, search, status, scopeFilter, advisorFilter]
+  );
+
+  const advisorOptions = useMemo(
+    () => [...new Set<string>(refunds.map(refundRequestedBy).filter((name) => name && name !== 'Sin registrar'))].sort((a, b) => a.localeCompare(b)),
+    [refunds]
   );
 
   const stats = useMemo(() => {
@@ -289,19 +325,28 @@ export const RefundsView: React.FC<RefundsViewProps> = ({ orders, userRole = 'op
             value={search}
             onChange={(event) => setSearch(event.target.value)}
           />
-          {view === 'list' && (
-            <select
-              className={fieldClass}
-              aria-label="Estado del reembolso"
-              value={status}
-              onChange={(event) => setStatus(event.target.value)}
-            >
-              <option value="all">Todos</option>
-              <option value="pending">Pendientes</option>
-              <option value="completed">Completados</option>
-              <option value="cancelled">Cancelados</option>
-            </select>
-          )}
+          <select
+            className={fieldClass}
+            aria-label="Estado del reembolso"
+            value={status}
+            onChange={(event) => setStatus(event.target.value)}
+          >
+            <option value="all">Estado: todos</option>
+            <option value="pending">Pendientes</option>
+            <option value="completed">Completados</option>
+            <option value="cancelled">Cancelados</option>
+          </select>
+          <select
+            className={fieldClass}
+            aria-label="Asesor solicitante"
+            value={advisorFilter}
+            onChange={(event) => setAdvisorFilter(event.target.value)}
+          >
+            <option value="all">Asesor: todos</option>
+            {advisorOptions.map((name) => (
+              <option key={name} value={name}>{name}</option>
+            ))}
+          </select>
           <div className="flex flex-wrap items-center gap-1.5">
             {(
               [
@@ -440,6 +485,16 @@ export const RefundsView: React.FC<RefundsViewProps> = ({ orders, userRole = 'op
                           {refund.reason}
                         </p>
 
+                        {refundStatusNotice(refund) && (
+                          <p className="rounded-lg border border-[var(--state-urgency-border)] bg-[var(--state-urgency-tint)] px-2 py-1.5 text-[10.5px] font-bold text-[var(--state-urgency-text)]">
+                            {refundStatusNotice(refund)}
+                          </p>
+                        )}
+                        <div className="space-y-0.5 text-[10.5px] text-[var(--text-secondary)]">
+                          <p>Solicitó: <strong className="text-[var(--text-primary)]">{refundRequestedBy(refund)}</strong> · {refundStamp(refund.createdAt)}</p>
+                          <p>Siguiente responsable: <strong className="text-[var(--text-primary)]">{refundNextResponsible(refund)}</strong></p>
+                        </div>
+
                         <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1 border-t border-[var(--border-color)]">
                           <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${badge.cls}`}>
                             {badge.label}
@@ -518,6 +573,17 @@ export const RefundsView: React.FC<RefundsViewProps> = ({ orders, userRole = 'op
                 </span>
               </div>
 
+              {refundStatusNotice(refund) && (
+                <div className="rounded-xl border border-[var(--state-urgency-border)] bg-[var(--state-urgency-tint)] p-3 text-xs text-[var(--state-urgency-text)] space-y-1">
+                  <p className="font-black">{refundStatusNotice(refund)}</p>
+                  <p>
+                    Fecha: <strong>{refundStamp(refund.createdAt)}</strong> · Monto: <strong>${Number(refund.amount).toFixed(2)}</strong>
+                  </p>
+                  <p>Motivo: {refund.reason}</p>
+                  <p>Siguiente responsable: <strong>{refundNextResponsible(refund)}</strong></p>
+                </div>
+              )}
+
               {/* Details Grid */}
               <div className="grid gap-3 md:grid-cols-3 text-xs">
                 <div className="rounded-xl bg-[var(--bg-card-subtle)] border border-[var(--border-color)] p-3 space-y-1">
@@ -537,6 +603,12 @@ export const RefundsView: React.FC<RefundsViewProps> = ({ orders, userRole = 'op
                     Motivo registrado
                   </span>
                   <p className="text-[var(--text-primary)] leading-relaxed">{refund.reason}</p>
+                  <p className="pt-1 text-[11px] text-[var(--text-secondary)]">
+                    Solicitó: <strong className="text-[var(--text-primary)]">{refundRequestedBy(refund)}</strong> · {refundStamp(refund.createdAt)}
+                  </p>
+                  <p className="text-[11px] text-[var(--text-secondary)]">
+                    Siguiente responsable: <strong className="text-[var(--text-primary)]">{refundNextResponsible(refund)}</strong>
+                  </p>
                 </div>
 
                 <div className="rounded-xl bg-[var(--bg-card-subtle)] border border-[var(--border-color)] p-3 space-y-1">

@@ -10,9 +10,7 @@ import { TopHeader } from './components/TopHeader';
 import { DashboardView } from './components/DashboardView';
 import { OrdersTableView } from './components/OrdersTableView';
 import { PersonalNotesWidget } from './components/PersonalNotesWidget';
-import { IncomingCallBanner } from './components/IncomingCallBanner';
 import { MobileTabBar } from './components/MobileTabBar';
-import { YardReadyAlertBar } from './components/YardReadyAlertBar';
 import { LoadingOverlay } from './components/LoadingOverlay';
 import { LoginView } from './components/LoginView';
 import { YardLoginView } from './components/YardLoginView';
@@ -46,7 +44,6 @@ const CallsLogView = React.lazy(() => import('./components/CallsLogView').then((
 const WebRequestsView = React.lazy(() => import('./components/WebRequestsView').then((m) => ({ default: m.WebRequestsView })));
 const LandingView = React.lazy(() => import('./components/LandingView').then((m) => ({ default: m.LandingView })));
 const InterchangeView = React.lazy(() => import('./components/InterchangeView').then((m) => ({ default: m.InterchangeView })));
-const DailyFollowupBriefingModal = React.lazy(() => import('./components/DailyFollowupBriefingModal').then((m) => ({ default: m.DailyFollowupBriefingModal })));
 
 const ViewFallback: React.FC = () => (
   <div className="flex flex-col items-center justify-center p-12 min-h-[350px] animate-fade-in text-slate-400">
@@ -59,11 +56,15 @@ import { useOrderActions } from './hooks/useOrderActions';
 import { useViewLoading } from './hooks/useViewLoading';
 import { useTheme } from './hooks/useTheme';
 import { apiFetch } from './services/apiFetch';
-import { canManageYardAlert, isClaimPieceReadyAlert, isYardReadyAlert, yardReadyAgeMinutes } from './utils/yardAlerts';
+import { canManageYardAlert, isClaimPieceReadyAlert, isYardReadyAlert } from './utils/yardAlerts';
 import { summarizeWorkload } from './utils/workloadSummary';
+import { buildAdvisorNotifications } from './utils/advisorNotifications';
+import { useIncomingCalls } from './hooks/useIncomingCalls';
 import { workflowResponse } from './components/OrderWorkflowPanel';
+import type { WorkflowTask } from './utils/orderWorkflow';
 import type { WorkflowQueue } from './components/WorkflowTasksView';
 const WorkflowTasksView = React.lazy(() => import('./components/WorkflowTasksView').then(m => ({ default: m.WorkflowTasksView })));
+const DeliveryCalendarView = React.lazy(() => import('./components/DeliveryCalendarView').then(m => ({ default: m.DeliveryCalendarView })));
 
 export default function App() {
   useTheme(); // Initialize theme on mount
@@ -182,13 +183,16 @@ export default function App() {
   const [profileTargetId, setProfileTargetId] = useState<number | null>(null);
   const [pbxEnabled, setPbxEnabled] = useState(true);
 
-  // Follow-up modal & pending items
-  const [isFollowupModalOpen, setIsFollowupModalOpen] = useState(false);
+  // Follow-up pending items
   const [pendingFollowupItems, setPendingFollowupItems] = useState<PendingFollowupItem[]>([]);
   const [pendingFollowupsCount, setPendingFollowupsCount] = useState<number>(0);
-  const [overdueFollowupsCount, setOverdueFollowupsCount] = useState<number>(0);
+  const [workflowTasks, setWorkflowTasks] = useState<WorkflowTask[]>([]);
   const [yardAlertNow, setYardAlertNow] = useState(() => Date.now());
-  const [orderDetailTab, setOrderDetailTab] = useState<'resumen' | 'workflow'>('resumen');
+  const { activeCalls: incomingCallAlerts, dismissCall: dismissIncomingCall } = useIncomingCalls(authenticated, (enabled) => {
+    setPbxEnabled(enabled);
+    if (!enabled) setCurrentScreen((screen) => (screen === 'llamadas' ? 'dashboard' : screen));
+  });
+  const [orderDetailTab, setOrderDetailTab] = useState<'resumen' | 'workflow' | 'conversaciones' | 'followup'>('resumen');
   const [orderDetailTabRequest, setOrderDetailTabRequest] = useState(0);
   const ordersInitialRangeRef = useRef<{ from: string; to: string } | null>(null);
   const lastCheckedAuthUserIdRef = useRef<number | null | 'unauthenticated'>('unauthenticated');
@@ -215,16 +219,14 @@ export default function App() {
         const data = await response.json();
         const items: PendingFollowupItem[] = data.pending || [];
         setPendingFollowupItems(items);
+        setWorkflowTasks(Array.isArray(workflow.tasks) ? workflow.tasks : []);
 
         const workload = summarizeWorkload(items, workflow.tasks);
         setPendingFollowupsCount(workload.pending);
-        setOverdueFollowupsCount(workload.overdue);
 
-        // Auto open on login session every time an operator/admin logs in if there are pending orders
-        if (autoOpenOnLogin && workload.workflow > 0) {
+        // Toda la jornada (flujo nuevo y pendientes heredados) vive en una sola cola.
+        if (autoOpenOnLogin && workload.pending > 0) {
           setCurrentScreen('mi_trabajo');
-        } else if (autoOpenOnLogin && workload.followups > 0) {
-          setIsFollowupModalOpen(true);
         }
       } else throw new Error('No se pudo actualizar el seguimiento histórico.');
     } catch (err) {
@@ -241,7 +243,6 @@ export default function App() {
       }
     } else if (!authenticated) {
       lastCheckedAuthUserIdRef.current = 'unauthenticated';
-      setIsFollowupModalOpen(false);
     }
   }, [authenticated, authUser, authChecking, fetchPendingFollowups, userRole]);
 
@@ -367,19 +368,14 @@ export default function App() {
       .sort((a, b) => (Date.parse(a.claimPieceReadyAt || '') || 0) - (Date.parse(b.claimPieceReadyAt || '') || 0)),
     [orders, userRole, authUser?.id]
   );
-  const yardReadyOldestMinutes = yardReadyAlerts.length
-    ? yardReadyAgeMinutes(yardReadyAlerts[0], yardAlertNow)
-    : null;
-  const claimReadyOldestMinutes = claimReadyAlerts.length
-    ? yardReadyAgeMinutes({ yardPieceReadyAt: claimReadyAlerts[0].claimPieceReadyAt }, yardAlertNow)
-    : null;
   const pendingCustomerAlertCount = yardReadyAlerts.length + claimReadyAlerts.length;
+  const activeIncomingCallCount = incomingCallAlerts.length;
   useEffect(() => {
-    if (pendingCustomerAlertCount === 0) return;
+    if (pendingCustomerAlertCount === 0 && activeIncomingCallCount === 0) return;
     setYardAlertNow(Date.now());
-    const timer = window.setInterval(() => setYardAlertNow(Date.now()), 60_000);
+    const timer = window.setInterval(() => setYardAlertNow(Date.now()), activeIncomingCallCount > 0 ? 1000 : 60_000);
     return () => window.clearInterval(timer);
-  }, [pendingCustomerAlertCount]);
+  }, [pendingCustomerAlertCount, activeIncomingCallCount]);
 
   // Roles without yard access are sent back to the office and the portal URL is normalized,
   // so a reload cannot trap them in /yard. Dedicated yard hosts show an explicit notice instead.
@@ -442,6 +438,19 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const handleSelectOrderTab = useCallback((orderId: string, tab: 'resumen' | 'workflow' | 'conversaciones' | 'followup') => {
+    setSelectedOrderId(orderId);
+    setOrderDetailTab(tab);
+    setOrderDetailTabRequest((value) => value + 1);
+    setCurrentScreen('order-detail');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (!orders.some((o) => o.id === orderId)) {
+      ordersApi.get(orderId).then((fetched) => {
+        if (!fetched) return;
+        setOrders((prev) => (prev.some((o) => o.id === fetched.id) ? prev : [fetched, ...prev]));
+      }).catch(() => undefined);
+    }
+  }, [orders]);
   const handleSelectOrder = (orderId: string) => {
     setSelectedOrderId(orderId);
     setOrderDetailTab('resumen');
@@ -455,6 +464,47 @@ export default function App() {
       }).catch(() => undefined);
     }
   };
+
+  const handleOpenWorkflowTask = useCallback((task: WorkflowTask) => {
+    if (task.task === 'incident') {
+      if (task.order.status === 'reclamo') setClaimsFocusOrderId(task.order.id);
+      setCurrentScreen(task.order.status === 'solicitud_reembolso' ? 'reembolsos' : 'reclamos');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    handleSelectOrderTab(task.order.id, task.task.startsWith('post_') ? 'followup' : 'workflow');
+  }, [handleSelectOrderTab]);
+
+  const advisorNotifications = useMemo(() => buildAdvisorNotifications({
+    now: yardAlertNow,
+    yardReadyAlerts,
+    claimReadyAlerts,
+    workflowTasks,
+    legacyFollowups: pendingFollowupItems,
+    incomingCalls: incomingCallAlerts,
+    onOpenOrder: handleSelectOrder,
+    onOpenYardReadyWorkflow: handleOpenYardReadyWorkflow,
+    onOpenClaims: handleOpenClaims,
+    onOpenWorkflowTask: handleOpenWorkflowTask,
+    onOpenOrderConversation: (orderId) => handleSelectOrderTab(orderId, 'conversaciones'),
+    onOpenCallLog: () => handleNavigate('llamadas'),
+    onDismissCall: dismissIncomingCall,
+  }), [
+    yardAlertNow,
+    yardReadyAlerts,
+    claimReadyAlerts,
+    workflowTasks,
+    pendingFollowupItems,
+    incomingCallAlerts,
+    handleOpenYardReadyWorkflow,
+    handleOpenClaims,
+    handleOpenWorkflowTask,
+    handleSelectOrderTab,
+    dismissIncomingCall,
+    orders,
+    userRole,
+    authUser?.id,
+  ]);
 
   const handleCreateOrder = useCallback(async (newOrder: Order) => {
     const savedOrder = await createOrder(newOrder);
@@ -670,41 +720,12 @@ export default function App() {
           onNavigate={handleNavigate}
           onOpenSearch={() => setIsSearchModalOpen(true)}
           onLogout={handleLogout}
-          onOpenFollowups={() => handleNavigate('mi_trabajo')}
-          pendingFollowupsCount={pendingFollowupsCount}
-          overdueFollowupsCount={overdueFollowupsCount}
-          yardReadyCount={yardReadyAlerts.length}
-          yardReadyOldestMinutes={yardReadyOldestMinutes}
-          onOpenYardReady={yardReadyAlerts.length
-            ? () => handleOpenYardReadyWorkflow(yardReadyAlerts[0].id)
-            : undefined}
-          claimReadyCount={claimReadyAlerts.length}
-          claimReadyOldestMinutes={claimReadyOldestMinutes}
-          onOpenClaims={claimReadyAlerts.length ? () => handleOpenClaims(claimReadyAlerts[0].id) : undefined}
+          notifications={advisorNotifications}
           userRole={userRole}
           onToggleYardPortal={() => setYardPortalActive(true)}
           onOpenNewOrder={handleOpenNewOrder}
           onToggleMobileMenu={() => setIsSidebarOpen(!isSidebarOpen)}
         />
-
-        {yardReadyAlerts.length > 0 && !(currentScreen === 'order-detail' && selectedOrder?.id === yardReadyAlerts[0].id) && (
-          <YardReadyAlertBar
-            alerts={yardReadyAlerts}
-            now={yardAlertNow}
-            onOpenOrder={handleSelectOrder}
-            onNotifyCustomer={handleOpenYardReadyWorkflow}
-          />
-        )}
-
-        {claimReadyAlerts.length > 0 && currentScreen !== 'reclamos' && (
-          <YardReadyAlertBar
-            variant="claim"
-            alerts={claimReadyAlerts}
-            now={yardAlertNow}
-            onOpenOrder={handleSelectOrder}
-            onNotifyCustomer={handleOpenClaims}
-          />
-        )}
 
         {databaseMessage && (
           <div className="mx-3 mt-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-300 md:mx-5 shadow-[0_0_12px_rgba(245,158,11,0.2)] flex items-center gap-2">
@@ -716,22 +737,13 @@ export default function App() {
         {/* Scrollable Main Screen Container */}
         <main className="flex-1 min-w-0 overflow-y-auto p-3 sm:p-4 md:p-5 lg:p-6 pb-24 md:pb-6 custom-scrollbar">
           <React.Suspense fallback={<ViewFallback />}>
-            {currentScreen === 'mi_trabajo' && pendingFollowupsCount > 0 && (
-              <div role="status" className="mb-3 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-300 flex flex-wrap items-center justify-between gap-2">
-                <span className="flex items-center gap-2">
-                  <span aria-hidden="true" className="material-symbols-outlined text-[17px]">notifications_active</span>
-                  <span>
-                    Tienes {pendingFollowupsCount} {pendingFollowupsCount === 1 ? 'tarea pendiente' : 'tareas pendientes'}
-                    {overdueFollowupsCount > 0 ? ` · ${overdueFollowupsCount} ${overdueFollowupsCount === 1 ? 'vencida' : 'vencidas'}` : ''}; abrimos tu jornada para que no pierdas el seguimiento.
-                  </span>
-                </span>
-                <button type="button" onClick={() => handleNavigate('dashboard')} className="px-2.5 py-1 rounded-lg border border-amber-400/50 font-mono font-bold hover:bg-amber-500/20 transition">
-                  Ir al dashboard
-                </button>
-              </div>
+            {currentScreen === 'mi_trabajo' && <WorkflowTasksView orders={orders} legacyFollowups={pendingFollowupItems} onSelectOrder={handleSelectOrder} onNavigateIncident={handleNavigate} userRole={userRole} />}
+            {currentScreen === 'calendario_entregas' && (
+              <DeliveryCalendarView
+                userRole={userRole}
+                onSelectOrder={handleSelectOrder}
+              />
             )}
-            {currentScreen === 'mi_trabajo' && <WorkflowTasksView orders={orders} onSelectOrder={handleSelectOrder} onNavigateIncident={handleNavigate} userRole={userRole}
-              onLegacyFollowups={() => setIsFollowupModalOpen(true)} />}
             {currentScreen === 'dashboard' && (
               <DashboardView
                 orders={orders}
@@ -974,16 +986,6 @@ export default function App() {
       </div>
 
       <PersonalNotesWidget />
-      <IncomingCallBanner
-        onSelectOrder={handleSelectOrder}
-        onOpenCallLog={() => handleNavigate('llamadas')}
-        onEnabledChange={(enabled) => {
-          setPbxEnabled(enabled);
-          if (!enabled && currentScreen === 'llamadas') {
-            handleNavigate('dashboard');
-          }
-        }}
-      />
 
       {/* Global Modals con Suspense y carga condicional */}
       <React.Suspense fallback={null}>
@@ -1023,17 +1025,6 @@ export default function App() {
         )}
         {isChangePasswordOpen && (
           <ChangePasswordModal isOpen={isChangePasswordOpen} onClose={() => setIsChangePasswordOpen(false)} />
-        )}
-        {isFollowupModalOpen && (
-          <DailyFollowupBriefingModal
-            isOpen={isFollowupModalOpen}
-            onClose={() => setIsFollowupModalOpen(false)}
-            pendingItems={pendingFollowupItems}
-            onSelectOrder={handleSelectOrder}
-            onRefreshPending={() => fetchPendingFollowups(false)}
-            currentUserName={authUser?.name}
-            userRole={userRole}
-          />
         )}
       </React.Suspense>
     </div>

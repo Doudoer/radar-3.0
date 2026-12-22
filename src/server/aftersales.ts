@@ -4,17 +4,26 @@ import { z } from 'zod';
 import type { Claims } from './auth';
 import { readBody, sendJson } from './http';
 import { beginIdempotentRequest, cents, fail, finishIdempotentRequest } from './business';
-import { assertPaymentAccess } from './orderPayments';
+import { addCustomerConversationNote } from './customerCommunications';
+import { assertAftersalesReadAccess, assertPaymentAccess, isAftersalesTeamRole } from './orderPayments';
 import { mapOrder, statusFromDatabase, warrantyFromRow } from './orders';
 import { assertUploadedOrderFiles } from './paymentEvidence';
 import { aftersalesActionSchema, coreDeadline, refundExecutionSchema, validateRefundBudget, warrantyDeadline,
-  warrantyTermsSchema, type AftersalesAction, type RefundExecution } from '../utils/aftersales';
+  warrantyTermsSchema, type AftersalesAction, type ContactNoteChannel, type RefundExecution } from '../utils/aftersales';
 import { getOrderWarrantyInfo } from '../utils/orderWarranty';
 import { workflowDate } from '../utils/orderWorkflow';
 
 const envelope = z.object({ version: z.number().int().positive(), idempotencyKey: z.string().uuid(), data: aftersalesActionSchema }).strict();
 export const parseStoredJson = (value: unknown): unknown => typeof value === 'string' ? JSON.parse(value) : value;
 const iso = (value: string | Date) => new Date(value).toISOString();
+const CONTACT_CHANNEL_LABELS: Record<ContactNoteChannel, string> = {
+  call: 'LLAMADA', whatsapp: 'WHATSAPP', sms: 'SMS', in_person: 'PRESENCIAL',
+};
+const toIsoString = (value: unknown): string | null => {
+  if (value === null || value === undefined || value === '') return null;
+  const date = value instanceof Date ? value : new Date(String(value));
+  return Number.isNaN(date.getTime()) ? String(value) : date.toISOString();
+};
 export { warrantyFromRow } from './orders';
 export async function assertAftersalesFiles(connection: PoolConnection, orderId: number, files: string[], claims: Claims) {
   await assertUploadedOrderFiles(connection, orderId, files, claims, true);
@@ -82,6 +91,33 @@ export async function applyAftersalesAction(connection: PoolConnection, row: Row
   if (!actors[0]) fail(403, 'Operador no encontrado');
   const name = actors[0].name;
   if (['refund_update', 'core_refund', 'core_receive', 'warranty_correct'].includes(data.action) && !admin) fail(403, 'Solo administración puede corregir cobertura, recibir el core o autorizar y registrar devoluciones.');
+  let contactNoteContent: string | null = null;
+  if (data.action === 'contact_note') {
+    if (!isAftersalesTeamRole(claims.role)) fail(403, 'Solo administración y call center pueden registrar gestiones de contacto.');
+    if (row.deleted_at) fail(404, 'Orden no encontrada');
+    if (data.claimId) {
+      const [linkedClaims] = await connection.query<RowDataPacket[]>(
+        'SELECT id FROM claims WHERE id=? AND order_id=? AND deleted_at IS NULL', [data.claimId, row.id]);
+      if (!linkedClaims[0]) fail(400, 'El reclamo indicado no pertenece a esta orden.');
+    }
+    if (data.refundId) {
+      const [linkedRefunds] = await connection.query<RowDataPacket[]>(
+        'SELECT id FROM refund_requests WHERE id=? AND order_id=? AND deleted_at IS NULL', [data.refundId, row.id]);
+      if (!linkedRefunds[0]) fail(400, 'El reembolso indicado no pertenece a esta orden.');
+    }
+    const channel = data.channel || 'call';
+    contactNoteContent = `[${CONTACT_CHANNEL_LABELS[channel]}] ${data.notes}`;
+    if (row.customer_id) {
+      await addCustomerConversationNote(connection as unknown as Pool, {
+        customerId: Number(row.customer_id),
+        orderId: Number(row.id),
+        userId: Number(claims.sub),
+        authorName: name,
+        noteType: channel === 'call' ? 'call_summary' : 'nota',
+        content: contactNoteContent,
+      });
+    }
+  }
   if (data.action === 'warranty_correct') {
     if (!terms || !delivered) fail(409, 'Falta una entrega verificable para corregir la cobertura.');
     await connection.execute('UPDATE orders SET warranty_days=?,warranty_terms=? WHERE id=?', [data.days, JSON.stringify({ ...terms, days: data.days }), row.id]);
@@ -227,9 +263,16 @@ export async function applyAftersalesAction(connection: PoolConnection, row: Row
       [row.id, amount, data.execution.method, Number(claims.sub), row.status]);
     await recordRefund(connection, row, insert.insertId, amount, data.execution, claims);
   }
-  const notes = 'notes' in data ? data.notes : data.action === 'invoice' ? 'Invoice PDF adjunto; se conserva el historial de versiones.' : 'Depósito de core devuelto.';
+  const historyNotes = data.action === 'contact_note' && contactNoteContent
+    ? contactNoteContent
+    : 'notes' in data ? data.notes : data.action === 'invoice' ? 'Invoice PDF adjunto; se conserva el historial de versiones.' : 'Depósito de core devuelto.';
+  const historyDetails = data.action === 'warranty_correct'
+    ? { ...data, previousWarranty: terms }
+    : data.action === 'contact_note'
+      ? { ...data, note: data.notes, source: 'aftersales', orderId: Number(row.id), orderCode: row.order_code || null }
+      : data;
   await connection.execute('INSERT INTO order_aftersales_history (order_id,action,notes,details,actor_id,actor_name) VALUES (?,?,?,?,?,?)',
-    [row.id, data.action, notes, JSON.stringify(data.action === 'warranty_correct' ? { ...data, previousWarranty: terms } : data), Number(claims.sub), name]);
+    [row.id, data.action, historyNotes, JSON.stringify(historyDetails), Number(claims.sub), name]);
   await connection.execute("INSERT INTO audit_logs (user_id,action,resource_type,resource_id,details) VALUES (?,'ORDER_AFTERSALES','order',?,?)",
     [Number(claims.sub), String(row.id), JSON.stringify(data)]);
 }
@@ -243,11 +286,14 @@ export async function handleAftersalesRequest(request: IncomingMessage, response
   try {
     await connection.beginTransaction();
     const [rows] = await connection.query<RowDataPacket[]>(`SELECT o.*,(SELECT advisor_id FROM order_followup_assignments WHERE order_id=o.id) AS followup_user_id,
-      (SELECT MIN(created_at) FROM status_orders WHERE order_id=o.id AND LOWER(status)='entregado') AS delivery_log_at
+      (SELECT MIN(created_at) FROM status_orders WHERE order_id=o.id AND LOWER(status)='entregado') AS delivery_log_at,
+      (SELECT name FROM users WHERE id=o.user_id) AS owner_name,
+      (SELECT name FROM users WHERE id=(SELECT advisor_id FROM order_followup_assignments WHERE order_id=o.id)) AS followup_advisor_name
       FROM orders o WHERE o.id=? AND o.deleted_at IS NULL FOR UPDATE`, [id]);
     const row = rows[0];
     if (!row) fail(404, 'Orden no encontrada');
-    assertPaymentAccess(row, claims, true);
+    if (!body || body.data.action === 'contact_note') assertAftersalesReadAccess(row, claims);
+    else assertPaymentAccess(row, claims, true);
     if (body) {
       if (!['admin', 'operator', 'dispatcher', 'rct', 'marketing', 'vendedor_yarda'].includes(claims.role || '')) fail(403, 'No tienes permiso para esta operación.');
       if (claims.role === 'vendedor_yarda' && body.data.action !== 'invoice') fail(403, 'Solo administración y call center gestionan incidencias.');
@@ -263,24 +309,91 @@ export async function handleAftersalesRequest(request: IncomingMessage, response
       sendJson(response, 200, { ok: true });
     } else {
       const [invoices] = await connection.query<RowDataPacket[]>('SELECT * FROM order_invoices WHERE order_id=? ORDER BY id DESC', [id]);
-      const [claimsRows] = await connection.query<RowDataPacket[]>('SELECT * FROM claims WHERE order_id=? AND deleted_at IS NULL ORDER BY id DESC', [id]);
-      const [refunds] = await connection.query<RowDataPacket[]>('SELECT * FROM refund_requests WHERE order_id=? ORDER BY id DESC', [id]);
+      const [claimsRows] = await connection.query<RowDataPacket[]>(
+        `SELECT c.*, u.name AS assigned_user_name FROM claims c LEFT JOIN users u ON u.id=c.assigned_user_id
+         WHERE c.order_id=? AND c.deleted_at IS NULL ORDER BY c.id DESC`, [id]);
+      const [refunds] = await connection.query<RowDataPacket[]>(
+        `SELECT r.*, u.name AS requested_by_name FROM refund_requests r LEFT JOIN users u ON u.id=r.requested_by
+         WHERE r.order_id=? ORDER BY r.id DESC`, [id]);
       const [history] = await connection.query<RowDataPacket[]>('SELECT * FROM order_aftersales_history WHERE order_id=? ORDER BY id DESC', [id]);
+      let conversationLatest: RowDataPacket | null = null;
+      try {
+        const [noteRows] = await connection.query<RowDataPacket[]>(
+          'SELECT content, created_at FROM customer_conversation_notes WHERE order_id=? ORDER BY created_at DESC, id DESC LIMIT 1', [id]);
+        conversationLatest = noteRows[0] || null;
+      } catch { conversationLatest = null; }
       const totals = await refundTotals(connection, Number(id));
       const terms = warrantyFromRow(row);
       const warranty = getOrderWarrantyInfo(mapOrder(row));
       const core = coreAmount(row, totals.completed);
+      const historyItems = history.map((value: RowDataPacket) => ({
+        ...value, details: parseStoredJson(value.details),
+      })) as Array<RowDataPacket & { details: unknown; action?: string; notes?: string; created_at?: string }>;
+      const historyContactNotes = historyItems
+        .filter(item => item.action === 'contact_note')
+        .map((item) => {
+          const details = (item.details && typeof item.details === 'object' ? item.details : {}) as Record<string, unknown>;
+          const at = toIsoString(item.created_at);
+          return {
+            note: String(item.notes || details.note || details.notes || ''),
+            at,
+            ts: at ? Date.parse(at) : 0,
+            claimId: details.claimId !== undefined && details.claimId !== null ? Number(details.claimId) : null,
+          };
+        })
+        .sort((a, b) => b.ts - a.ts);
+      const conversationContact = conversationLatest ? (() => {
+        const at = toIsoString(conversationLatest.created_at);
+        return { note: String(conversationLatest.content || ''), at, ts: at ? Date.parse(at) : 0, claimId: null as number | null };
+      })() : null;
+      const latestContact = [historyContactNotes[0] || null, conversationContact]
+        .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry))
+        .sort((a, b) => b.ts - a.ts)[0] || null;
+      const mappedClaims: RowDataPacket[] = claimsRows.map((value: RowDataPacket) => {
+        const claimId = Number(value.id);
+        const claimContact = historyContactNotes.find(entry => entry.claimId === claimId) || latestContact;
+        return {
+          ...value,
+          evidence_files: parseStoredJson(value.evidence_files) || [],
+          warranty_snapshot: parseStoredJson(value.warranty_snapshot) || null,
+          assigned_user_name: value.assigned_user_name || null,
+          last_contact_note: claimContact?.note || null,
+          last_contact_at: claimContact?.at || null,
+        } as RowDataPacket;
+      });
+      const mappedRefunds: RowDataPacket[] = refunds.map((value: RowDataPacket) => ({
+        ...value,
+        amount: Number(value.amount),
+        execution: value.execution ? refundExecutionSchema.parse(parseStoredJson(value.execution)) : null,
+        requested_by_name: value.requested_by_name || null,
+      }) as RowDataPacket);
+      const role = String(claims.role || '').trim().toLowerCase();
+      const isAdmin = role === 'admin';
+      const canManage = isAftersalesTeamRole(role);
+      const subjectId = Number(claims.sub);
+      const canManageClaimIds = mappedClaims
+        .filter(value => isAdmin || (canManage && Number(value.assigned_user_id) === subjectId))
+        .map(value => Number(value.id));
+      const canManageRefundIds = isAdmin ? mappedRefunds.map(value => Number(value.id)) : [];
       await connection.commit();
-      sendJson(response, 200, { version: Number(row.version), canManage: ['admin', 'operator', 'dispatcher', 'rct', 'marketing'].includes(claims.role || ''), canAdmin: claims.role === 'admin',
+      sendJson(response, 200, { version: Number(row.version),
+        canManage, canAdmin: isAdmin,
+        canContact: canManage, canDecide: isAdmin,
+        canManageClaimIds, canManageRefundIds,
+        canUpdateWarranty: isAdmin, canReceiveCore: isAdmin, canRefundCore: isAdmin,
+        canInvoice: canManage && role !== 'vendedor_yarda',
         warranty: { ...warranty, terms, deadline: terms ? warrantyDeadline(terms) : null },
         core: { amount: core || 0, deadline: coreDeadline(row.delivered_at || row.delivery_log_at), receivedAt: row.core_returned_at,
-          refund: refunds.filter(value => value.refund_scope === 'core' && value.status === 'completed').map(value => ({
-            ...value, execution: value.execution ? refundExecutionSchema.parse(parseStoredJson(value.execution)) : null }))[0] || null, reviewRequired: core === null },
-        invoices, claims: claimsRows.map(value => ({ ...value, evidence_files: parseStoredJson(value.evidence_files) || [],
-          warranty_snapshot: parseStoredJson(value.warranty_snapshot) || null })),
-        refunds: refunds.map(value => ({ ...value, amount: Number(value.amount), execution: value.execution ? refundExecutionSchema.parse(parseStoredJson(value.execution)) : null })),
-        history: history.map(value => ({ ...value, details: parseStoredJson(value.details) })),
-        paid: Number(row.down_payment), refunded: totals.completed, reserved: totals.reserved });
+          refund: mappedRefunds.filter(value => value.refund_scope === 'core' && value.status === 'completed')[0] || null, reviewRequired: core === null },
+        invoices,
+        claims: mappedClaims,
+        refunds: mappedRefunds,
+        history: historyItems,
+        paid: Number(row.down_payment), refunded: totals.completed, reserved: totals.reserved,
+        last_contact_note: latestContact?.note || null, last_contact_at: latestContact?.at || null,
+        ownerName: row.owner_name || row.advisor_name || row.advisor || null,
+        advisorName: row.advisor_name || row.owner_name || row.advisor || null,
+        followupAdvisorName: row.followup_advisor_name || null });
     }
     return true;
   } catch (error) { await connection.rollback(); throw error; }

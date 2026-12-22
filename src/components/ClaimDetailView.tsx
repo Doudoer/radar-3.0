@@ -220,7 +220,9 @@ export const ClaimDetailView: React.FC<ClaimDetailViewProps> = ({
   const liveEvidence = liveClaim?.evidence_files || claim.evidenceFiles || [];
   const isClosed = ['Resolved', 'Denied'].includes(liveStatus);
   const canAdmin = aftersales ? aftersales.canAdmin : userRole === 'admin';
-  const canManage = aftersales ? aftersales.canManage : ['admin', 'operator', 'marketing'].includes(userRole);
+  const canManage = aftersales
+    ? Boolean(aftersales.canAdmin || aftersales.canManageClaimIds?.includes(claim.id))
+    : ['admin', 'operator', 'marketing'].includes(userRole);
 
   const stepIndex = isClosed
     ? 3
@@ -464,7 +466,7 @@ export const ClaimDetailView: React.FC<ClaimDetailViewProps> = ({
         title="Abrir vista completa de garantías, core e invoice de la orden"
       >
         <span aria-hidden="true" className="material-symbols-outlined text-[16px]">shield_with_heart</span>
-        <span>Post-venta de la orden</span>
+        <span>Gestión de garantía</span>
       </button>
     </>
   );
@@ -660,7 +662,7 @@ export const ClaimDetailView: React.FC<ClaimDetailViewProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
                 <span aria-hidden="true" className="material-symbols-outlined text-[16px] text-[var(--brand)]">bolt</span>
-                <span>Gestionar o resolver este reclamo ahora (1 clic):</span>
+                <span>Acciones del reclamo</span>
               </span>
               {actionMode && (
                 <button
@@ -673,71 +675,89 @@ export const ClaimDetailView: React.FC<ClaimDetailViewProps> = ({
               )}
             </div>
 
-            <div className="flex flex-wrap gap-2">
-              {[
-                {
-                  id: 'claim_review' as const,
-                  label: '1. Registrar revisión / diagnóstico',
-                  icon: 'biotech',
-                  cls: 'border-[var(--border-color)] bg-[var(--bg-card-subtle)] text-[var(--text-primary)] hover:border-[var(--brand)] hover:text-[var(--brand)]',
-                  show: true,
-                },
-                {
-                  id: 'claim_resolution' as const,
-                  label: '2. Preparar resolución',
-                  icon: 'handyman',
-                  cls: 'border-[var(--border-color)] bg-[var(--bg-card-subtle)] text-[var(--text-primary)] hover:border-[var(--brand)] hover:text-[var(--brand)]',
-                  show: true,
-                },
-                {
-                  id: 'claim_resolved' as const,
-                  label: '3. Resolver sin reemplazo',
-                  icon: 'check_circle',
-                  cls: 'border-[var(--border-color)] bg-[var(--bg-card-subtle)] text-[var(--text-primary)] hover:border-[var(--brand)] hover:text-[var(--brand)]',
-                  show: true,
-                },
-                {
-                  id: 'claim_replacement' as const,
-                  label: '3. Entregar reemplazo',
-                  icon: 'published_with_changes',
-                  cls: 'border-[var(--border-color)] bg-[var(--bg-card-subtle)] text-[var(--text-primary)] hover:border-[var(--brand)] hover:text-[var(--brand)]',
-                  show: canAdmin,
-                },
-                {
-                  id: 'refund_create' as const,
-                  label: 'Solicitar reembolso',
-                  icon: 'currency_exchange',
-                  cls: 'border-[var(--state-urgency-border)] bg-[var(--bg-card-subtle)] text-[var(--state-urgency-text)] hover:bg-[var(--state-urgency-tint)]',
-                  show: true,
-                },
-                {
-                  id: 'claim_denied' as const,
-                  label: 'Denegar garantía',
-                  icon: 'cancel',
-                  cls: 'border-[var(--state-destructive)] bg-[var(--bg-card-subtle)] text-[var(--state-destructive)] hover:opacity-80',
-                  show: canAdmin,
-                },
-              ]
-                .filter((btn) => btn.show)
-                .map((btn) => {
-                  const selected = actionMode === btn.id;
-                  return (
-                    <button
-                      key={btn.id}
-                      type="button"
-                      onClick={() => selectAction(selected ? '' : btn.id)}
-                      className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-bold transition-all cursor-pointer ${
-                        selected
-                          ? 'ring-2 ring-[var(--brand)] bg-[var(--brand-soft)] border-[var(--brand)] text-[var(--text-primary)]'
-                          : btn.cls
-                      }`}
-                    >
-                      <span aria-hidden="true" className="material-symbols-outlined text-[16px]">{btn.icon}</span>
-                      <span>{btn.label}</span>
-                    </button>
-                  );
-                })}
-            </div>
+            {[
+              {
+                group: 'Diagnóstico y preparación',
+                hint: 'Documenta la revisión o prepara la respuesta antes de cerrar.',
+                buttons: [
+                  {
+                    id: 'claim_review' as const,
+                    label: 'Registrar revisión / diagnóstico',
+                    icon: 'biotech',
+                    cls: 'border-[var(--border-color)] bg-[var(--bg-card-subtle)] text-[var(--text-primary)] hover:border-[var(--brand)] hover:text-[var(--brand)]',
+                    show: true,
+                  },
+                  {
+                    id: 'claim_resolution' as const,
+                    label: 'Preparar resolución',
+                    icon: 'handyman',
+                    cls: 'border-[var(--border-color)] bg-[var(--bg-card-subtle)] text-[var(--text-primary)] hover:border-[var(--brand)] hover:text-[var(--brand)]',
+                    show: true,
+                  },
+                ],
+              },
+              {
+                group: 'Resolución y cierre',
+                hint: 'Cada opción abre un formulario para completar y guardar el cierre.',
+                buttons: [
+                  {
+                    id: 'claim_resolved' as const,
+                    label: 'Resolver sin reemplazo',
+                    icon: 'check_circle',
+                    cls: 'border-[var(--border-color)] bg-[var(--bg-card-subtle)] text-[var(--text-primary)] hover:border-[var(--brand)] hover:text-[var(--brand)]',
+                    show: true,
+                  },
+                  {
+                    id: 'claim_replacement' as const,
+                    label: 'Entregar reemplazo',
+                    icon: 'published_with_changes',
+                    cls: 'border-[var(--border-color)] bg-[var(--bg-card-subtle)] text-[var(--text-primary)] hover:border-[var(--brand)] hover:text-[var(--brand)]',
+                    show: canAdmin,
+                  },
+                  {
+                    id: 'refund_create' as const,
+                    label: 'Solicitar reembolso',
+                    icon: 'currency_exchange',
+                    cls: 'border-[var(--state-urgency-border)] bg-[var(--bg-card-subtle)] text-[var(--state-urgency-text)] hover:bg-[var(--state-urgency-tint)]',
+                    show: true,
+                  },
+                  {
+                    id: 'claim_denied' as const,
+                    label: 'Denegar garantía',
+                    icon: 'cancel',
+                    cls: 'border-[var(--state-destructive)] bg-[var(--bg-card-subtle)] text-[var(--state-destructive)] hover:opacity-80',
+                    show: canAdmin,
+                  },
+                ],
+              },
+            ].map((group) => (
+              <div key={group.group} className="space-y-1.5">
+                <p className="text-[10px] font-mono font-bold uppercase tracking-wider text-[var(--text-muted)]">{group.group}</p>
+                <p className="text-[11px] text-[var(--text-secondary)]">{group.hint}</p>
+                <div className="flex flex-wrap gap-2">
+                  {group.buttons
+                    .filter((btn) => btn.show)
+                    .map((btn) => {
+                      const selected = actionMode === btn.id;
+                      return (
+                        <button
+                          key={btn.id}
+                          type="button"
+                          onClick={() => selectAction(selected ? '' : btn.id)}
+                          className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-bold transition-all cursor-pointer ${
+                            selected
+                              ? 'ring-2 ring-[var(--brand)] bg-[var(--brand-soft)] border-[var(--brand)] text-[var(--text-primary)]'
+                              : btn.cls
+                          }`}
+                        >
+                          <span aria-hidden="true" className="material-symbols-outlined text-[16px]">{btn.icon}</span>
+                          <span>{btn.label}</span>
+                        </button>
+                      );
+                    })}
+                </div>
+              </div>
+            ))}
 
             {/* Inline Action Form */}
             {actionMode && (

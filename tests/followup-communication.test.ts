@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { communicationSchema, validateCommunication, followupTemplate, decodeCommunicationEvidence } from '../src/utils/followupCommunication';
+import { communicationSchema, validateCommunication, followupTemplate, decodeCommunicationEvidence, encodeCommunicationEvidence, isWrittenOnlyCommunication } from '../src/utils/followupCommunication';
 
 describe('followup communication rules', () => {
   it('accepts channel-specific evidence and rejects cross-channel or oversized attachments', () => {
@@ -21,15 +21,32 @@ describe('followup communication rules', () => {
     const stored = { format: 'followup-contact-v1', reference: '', communication: { channel: 'whatsapp', warrantyWarningGiven: false, screenshots: ['/uploads/conversation.png'] } };
     expect(decodeCommunicationEvidence(JSON.stringify(stored))).toEqual(stored);
   });
-  it('validates channel/result pairing, contact evidence and the installation warning', () => {
+  it('validates channel/result pairing and the installation warning without demanding uploads', () => {
     expect(validateCommunication({ channel: 'call', warrantyWarningGiven: false }, 'sms_replied', 'not_installed', 'completed')).toMatch(/canal/);
-    expect(validateCommunication({ channel: 'sms', warrantyWarningGiven: false }, 'sms_replied', 'not_installed', 'completed')).toMatch(/captura/);
-    expect(validateCommunication({ channel: 'call', warrantyWarningGiven: false }, 'answered', 'not_installed', 'completed')).toMatch(/audio/);
-    expect(validateCommunication({ channel: 'call', warrantyWarningGiven: false, audioUnavailable: true }, 'answered', 'not_installed', 'completed')).toMatch(/screenshot/);
+    expect(validateCommunication({ channel: 'sms', warrantyWarningGiven: false }, 'sms_replied', 'not_installed', 'completed')).toMatch(/garantía/);
+    expect(validateCommunication({ channel: 'call', warrantyWarningGiven: false }, 'answered', 'not_installed', 'completed')).toMatch(/garantía/);
+    expect(validateCommunication({ channel: 'call', warrantyWarningGiven: false, audioUnavailable: true }, 'answered', 'not_installed', 'completed')).toMatch(/garantía/);
+    expect(validateCommunication({ channel: 'call', warrantyWarningGiven: true }, 'answered', 'not_installed', 'completed')).toBeNull();
+    expect(validateCommunication({ channel: 'sms', warrantyWarningGiven: true }, 'sms_replied', 'not_installed', 'completed')).toBeNull();
+    expect(validateCommunication({ channel: 'whatsapp', warrantyWarningGiven: false }, 'sms_replied', 'installed_ok', 'completed')).toBeNull();
     expect(validateCommunication({ channel: 'call', warrantyWarningGiven: true, audioUnavailable: true, screenshots: ['/uploads/call.png'] }, 'answered', 'not_installed', 'completed')).toBeNull();
-    expect(validateCommunication({ channel: 'sms', warrantyWarningGiven: false, screenshots: ['/uploads/chat.png'] }, 'sms_replied', 'not_installed', 'completed')).toMatch(/garantía/);
     expect(validateCommunication({ channel: 'call', warrantyWarningGiven: true, audio: ['/uploads/call.mp3'] }, 'answered', 'not_installed', 'blocked')).toBeNull();
     expect(validateCommunication({ channel: 'whatsapp', warrantyWarningGiven: false, screenshots: ['/uploads/chat.png'] }, 'sms_replied', 'installed_ok', 'completed')).toBeNull();
+    expect(validateCommunication({ channel: 'whatsapp', warrantyWarningGiven: false }, 'sms_replied', null, 'completed')).toMatch(/estado/);
+    expect(validateCommunication({ channel: 'whatsapp', warrantyWarningGiven: false }, 'sms_replied', 'installed_ok', 'no_response')).toMatch(/contradice/);
+  });
+  it('encodes written-only contacts as v2 while keeping legacy uploads in v1', () => {
+    const written = { channel: 'call' as const, warrantyWarningGiven: true };
+    expect(isWrittenOnlyCommunication(written)).toBe(true);
+    expect(isWrittenOnlyCommunication({ channel: 'sms', warrantyWarningGiven: false, screenshots: ['/uploads/chat.png'] })).toBe(false);
+    expect(isWrittenOnlyCommunication({ channel: 'call', warrantyWarningGiven: false, audioUnavailable: true })).toBe(false);
+    expect(isWrittenOnlyCommunication({ channel: 'call', warrantyWarningGiven: false, audio: ['/uploads/call.mp3'] })).toBe(false);
+    const storedV2 = { format: 'followup-contact-v2', reference: 'Cliente confirmó', communication: written };
+    expect(encodeCommunicationEvidence('Cliente confirmó', written)).toBe(JSON.stringify(storedV2));
+    expect(decodeCommunicationEvidence(JSON.stringify(storedV2))).toEqual(storedV2);
+    const legacy = { channel: 'whatsapp' as const, warrantyWarningGiven: false, screenshots: ['/uploads/chat.png'] };
+    expect(encodeCommunicationEvidence('', legacy)).toBe(JSON.stringify({ format: 'followup-contact-v1', reference: '', communication: legacy }));
+    expect(decodeCommunicationEvidence(JSON.stringify({ format: 'followup-contact-v2', reference: 'x', communication: { channel: 'email', warrantyWarningGiven: false } }))).toBeNull();
   });
   it('never invents piece state or warning without response; wrong numbers require a block', () => {
     for (const result of ['sms_sent', 'sms_no_reply', 'no_answer', 'busy']) {

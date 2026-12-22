@@ -4,6 +4,7 @@ import {
   workflowDate, shiftWorkflowDate, workflowTaskAssignee, type WorkflowOrder, type WorkflowEvent,
 } from '../src/utils/orderWorkflow';
 import { preparationSchema } from '../src/utils/orderPreparation';
+import type { FollowupCallResult } from '../src/types';
 
 const preparation = preparationSchema.parse({
   yardNotified: true, channel: 'call', failedCall: false, failedCallNotes: '', customerConfirmed: true,
@@ -23,7 +24,7 @@ const event = (task: WorkflowEvent['task'], overrides: Partial<WorkflowEvent> = 
   blockedBy: null, scheduledAt: null, contactResult: null, partStatus: null, ...overrides,
 });
 describe('verifiable order workflow', () => {
-  it('completes followup with real responses and channel-specific contact evidence', () => {
+  it('completes followup with real responses and accepts written-only contacts for every channel', () => {
     const events = ['ack', 'prepare', 'delivery'].map(task => event(task as WorkflowEvent['task']));
     const delivered = { ...order, status: 'entregado' as const, deliveredAt: '2026-11-01T16:00:00Z' };
     for (const channel of ['call', 'sms', 'whatsapp'] as const) {
@@ -38,8 +39,58 @@ describe('verifiable order workflow', () => {
         task: 'post_3', outcome: 'completed', notes: 'Cliente confirmó instalación y funcionamiento.',
         confirmed: true, contactResult: channel === 'call' ? 'answered' : 'sms_replied',
         partStatus: 'installed_ok', communication: { channel, warrantyWarningGiven: false },
-      }, '2026-11-05')).toThrow(channel === 'call' ? /audio/ : /captura/);
+      }, '2026-11-05')).not.toThrow();
     }
+  });
+  it('keeps written-only post-delivery retries on the next business day and enforces response rules', () => {
+    const delivered = { ...order, status: 'entregado' as const, deliveredAt: '2026-11-01T16:00:00Z' };
+    const events = ['ack', 'prepare', 'delivery'].map(task => event(task as WorkflowEvent['task']));
+    for (const channel of ['call', 'sms', 'whatsapp'] as const) {
+      const contactResult: FollowupCallResult = channel === 'call' ? 'no_answer' : 'sms_no_reply';
+      const retry = {
+        task: 'post_3' as const, outcome: 'no_response' as const, notes: 'Contacté al cliente sin respuesta',
+        nextAction: 'Reintentar contactar', nextDueDate: '2026-11-06', contactResult, partStatus: null,
+        communication: { channel, warrantyWarningGiven: false },
+      };
+      expect(() => validateWorkflowAction(delivered, events, retry, '2026-11-05')).not.toThrow();
+      expect(() => validateWorkflowAction(delivered, events, { ...retry, nextDueDate: '2026-11-07' }, '2026-11-05')).toThrow(/hábil/);
+      expect(() => validateWorkflowAction(delivered, events, { ...retry, partStatus: 'installed_ok' }, '2026-11-05')).toThrow(/estado/);
+      expect(() => validateWorkflowAction(delivered, events, { ...retry, communication: { ...retry.communication, warrantyWarningGiven: true } }, '2026-11-05')).toThrow(/advertencia/);
+    }
+    expect(() => validateWorkflowAction(delivered, events, {
+      task: 'post_3', outcome: 'completed', notes: 'Cliente confirmó recepción e instalación pendiente',
+      confirmed: true, contactResult: 'answered', partStatus: 'not_installed',
+      communication: { channel: 'call', warrantyWarningGiven: true },
+    }, '2026-11-05')).toThrow(/instalación/i);
+    expect(() => validateWorkflowAction(delivered, events, {
+      task: 'post_3', outcome: 'completed', notes: 'Cliente confirmó recepción e instalación pendiente',
+      confirmed: true, contactResult: 'answered', partStatus: 'not_installed', scheduledAt: '2026-11-06T17:00:00Z',
+      communication: { channel: 'call', warrantyWarningGiven: true },
+    }, '2026-11-05')).not.toThrow();
+    expect(() => validateWorkflowAction(delivered, events, {
+      task: 'post_3', outcome: 'completed', notes: 'Cliente confirmó recepción e instalación pendiente',
+      confirmed: true, contactResult: 'answered', partStatus: 'not_installed', scheduledAt: '2026-11-06T17:00:00Z',
+      communication: { channel: 'call', warrantyWarningGiven: false },
+    }, '2026-11-05')).toThrow(/garantía/);
+    expect(() => validateWorkflowAction(delivered, events, {
+      task: 'post_3', outcome: 'completed', notes: 'Cliente confirmó instalación',
+      confirmed: true, contactResult: 'answered', partStatus: null,
+      communication: { channel: 'whatsapp', warrantyWarningGiven: false },
+    }, '2026-11-05')).toThrow(/canal|estado/);
+  });
+  it('keeps pending appointments in Preparation until confirmed', () => {
+    const pendingPreparation = preparationSchema.parse({
+      ...preparation, appointmentStatus: 'pending_confirmation', appointmentDate: '2026-11-10', appointmentTime: '10:30',
+    });
+    const events = [event('ack'), event('prepare', { preparation: pendingPreparation })];
+    expect(completedWorkflowStages(events)).not.toContain('prepare');
+    expect(workflowTasks(order, events, '2026-11-05')[0]).toMatchObject({ task: 'prepare' });
+    const confirmedPreparation = preparationSchema.parse({
+      ...preparation, appointmentStatus: 'confirmed', appointmentDate: '2026-11-10', appointmentTime: '10:30',
+    });
+    const confirmedEvents = [event('ack'), event('prepare', { preparation: confirmedPreparation })];
+    expect(completedWorkflowStages(confirmedEvents)).toContain('prepare');
+    expect(workflowTasks(order, confirmedEvents, '2026-11-05')[0]).toMatchObject({ task: 'delivery' });
   });
   it('covers October 21 inclusive, not earlier history', () => {
     expect(workflowRequired(order.createdAt)).toBe(true);

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { type PreparationDraft } from '../utils/orderPreparation';
 import { workflowDate } from '../utils/orderWorkflow';
+import { businessDate, formatTimeEt } from '../utils/businessCalendar';
 import { OrderImageFields } from './OrderDeliveryFields';
 
 export const PreparationFields: React.FC<{
@@ -14,7 +15,7 @@ export const PreparationFields: React.FC<{
   const [uploading, setUploading] = useState(false);
   const update = (patch: Partial<PreparationDraft>) => onChange({ ...value, ...patch });
 
-  const todayStr = workflowDate(new Date());
+  const todayStr = businessDate(new Date());
   const tomorrow = new Date();
   tomorrow.setDate(tomorrow.getDate() + 1);
   const tomorrowStr = workflowDate(tomorrow);
@@ -24,7 +25,7 @@ export const PreparationFields: React.FC<{
   const inTwoDaysStr = workflowDate(inTwoDays);
 
   const setQuickDate = (d: string) => {
-    update({ dateFrom: d, dateTo: d });
+    update({ appointmentDate: d, dateFrom: d, dateTo: d });
   };
 
   return (
@@ -127,6 +128,7 @@ export const PreparationFields: React.FC<{
               onClick={() => {
                 update({
                   channel: 'call',
+                  appointmentStatus: value.appointmentStatus || 'confirmed',
                   screenshots: [],
                   failedCall: false,
                   failedCallNotes: '',
@@ -158,6 +160,7 @@ export const PreparationFields: React.FC<{
               onClick={() => {
                 update({
                   channel: 'sms',
+                  appointmentStatus: value.appointmentStatus || 'confirmed',
                   failedCall: true,
                   failedCallNotes: 'Llamada no contestada, se envió mensaje de texto',
                   customerConfirmed: false,
@@ -191,6 +194,9 @@ export const PreparationFields: React.FC<{
                     channel: 'in_person',
                     deliveryType: 'retiro_tienda',
                     address: '',
+                    appointmentStatus: undefined,
+                    appointmentDate: '',
+                    appointmentTime: '',
                     dateFrom: todayStr,
                     dateTo: todayStr,
                     screenshots: [],
@@ -443,69 +449,119 @@ export const PreparationFields: React.FC<{
               </select>
             </div>
 
-            {/* 7. Appointment Dates (Quick Presets + Date Inputs) */}
+            {/* 7. Appointment status: confirmed with date/time or pending confirmation */}
             <div className="p-4 sm:p-5 rounded-2xl bg-slate-900/70 border border-slate-700/80 space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div>
-                  <label className="text-xs sm:text-sm font-semibold uppercase tracking-wider text-slate-200 flex items-center gap-2">
-                    <span aria-hidden="true" className="material-symbols-outlined text-amber-400 text-base">event</span>
-                    Fecha de Cita Acordada con el Cliente
-                  </label>
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    Para un día exacto usa la misma fecha en ambos campos; para días tentativos indica el inicio y fin del rango.
+              <div>
+                <label className="text-xs sm:text-sm font-semibold uppercase tracking-wider text-slate-200 flex items-center gap-2">
+                  <span aria-hidden="true" className="material-symbols-outlined text-amber-400 text-base">event</span>
+                  Cita de entrega con el cliente
+                </label>
+                <p className="text-xs text-slate-400 mt-1">
+                  Horario de Carolina del Norte (Eastern). Si el cliente aún no confirma día u hora, guarda el avance como pendiente.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3" role="group" aria-label="Estado de la cita">
+                <button
+                  type="button"
+                  onClick={() => update({ appointmentStatus: 'confirmed' })}
+                  aria-pressed={value.appointmentStatus !== 'pending_confirmation'}
+                  className={`p-3.5 rounded-xl border text-left transition-all flex items-start gap-3 ${
+                    value.appointmentStatus !== 'pending_confirmation'
+                      ? 'bg-emerald-500/15 border-emerald-500 text-white ring-1 ring-emerald-500/40'
+                      : 'bg-slate-900/60 border-slate-700 text-slate-300 hover:border-slate-600'
+                  }`}
+                >
+                  <span aria-hidden="true" className="material-symbols-outlined text-xl text-emerald-400">event_available</span>
+                  <span>
+                    <span className="block text-sm font-bold">Cita confirmada</span>
+                    <span className="block text-xs text-slate-400 mt-0.5">Fecha específica y hora estimada acordadas con el cliente.</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => update({ appointmentStatus: 'pending_confirmation' })}
+                  aria-pressed={value.appointmentStatus === 'pending_confirmation'}
+                  className={`p-3.5 rounded-xl border text-left transition-all flex items-start gap-3 ${
+                    value.appointmentStatus === 'pending_confirmation'
+                      ? 'bg-amber-500/15 border-amber-500 text-white ring-1 ring-amber-500/40'
+                      : 'bg-slate-900/60 border-slate-700 text-slate-300 hover:border-slate-600'
+                  }`}
+                >
+                  <span aria-hidden="true" className="material-symbols-outlined text-xl text-amber-400">pending_actions</span>
+                  <span>
+                    <span className="block text-sm font-bold">En espera de confirmación</span>
+                    <span className="block text-xs text-slate-400 mt-0.5">El cliente no dio día u hora. Se guarda el avance sin avanzar el estado.</span>
+                  </span>
+                </button>
+              </div>
+
+              {value.appointmentStatus === 'pending_confirmation' ? (
+                <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 space-y-3">
+                  <p className="text-xs text-amber-200">
+                    La orden quedará como <strong>En espera de confirmación de fecha y hora</strong> y no aparecerá en el calendario ni generará aviso automático hasta completar ambos datos.
                   </p>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-medium text-slate-300" htmlFor="appointment-date-pending">Fecha tentativa (opcional)</label>
+                      <input
+                        id="appointment-date-pending"
+                        type="date"
+                        min={todayStr}
+                        value={value.appointmentDate || ''}
+                        onChange={event => update({ appointmentDate: event.target.value, dateFrom: event.target.value, dateTo: event.target.value })}
+                        className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-medium text-slate-300" htmlFor="appointment-time-pending">Hora tentativa (opcional)</label>
+                      <input
+                        id="appointment-time-pending"
+                        type="time"
+                        value={value.appointmentTime || ''}
+                        onChange={event => update({ appointmentTime: event.target.value })}
+                        className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                      />
+                    </div>
+                  </div>
                 </div>
-
-                {/* Quick Presets */}
-                <div className="flex items-center gap-1.5 self-start sm:self-auto">
-                  <button
-                    type="button"
-                    onClick={() => setQuickDate(todayStr)}
-                    className="px-2.5 py-1 text-xs rounded-lg font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 transition-colors"
-                  >
-                    Hoy
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setQuickDate(tomorrowStr)}
-                    className="px-2.5 py-1 text-xs rounded-lg font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 transition-colors"
-                  >
-                    Mañana
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setQuickDate(inTwoDaysStr)}
-                    className="px-2.5 py-1 text-xs rounded-lg font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 transition-colors"
-                  >
-                    En 2 días
-                  </button>
+              ) : (
+                <div className="space-y-3">
+                  <div className="flex items-center gap-1.5">
+                    <button type="button" onClick={() => setQuickDate(todayStr)} className="px-2.5 py-1 text-xs rounded-lg font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 transition-colors">Hoy</button>
+                    <button type="button" onClick={() => setQuickDate(tomorrowStr)} className="px-2.5 py-1 text-xs rounded-lg font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 transition-colors">Mañana</button>
+                    <button type="button" onClick={() => setQuickDate(inTwoDaysStr)} className="px-2.5 py-1 text-xs rounded-lg font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 transition-colors">En 2 días</button>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-medium text-slate-300" htmlFor="appointment-date-confirmed">Fecha específica de la cita</label>
+                      <input
+                        id="appointment-date-confirmed"
+                        required
+                        type="date"
+                        min={todayStr}
+                        value={value.appointmentDate || ''}
+                        onChange={event => update({ appointmentDate: event.target.value, dateFrom: event.target.value, dateTo: event.target.value })}
+                        className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-primary-500"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-medium text-slate-300" htmlFor="appointment-time-confirmed">Hora estimada (hora de Carolina del Norte)</label>
+                      <input
+                        id="appointment-time-confirmed"
+                        required
+                        type="time"
+                        value={value.appointmentTime || ''}
+                        onChange={event => update({ appointmentTime: event.target.value })}
+                        className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-primary-500"
+                      />
+                      {value.appointmentTime && (
+                        <p className="text-[11px] text-slate-400">Hora mostrada: {formatTimeEt(value.appointmentTime)} (ET)</p>
+                      )}
+                    </div>
+                  </div>
                 </div>
-              </div>
-
-              <div className="grid gap-3 sm:grid-cols-2 pt-1">
-                <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-slate-300">Fecha acordada desde</label>
-                  <input
-                    required
-                    type="date"
-                    min={todayStr}
-                    value={value.dateFrom}
-                    onChange={event => update({ dateFrom: event.target.value })}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-primary-500"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-slate-300">Fecha acordada hasta</label>
-                  <input
-                    required
-                    type="date"
-                    min={value.dateFrom || todayStr}
-                    value={value.dateTo}
-                    onChange={event => update({ dateTo: event.target.value })}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-primary-500"
-                  />
-                </div>
-              </div>
+              )}
             </div>
           </>
         )}

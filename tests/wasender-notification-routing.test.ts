@@ -14,11 +14,12 @@ import {
   formatOrdenCanceladaMessage,
   formatSolicitudReembolsoMessage,
   formatCambioEstatusMessage,
+  formatEntregaProgramadaMessage,
 } from '../src/integrations/wasender/notificationTemplates';
 import { resolveRecipientsForEvent, seedMissingNotificationChannels } from '../src/integrations/wasender/notificationService';
 
 describe('Wasender WhatsApp Notification Routing Rules', () => {
-  it('should define all 11 business channels with correct defaults', () => {
+  it('should define all 12 business channels with correct defaults', () => {
     const keys = DEFAULT_NOTIFICATION_CHANNELS.map((ch) => ch.key);
     expect(keys).toContain('NUEVA_VENTA');
     expect(keys).toContain('BUSQUEDA_SUBASTAS');
@@ -31,7 +32,18 @@ describe('Wasender WhatsApp Notification Routing Rules', () => {
     expect(keys).toContain('CAMBIO_ESTATUS');
     expect(keys).toContain('ALERTA_SEGURIDAD');
     expect(keys).toContain('PATIO_COMPATIBILIDAD');
-    expect(DEFAULT_NOTIFICATION_CHANNELS.length).toBe(11);
+    expect(keys).toContain('ENTREGA_PROGRAMADA');
+    expect(DEFAULT_NOTIFICATION_CHANNELS.length).toBe(12);
+  });
+
+  it('defines ENTREGA_PROGRAMADA as configurable multicast with superadmin enabled and configurable channel', () => {
+    const channel = DEFAULT_NOTIFICATION_CHANNELS.find((ch) => ch.key === 'ENTREGA_PROGRAMADA');
+    expect(channel?.name).toBe('Aviso de entrega programada');
+    expect(channel?.targetType).toBe('configurable_multicast');
+    expect(channel?.superadminEnabled).toBe(true);
+    expect(channel?.isEnabled).toBe(true);
+    expect(channel?.operatorIds).toEqual([]);
+    expect(channel?.externalContactIds).toEqual([]);
   });
 
   it('should enforce superadmin_only target type for security-critical channels', () => {
@@ -246,6 +258,57 @@ describe('Wasender WhatsApp Notification Routing Rules', () => {
     expect(estatus).toContain('Favio Andrade');
   });
 
+  it('formats ENTREGA_PROGRAMADA messages for yard pickup, home delivery and corrections', () => {
+    const retiro = formatEntregaProgramadaMessage({
+      orderCode: '#ORD-1234',
+      customerName: 'Nombre del cliente',
+      mainPart: 'Transmission',
+      vehicleYear: 2016,
+      vehicleMake: 'NISSAN',
+      vehicleModel: 'Sentra',
+      modality: 'retiro_tienda',
+      date: '2026-06-15',
+      time: '10:30',
+      advisorName: 'Favio Andrade',
+    });
+    expect(retiro).toContain('Radar · Recogida programada hoy');
+    expect(retiro).toContain('Orden: ORD-1234');
+    expect(retiro).toContain('Cliente: Nombre del cliente');
+    expect(retiro).toContain('Transmission · 2016 NISSAN Sentra');
+    expect(retiro).toContain('Modalidad: Recogida en yarda');
+    expect(retiro).toContain('10:30 a. m.');
+    expect(retiro).toContain('Carolina del Norte');
+    expect(retiro).toContain('Asesor: Favio Andrade');
+    expect(retiro).toContain('El cliente de esta orden irá a recoger la pieza hoy.');
+
+    const envio = formatEntregaProgramadaMessage({
+      orderCode: 'ORD-5678',
+      customerName: 'Taller Central',
+      mainPart: 'Engine',
+      modality: 'envio_domicilio',
+      date: '2026-06-15',
+      time: '14:00',
+      advisorName: 'Ana Ruiz',
+    });
+    expect(envio).toContain('Radar · Entrega programada hoy');
+    expect(envio).toContain('Modalidad: Envío / delivery');
+    expect(envio).toContain('2:00 p. m.');
+    expect(envio).toContain('La entrega de esta orden está programada para hoy.');
+
+    const correccion = formatEntregaProgramadaMessage({
+      orderCode: 'ORD-5678',
+      customerName: 'Taller Central',
+      modality: 'retiro_tienda',
+      date: '2026-06-15',
+      time: '16:00',
+      advisorName: 'Ana Ruiz',
+      correction: true,
+    });
+    expect(correccion).toContain('Radar · Corrección de entrega programada');
+    expect(correccion).toContain('4:00 p. m.');
+    expect(correccion).toContain('actualizada');
+  });
+
   it('strictly isolates RESPALDO_AUTOMATICO exclusively to Super Admin phone (+584127307933)', async () => {
     const mockPool: any = {
       query: async (sql: string) => {
@@ -442,5 +505,73 @@ describe('Wasender WhatsApp Notification Routing Rules', () => {
     const result = await resolveRecipientsForEvent(mockPool, 'PATIO_COMPATIBILIDAD');
     expect(result.allowed).toBe(true);
     expect(result.recipients.map((r) => r.phone)).toEqual(['+584127307933']);
+  });
+
+  it('routes ENTREGA_PROGRAMADA to admins with phone, selected operators and configured external contacts without duplicates', async () => {
+    const mockPool: any = {
+      query: async (sql: string) => {
+        if (sql.includes('SELECT * FROM whatsapp_notification_settings WHERE channel_key = ?')) {
+          return [[{
+            channel_key: 'ENTREGA_PROGRAMADA',
+            channel_name: 'Aviso de entrega programada',
+            is_enabled: 1,
+            target_type: 'configurable_multicast',
+            superadmin_enabled: 1,
+            operator_ids: '[3]',
+            external_contact_ids: '[9]',
+          }]];
+        }
+        if (sql.includes("FROM users WHERE role = 'admin'")) {
+          return [[
+            { id: 1, name: 'System Admin', phone: '+584127307933', role: 'admin' },
+            { id: 2, name: 'Admin Sin Telefono', phone: '', role: 'admin' },
+          ]];
+        }
+        if (sql.includes('FROM users WHERE id IN (?)')) {
+          return [[{ id: 3, name: 'Alejandro Palacios', phone: '+19146441995', role: 'operador' }]];
+        }
+        if (sql.includes('FROM whatsapp_external_contacts')) {
+          return [[
+            { id: 9, name: 'Yarda NC', phone: '+19105550100', label: 'Yarda', is_active: 1, subscribed_channels: '[]' },
+            { id: 10, name: 'No Configurado', phone: '+19105550101', label: 'Otro', is_active: 1, subscribed_channels: '[]' },
+          ]];
+        }
+        return [[]];
+      },
+    };
+
+    const result = await resolveRecipientsForEvent(mockPool, 'ENTREGA_PROGRAMADA');
+    expect(result.allowed).toBe(true);
+    const phones = result.recipients.map((r) => r.phone);
+    expect(phones).toEqual(expect.arrayContaining(['+584127307933', '+19146441995', '+19105550100']));
+    expect(phones).not.toContain('+19105550101');
+    expect(result.recipients.length).toBe(3);
+  });
+
+  it('skips ENTREGA_PROGRAMADA without hardcoded phone fallback when no configured recipients have a phone', async () => {
+    const mockPool: any = {
+      query: async (sql: string) => {
+        if (sql.includes('SELECT * FROM whatsapp_notification_settings WHERE channel_key = ?')) {
+          return [[{
+            channel_key: 'ENTREGA_PROGRAMADA',
+            channel_name: 'Aviso de entrega programada',
+            is_enabled: 1,
+            target_type: 'configurable_multicast',
+            superadmin_enabled: 0,
+            operator_ids: '[]',
+            external_contact_ids: '[9]',
+          }]];
+        }
+        if (sql.includes('FROM whatsapp_external_contacts')) {
+          return [[{ id: 9, name: 'Yarda sin telefono', phone: null, label: 'Yarda', is_active: 1, subscribed_channels: '[]' }]];
+        }
+        return [[]];
+      },
+    };
+
+    const result = await resolveRecipientsForEvent(mockPool, 'ENTREGA_PROGRAMADA');
+    expect(result.allowed).toBe(false);
+    expect(result.recipients).toEqual([]);
+    expect(result.skippedReason).toContain('Sin destinatarios configurados');
   });
 });

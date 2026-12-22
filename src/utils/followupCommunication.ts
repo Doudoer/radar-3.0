@@ -27,21 +27,32 @@ export function validateCommunication(communication: FollowupCommunication, resu
     if (outcome === 'completed') return 'Necesitas una respuesta real del cliente para completar el objetivo.';
   } else {
     if (outcome === 'no_response') return 'La respuesta del cliente contradice una gestión sin respuesta.';
-    if (communication.channel === 'call') {
-      if (communication.audioUnavailable) {
-        if (!communication.screenshots?.length) return 'Adjunta un screenshot de la llamada con el cliente cuando no es posible subir el audio.';
-      } else if (!communication.audio?.length) {
-        return 'Adjunta el audio de la llamada para demostrar el contacto con el cliente.';
-      }
-    }
-    if (communication.channel !== 'call' && !communication.screenshots?.length) return 'Adjunta la captura de la conversación para demostrar el contacto con el cliente.';
     if (!part) return 'Registra el estado de la pieza confirmado por el cliente.';
     if (part === 'not_installed' && !communication.warrantyWarningGiven) return 'Confirma que advertiste al cliente que la garantía continúa corriendo.';
   }
   return null;
 }
-const storedSchema = z.object({ format: z.literal('followup-contact-v1'), reference: z.string(), communication: communicationSchema }).strict();
-export function decodeCommunicationEvidence(evidence: string) {
+export type StoredFollowupCommunication = {
+  format: 'followup-contact-v1' | 'followup-contact-v2';
+  reference: string;
+  communication: FollowupCommunication;
+};
+const storedSchema = z.object({
+  format: z.enum(['followup-contact-v1', 'followup-contact-v2']),
+  reference: z.string(),
+  communication: communicationSchema,
+}).strict();
+export function isWrittenOnlyCommunication(communication: FollowupCommunication) {
+  return !communication.audioUnavailable && !communication.audio?.length && !communication.screenshots?.length;
+}
+export function encodeCommunicationEvidence(reference: string, communication: FollowupCommunication): string {
+  return JSON.stringify({
+    format: isWrittenOnlyCommunication(communication) ? 'followup-contact-v2' : 'followup-contact-v1',
+    reference,
+    communication,
+  } satisfies StoredFollowupCommunication);
+}
+export function decodeCommunicationEvidence(evidence: string): StoredFollowupCommunication | null {
   if (!evidence.startsWith('{')) return null;
   let value: unknown;
   try { value = JSON.parse(evidence); } catch { return null; }

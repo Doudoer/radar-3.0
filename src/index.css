@@ -618,11 +618,11 @@ html.light [class*="bg-[#f59e0b]/10"] {
   font-weight: 700 !important;
 }
 
-html.light [class*="bg-amber-500/"] span,
-html.light [class*="bg-amber-500/"] strong,
-html.light [class*="bg-amber-500/"] label,
-html.light [class*="bg-amber-400/"] span,
-html.light [class*="bg-amber-400/"] strong {
+html.light [class*="bg-amber-500/"] span:not([class*="bg-"]),
+html.light [class*="bg-amber-500/"] strong:not([class*="bg-"]),
+html.light [class*="bg-amber-500/"] label:not([class*="bg-"]),
+html.light [class*="bg-amber-400/"] span:not([class*="bg-"]),
+html.light [class*="bg-amber-400/"] strong:not([class*="bg-"]) {
   color: #92400e !important;
 }
 

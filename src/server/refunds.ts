@@ -29,6 +29,8 @@ export const mapRefundRow = (row: Record<string, any>) => ({
   createdAt: row.created_at,
   completedAt: row.completed_at || undefined,
   completedBy: row.completed_by || undefined,
+  advisorName: row.advisor_name || null,
+  requestedByName: row.requested_by_name || null,
 });
 
 export const handleRefundsListRequest = async (
@@ -42,16 +44,23 @@ export const handleRefundsListRequest = async (
     sendJson(response, 401, { message: 'Autenticación requerida' });
     return true;
   }
-  if (!requireRole(response, claims, 'admin', 'operator')) return true;
+  if (!requireRole(response, claims, 'admin', 'operator', 'marketing')) return true;
+  const role = String(claims.role || '');
+  const userId = Number(claims.sub || 0);
+  const scoped = role === 'operator';
   const [rows] = await pool.query<RowDataPacket[]>(`
     SELECT r.*, o.order_code, o.brand, o.model, o.year, o.product_type,
-           c.first_name, c.last_name, c.phone AS customer_phone
+           c.first_name, c.last_name, c.phone AS customer_phone,
+           owner.name AS advisor_name, requester.name AS requested_by_name
     FROM refund_requests r
     LEFT JOIN orders o ON o.id = r.order_id
     LEFT JOIN customers c ON c.id = o.customer_id
+    LEFT JOIN users owner ON owner.id = o.user_id
+    LEFT JOIN users requester ON requester.id = r.requested_by
     WHERE r.deleted_at IS NULL AND (o.id IS NULL OR o.deleted_at IS NULL)
+      ${scoped ? 'AND (r.requested_by = ? OR o.user_id = ?)' : ''}
     ORDER BY r.created_at DESC
-  `);
+  `, scoped ? [userId, userId] : []);
   sendJson(response, 200, rows.map(mapRefundRow));
   return true;
 };

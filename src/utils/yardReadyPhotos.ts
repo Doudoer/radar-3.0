@@ -16,7 +16,13 @@ export const buildYardReadyPhotosSchema = (label = 'pieza lista') => z
   .max(YARD_READY_PHOTOS_MAX, `Puedes subir como máximo ${YARD_READY_PHOTOS_MAX} fotos de la ${label}.`)
   .refine((photos) => new Set(photos).size === photos.length, 'No repitas la misma foto.');
 
+export const buildOptionalYardReadyPhotosSchema = (label = 'pieza lista') => z
+  .array(yardReadyPhotoSchema)
+  .max(YARD_READY_PHOTOS_MAX, `Puedes subir como máximo ${YARD_READY_PHOTOS_MAX} fotos de la ${label}.`)
+  .refine((photos) => new Set(photos).size === photos.length, 'No repitas la misma foto.');
+
 export const yardReadyPhotosSchema = buildYardReadyPhotosSchema();
+export const yardReadyOwnerOverridePhotosSchema = buildOptionalYardReadyPhotosSchema();
 export const claimReadyPhotosSchema = buildYardReadyPhotosSchema('pieza de cambio');
 
 export const parseYardReadyPhotoList = (value: unknown): string[] => {

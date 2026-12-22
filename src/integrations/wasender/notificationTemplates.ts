@@ -1,3 +1,5 @@
+import { formatDateEt, formatTimeEt } from '../../utils/businessCalendar';
+
 export interface NuevaVentaTemplateData {
   orderCode: string;
   customerName: string;
@@ -334,6 +336,73 @@ export function formatCambioEstatusMessage(data: CambioEstatusTemplateData): str
 👨‍💼 *Asesor Asignado:* ${advisor}
 
 _La pieza se encuentra lista. Por favor coordinar la entrega o despacho con el cliente._`;
+}
+
+export interface EntregaProgramadaTemplateData {
+  orderCode: string;
+  customerName: string;
+  mainPart?: string | null;
+  vehicleYear?: string | number | null;
+  vehicleMake?: string | null;
+  vehicleModel?: string | null;
+  modality: 'retiro_tienda' | 'envio_domicilio' | string;
+  date?: string | null;
+  time?: string | null;
+  advisorName?: string | null;
+  correction?: boolean;
+  pendingConfirmation?: boolean;
+}
+
+/**
+ * Aviso operativo del día de la entrega (8:00 a. m. hora de Carolina del Norte).
+ * No incluye teléfonos, correos, direcciones ni información financiera del cliente.
+ */
+export function formatEntregaProgramadaMessage(data: EntregaProgramadaTemplateData): string {
+  const cleanOrderCode = (data.orderCode || 'ORD-000000').replace(/^#+/, '');
+  const isDelivery = data.modality === 'envio_domicilio';
+  const modalityLabel = isDelivery ? 'Envío / delivery' : 'Recogida en yarda';
+  const vehicle = [data.vehicleYear, data.vehicleMake, data.vehicleModel].filter(Boolean).join(' ');
+  const piece = [data.mainPart || 'Pieza', vehicle].filter(Boolean).join(' · ');
+  const timeText = formatTimeEt(data.time);
+  const dateText = formatDateEt(data.date);
+  const advisor = data.advisorName || 'Sin asignar';
+  const pendingConfirmation = Boolean(data.pendingConfirmation);
+
+  let title: string;
+  if (data.correction) {
+    title = pendingConfirmation
+      ? 'Radar · Corrección de cita de entrega (pendiente de confirmación)'
+      : 'Radar · Corrección de entrega programada';
+  } else {
+    title = isDelivery ? 'Radar · Entrega programada hoy' : 'Radar · Recogida programada hoy';
+  }
+
+  const lines: string[] = [
+    title,
+    `Orden: ${cleanOrderCode}`,
+    `Cliente: ${data.customerName || 'Cliente'}`,
+    `Pieza: ${piece || 'Pieza'}`,
+    `Modalidad: ${modalityLabel}`,
+  ];
+  if (dateText) lines.push(`Fecha: ${dateText} (Carolina del Norte)`);
+  if (timeText) {
+    lines.push(`Hora estimada: ${timeText} (Carolina del Norte)`);
+  } else if (!pendingConfirmation) {
+    lines.push('Hora estimada: por confirmar (Carolina del Norte)');
+  }
+  lines.push(`Asesor: ${advisor}`);
+
+  if (pendingConfirmation) {
+    lines.push('La cita quedó en espera de confirmación de fecha y hora.');
+  } else if (data.correction) {
+    lines.push('La cita de entrega fue actualizada con la fecha y hora indicadas.');
+  } else if (isDelivery) {
+    lines.push('La entrega de esta orden está programada para hoy.');
+  } else {
+    lines.push('El cliente de esta orden irá a recoger la pieza hoy.');
+  }
+
+  return lines.join('\n');
 }
 
 export interface Otp2FATemplateData {

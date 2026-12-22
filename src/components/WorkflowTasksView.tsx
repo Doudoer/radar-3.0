@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { WorkflowActionForm, WorkflowFilesGallery, workflowResponse, type WorkflowDetail } from './OrderWorkflowPanel';
-import { workflowTaskAssignee, type WorkflowTask } from '../utils/orderWorkflow';
+import { isAllowedTodayTask, workflowTaskAssignee, type WorkflowTask } from '../utils/orderWorkflow';
 import { formatYardReadyElapsed, yardReadyAgeMinutes } from '../utils/yardAlerts';
 import { apiFetch } from '../services/apiFetch';
-import type { Order } from '../types';
+import type { Order, PendingFollowupItem } from '../types';
 
 export interface WorkflowQueue {
   followupAdvisors?: { id: number; name: string }[];
@@ -115,13 +115,6 @@ const categories = {
   post_delivery: { label: 'Seguimiento Post-Entrega', icon: 'support_agent', color: 'emerald' },
 } as const;
 
-const isAllowedTodayTask = (task: WorkflowTask): boolean =>
-  task.task.startsWith('post_')
-  || Boolean(task.order.yardPieceReady)
-  || task.order.status === 'listo_retiro'
-  || task.order.status === 'listo_despacho'
-  || task.task === 'incident';
-
 const getTaskCategory = (task: WorkflowTask): keyof typeof categories => {
   if (task.task === 'incident') return 'incident';
   if (task.task.startsWith('post_')) return 'post_delivery';
@@ -148,6 +141,52 @@ const getInitials = (name: string): string => {
   return name.slice(0, 2).toUpperCase();
 };
 
+const resultLabels: Record<string, string> = {
+  completed: 'Completado',
+  no_response: 'Sin respuesta',
+  blocked: 'Bloqueado',
+  reopened: 'Reabierto',
+  answered: 'Contestó',
+  no_answer: 'No contestó',
+  busy: 'Ocupado',
+  wrong_number: 'Número incorrecto',
+  sms_sent: 'SMS enviado',
+  sms_replied: 'SMS respondido',
+  sms_no_reply: 'SMS sin respuesta',
+  not_installed: 'No instalada',
+  in_process: 'En proceso',
+  installed_ok: 'Instalada y funcionando',
+  has_issues: 'Con problemas',
+  defect_claim: 'Reclamo por defecto',
+};
+const resultLabel = (value?: string | null) => (value ? resultLabels[value] || value : 'Registrado');
+const pbxStatusLabel = (value?: string | null) => {
+  const raw = String(value || '').toLowerCase();
+  if (['answered', 'completed', 'connected'].includes(raw)) return 'contestada';
+  if (['no_answer', 'no answer', 'unanswered'].includes(raw)) return 'no contestada';
+  if (raw === 'busy') return 'ocupada';
+  if (['failed', 'canceled', 'cancelled'].includes(raw)) return raw.startsWith('cancel') ? 'cancelada' : 'fallida';
+  if (['missed', 'missed_call'].includes(raw)) return 'perdida';
+  return raw.replace(/_/g, ' ') || 'sin estado';
+};
+const pbxDurationLabel = (seconds?: number) => {
+  const total = Math.max(0, Number(seconds || 0));
+  const minutes = Math.floor(total / 60);
+  const rest = total % 60;
+  if (minutes === 0) return `${rest} s`;
+  return `${minutes} min ${String(rest).padStart(2, '0')} s`;
+};
+const queueDateTimeLabel = (value?: string | null, todayStr?: string) => {
+  if (!value) return 'Sin fecha';
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return 'Sin fecha';
+  const dayKey = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
+  const today = todayStr || new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  const yesterday = new Date(Date.parse(`${today}T12:00:00Z`) - 86400000).toISOString().slice(0, 10);
+  const dayLabel = dayKey === today ? 'hoy' : dayKey === yesterday ? 'ayer' : new Intl.DateTimeFormat('es-VE', { timeZone: 'America/New_York', day: '2-digit', month: 'short' }).format(date);
+  const timeLabel = new Intl.DateTimeFormat('es-VE', { timeZone: 'America/New_York', hour: 'numeric', minute: '2-digit', hour12: true }).format(date);
+  return `${dayLabel} ${timeLabel}`;
+};
 const formatDueDate = (dueDate: string, todayStr?: string) => {
   const today = todayStr || new Date().toISOString().slice(0, 10);
   if (dueDate === today) {
@@ -164,8 +203,8 @@ export const WorkflowTasksView: React.FC<{
   onSelectOrder: (id: string) => void;
   onNavigateIncident: (screen: 'reclamos' | 'reembolsos') => void;
   userRole: string;
-  onLegacyFollowups?: () => void;
-}> = ({ orders = [], onSelectOrder, onNavigateIncident, userRole, onLegacyFollowups }) => {
+  legacyFollowups?: PendingFollowupItem[];
+}> = ({ orders = [], onSelectOrder, onNavigateIncident, userRole, legacyFollowups = [] }) => {
   const [queue, setQueue] = useState<WorkflowQueue | null>(null);
   const [error, setError] = useState('');
   const [filter, setFilter] = useState<keyof typeof buckets>('all');
@@ -247,8 +286,10 @@ export const WorkflowTasksView: React.FC<{
     const matchesBucket =
       filter === 'all' || (filter === 'overdue' ? task.overdue && task.bucket !== 'blocked' : task.bucket === filter);
     const matchesCategory = categoryFilter === 'all' || getTaskCategory(task) === categoryFilter;
+    const assigneeId = workflowTaskAssignee(task.order, task.task).userId;
     const matchesOperator =
-      operator === 'all' || String(workflowTaskAssignee(task.order, task.task).userId) === operator;
+      operator === 'all'
+      || (operator === 'unassigned' ? assigneeId === null : String(assigneeId) === operator);
     return matchesBucket && matchesCategory && matchesOperator;
   });
 
@@ -259,7 +300,7 @@ export const WorkflowTasksView: React.FC<{
         <div className="flex items-center gap-3.5">
           <div className="relative w-12 h-12 rounded-2xl bg-cyan-500/15 border border-cyan-500/35 text-cyan-400 flex items-center justify-center shrink-0">
             <span aria-hidden="true" className="material-symbols-outlined text-[26px]">task_alt</span>
-            <span className="absolute -bottom-1 -right-1 w-3.5 h-3.5 rounded-full bg-emerald-400 animate-pulse" />
+            <span className="absolute -bottom-1 -right-1 w-3.5 h-3.5 rounded-full bg-emerald-400" />
           </div>
           <div>
             <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-bold text-emerald-500">
@@ -282,17 +323,6 @@ export const WorkflowTasksView: React.FC<{
             <span aria-hidden="true" className="material-symbols-outlined text-[16px]">sync</span>
             <span>Actualizar tareas</span>
           </button>
-          {onLegacyFollowups && (
-            <button
-              type="button"
-              onClick={onLegacyFollowups}
-              className="cyber-btn-secondary px-3.5 py-2 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-              title="Abrir panel de seguimiento histórico"
-            >
-              <span aria-hidden="true" className="material-symbols-outlined text-[16px]">history</span>
-              <span>Seguimiento histórico</span>
-            </button>
-          )}
         </div>
       </div>
 
@@ -301,6 +331,45 @@ export const WorkflowTasksView: React.FC<{
           <span aria-hidden="true" className="material-symbols-outlined text-base">error</span>
           <span>{error}</span>
         </div>
+      )}
+
+      {legacyFollowups.length > 0 && (
+        <section className="rounded-2xl border border-amber-500/35 bg-amber-500/5 p-4 space-y-3" aria-label="Pendientes de seguimiento heredado">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-black text-[var(--text-primary)] flex items-center gap-1.5">
+                <span aria-hidden="true" className="material-symbols-outlined text-[18px] text-amber-500">history</span>
+                <span>Pendientes heredados ({legacyFollowups.length})</span>
+              </h2>
+              <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                Órdenes anteriores al flujo nuevo. Solo lectura aquí; abre la orden para documentar la conversación en su historial.
+              </p>
+            </div>
+          </div>
+          <ul className="grid grid-cols-1 gap-2 md:grid-cols-2">
+            {legacyFollowups.map((item) => (
+              <li key={item.orderId} className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-card)] p-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-xs font-black text-[var(--text-primary)]">{item.orderCode} · {item.customerName}</p>
+                  <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+                    {item.advisor} · Día {item.daysSinceDelivery} · {item.urgency === 'atrasada' ? 'Atrasado' : item.urgency === 'hoy' ? 'Vence hoy' : 'Próximo'}
+                  </p>
+                  {item.lastFollowup?.notes && (
+                    <p className="mt-1 text-[11px] text-[var(--text-secondary)] line-clamp-2">Último registro: {item.lastFollowup.notes}</p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onSelectOrder(item.orderId)}
+                  className="cyber-btn-secondary px-3 py-1.5 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <span aria-hidden="true" className="material-symbols-outlined text-[15px]">visibility</span>
+                  <span>Ver orden</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
 
       {!queue && !error && (
@@ -313,7 +382,7 @@ export const WorkflowTasksView: React.FC<{
       {queue && (
         <>
           {/* KPI Metric Cards */}
-          <div className="horizon-view-metrics grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="horizon-view-metrics grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4">
             {/* Reclamos e Incidencias */}
             <div
               onClick={() => setCategoryFilter('incident')}
@@ -327,7 +396,7 @@ export const WorkflowTasksView: React.FC<{
                 <span className="text-xs font-bold text-amber-400 block uppercase tracking-wider">Reclamos</span>
                 <div className="mt-1 flex items-baseline gap-1.5">
                   <strong className="text-2xl font-black text-amber-300 tabular-nums">
-                    {queue.tasks.filter((t) => t.task === 'incident').length}
+                    {allowedTasks.filter((t) => getTaskCategory(t) === 'incident').length}
                   </strong>
                   <span className="text-[11px] font-semibold text-amber-400">en seguimiento</span>
                 </div>
@@ -375,7 +444,7 @@ export const WorkflowTasksView: React.FC<{
                 <span className="text-xs font-bold text-emerald-400 block uppercase tracking-wider">Post-Entrega</span>
                 <div className="mt-1 flex items-baseline gap-1.5">
                   <strong className="text-2xl font-black text-emerald-300 tabular-nums">
-                    {queue.tasks.filter((t) => t.task.startsWith('post_')).length}
+                    {allowedTasks.filter((t) => getTaskCategory(t) === 'post_delivery').length}
                   </strong>
                   <span className="text-[11px] font-semibold text-emerald-400">Día 3 · 7 · 14</span>
                 </div>
@@ -455,7 +524,8 @@ export const WorkflowTasksView: React.FC<{
                     className="text-xs py-1.5 px-3 rounded-xl bg-[var(--bg-input)] border border-[var(--border-color)] text-[var(--text-primary)] focus:outline-none focus:border-cyan-400 font-semibold cursor-pointer"
                   >
                     <option value="all">Todos los operadores</option>
-                    {queue.operators.map((item) => (
+                    <option value="unassigned">Sin asignar</option>
+                    {queue.operators.filter((item) => item.userId !== null).map((item) => (
                       <option key={String(item.userId)} value={String(item.userId)}>
                         {item.name}
                       </option>
@@ -530,12 +600,13 @@ export const WorkflowTasksView: React.FC<{
               const customerName = associatedOrder?.customer?.name || task.order.customerName || 'Cliente';
               const vehicleStr = associatedOrder?.vehicle
                 ? `${associatedOrder.vehicle.year ? associatedOrder.vehicle.year + ' ' : ''}${associatedOrder.vehicle.make || ''} ${associatedOrder.vehicle.model || ''}`.trim()
-                : '';
+                : [task.order.vehicleYear, task.order.vehicleMake, task.order.vehicleModel].filter(Boolean).join(' ');
+              const partStr = task.order.partType || '';
 
               const postSteps = [
-                { key: 'post_3', label: 'Día 3 · Recepción', done: Boolean(task.order.post3CompletedAt) },
-                { key: 'post_7', label: 'Día 7 · Instalación', done: Boolean(task.order.post7CompletedAt) },
-                { key: 'post_14', label: 'Día 14 · Cierre Garantía', done: Boolean(task.order.post14CompletedAt) },
+                { key: 'post_3', label: 'Día 3 · Recepción y Montaje', done: Boolean(task.order.post3CompletedAt) },
+                { key: 'post_7', label: 'Día 7 · Verificación de Montaje', done: Boolean(task.order.post7CompletedAt) },
+                { key: 'post_14', label: 'Día 14 · Cierre de Conformidad', done: Boolean(task.order.post14CompletedAt) },
               ];
 
               return (
@@ -543,7 +614,7 @@ export const WorkflowTasksView: React.FC<{
                   key={task.order.id}
                   className={`rounded-2xl bg-[var(--bg-card)] border p-5 transition-all flex flex-col justify-between gap-4 ${
                     isOverdue
-                      ? 'border-rose-500/40'
+                      ? 'border-amber-500/45'
                       : task.escalated
                       ? 'border-amber-500/40'
                       : task.bucket === 'blocked'
@@ -579,6 +650,16 @@ export const WorkflowTasksView: React.FC<{
                           </span>
                         )}
 
+                        {partStr && (
+                          <span
+                            className="px-2.5 py-1 rounded-lg bg-[var(--bg-card-subtle)] border border-[var(--border-color)] text-[var(--text-primary)] text-xs flex items-center gap-1 max-w-[220px] truncate"
+                            title={partStr}
+                          >
+                            <span aria-hidden="true" className="material-symbols-outlined text-[14px] text-[var(--text-secondary)]">settings</span>
+                            <span className="truncate">{partStr}</span>
+                          </span>
+                        )}
+
                         {isPostDelivery && (
                           <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-500 text-[11px] font-bold flex items-center gap-1">
                             <span aria-hidden="true" className="material-symbols-outlined text-[13px]">support_agent</span>
@@ -597,7 +678,7 @@ export const WorkflowTasksView: React.FC<{
                         <span
                           className={`px-2.5 py-1 rounded-lg text-xs font-bold flex items-center gap-1.5 border ${
                             task.bucket === 'overdue' || isOverdue
-                              ? 'bg-rose-500/15 text-rose-400 border-rose-500/35'
+                              ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/40'
                               : task.bucket === 'today'
                               ? 'bg-emerald-500/15 text-emerald-500 border-emerald-500/35'
                               : task.bucket === 'waiting'
@@ -701,7 +782,7 @@ export const WorkflowTasksView: React.FC<{
                     {task.task === 'prepare' && (
                       task.order.yardPieceReady ? (
                         <div className="rounded-xl bg-emerald-500 text-slate-950 border-2 border-emerald-300 px-3 py-3 font-mono flex items-start gap-2.5 shadow-[0_0_18px_rgba(16,185,129,0.35)]">
-                          <span aria-hidden="true" className="material-symbols-outlined text-[24px] shrink-0 animate-pulse">campaign</span>
+                          <span aria-hidden="true" className="material-symbols-outlined text-[24px] shrink-0">campaign</span>
                           <div className="space-y-0.5 min-w-0">
                             <p className="font-black text-sm sm:text-base leading-tight">
                               PIEZA LISTA EN YARDA · {formatYardReadyElapsed(yardReadyAgeMinutes(task.order))}
@@ -784,6 +865,53 @@ export const WorkflowTasksView: React.FC<{
                       <p className="text-xs text-[var(--text-primary)] font-medium leading-relaxed">
                         {task.nextAction}
                       </p>
+                    </div>
+
+                    {/* Last Record & PBX Context */}
+                    <div className="grid gap-2.5 sm:grid-cols-2">
+                      <div className="rounded-xl bg-[var(--bg-card-subtle)] border border-[var(--border-color)] p-3 space-y-1">
+                        <div className="flex items-center gap-1.5 text-[11px] font-bold text-[var(--text-secondary)]">
+                          <span aria-hidden="true" className="material-symbols-outlined text-[14px]">history</span>
+                          <span>Último registro</span>
+                        </div>
+                        {task.lastRecord ? (
+                          <>
+                            <p className="text-xs font-semibold text-[var(--text-primary)]">
+                              {queueDateTimeLabel(task.lastRecord.at, queue.today)} · {task.lastRecord.actor}
+                            </p>
+                            <p className="text-[11px] font-bold text-cyan-400">{resultLabel(task.lastRecord.result)}</p>
+                            {task.lastRecord.notes && (
+                              <p className="text-[11px] text-[var(--text-secondary)] line-clamp-2 leading-relaxed">
+                                {task.lastRecord.notes}
+                              </p>
+                            )}
+                          </>
+                        ) : (
+                          <p className="text-xs text-[var(--text-secondary)]">Todavía no hay registros en esta tarea.</p>
+                        )}
+                      </div>
+                      <div className="rounded-xl bg-[var(--bg-card-subtle)] border border-[var(--border-color)] p-3 space-y-1">
+                        <div className="flex items-center gap-1.5 text-[11px] font-bold text-[var(--text-secondary)]">
+                          <span aria-hidden="true" className="material-symbols-outlined text-[14px]">call</span>
+                          <span>Actividad PBX</span>
+                        </div>
+                        {task.pbxContext && task.pbxContext.totalCalls > 0 ? (
+                          <>
+                            <p className="text-xs font-bold text-[var(--text-primary)]">
+                              Cliente llamó {task.pbxContext.totalCalls} {task.pbxContext.totalCalls === 1 ? 'vez' : 'veces'}
+                            </p>
+                            {task.pbxContext.calls[0] && (
+                              <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
+                                Última: {queueDateTimeLabel(task.pbxContext.calls[0].startedAt, queue.today)},{' '}
+                                {pbxStatusLabel(task.pbxContext.calls[0].status)},{' '}
+                                {pbxDurationLabel(task.pbxContext.calls[0].durationSeconds)}
+                              </p>
+                            )}
+                          </>
+                        ) : (
+                          <p className="text-xs text-[var(--text-secondary)]">Sin llamadas registradas en PBX.</p>
+                        )}
+                      </div>
                     </div>
 
                     {/* Visual Alerts: Escalated / Blocked / Regularization */}
@@ -906,6 +1034,7 @@ export const WorkflowTasksView: React.FC<{
                       <th className="py-3 px-3 text-center text-rose-400 font-black">Puntos Negativos (Amonestaciones)</th>
                       <th className="py-3 px-3 text-center text-amber-500">Escaladas</th>
                       <th className="py-3 px-3 text-center text-purple-400">Bloqueadas</th>
+                      <th className="py-3 px-3 text-center text-amber-500">Sin asignar</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--border-color)]">
@@ -952,6 +1081,7 @@ export const WorkflowTasksView: React.FC<{
                           </td>
                           <td className="py-3 px-3 text-center font-bold text-amber-500 tabular-nums">{item.escalated}</td>
                           <td className="py-3 px-3 text-center font-bold text-purple-400 tabular-nums">{item.blocked}</td>
+                          <td className="py-3 px-3 text-center font-bold text-amber-500 tabular-nums">{item.unassigned}</td>
                         </tr>
                       );
                     })}
@@ -1011,6 +1141,11 @@ export const WorkflowTasksView: React.FC<{
               onSaved={async () => {
                 await reload();
                 setSelected(null);
+              }}
+              onSavedNext={async () => {
+                await reload();
+                const next = tasks.find((task) => `${task.order.id}-${task.task}` !== `${selected.order.id}-${selected.task}`);
+                setSelected(next || null);
               }}
               onCancel={() => setSelected(null)}
             />

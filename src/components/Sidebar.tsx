@@ -47,6 +47,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'dashboard', label: 'Dashboard', icon: 'grid_view' },
     { id: 'ordenes', label: 'Lista de Órdenes', icon: 'inventory_2', aliases: ['taller'] },
     { id: 'mi_trabajo', label: 'Mi trabajo de hoy', icon: 'task_alt' },
+    { id: 'calendario_entregas', label: 'Calendario de entregas', icon: 'calendar_month' },
     { id: 'inventario', label: 'Inventario & HOLD', icon: 'sell', aliases: ['piezas', 'hold'] },
     { id: 'clientes', label: 'Clientes CRM', icon: 'group', aliases: ['crm'] },
     { id: 'solicitudes_web', label: 'Solicitudes web', icon: 'support_agent' },

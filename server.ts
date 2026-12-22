@@ -99,6 +99,10 @@ import { readBody, sendJson, serveFrontend } from './src/server/http';
 import { verifyPatioMediaToken } from './src/server/publicMedia';
 import { isoDateInTimeZone, PAYROLL_TIME_ZONE, recentWeeks, roundMoney, summarizeWeek } from './src/utils/payroll';
 import { getOrders, getYardOrders, getYardQueueCounts, YARD_QUEUE_MAX_LIMIT, mapOrder, normalizeTransmissionType, statusFromDatabase, statusToDatabase, toMysqlDateTime } from './src/server/orders';
+import { ensurePromisedDelivery, handleOrderTimelineRequest } from './src/server/orderTimeline';
+import { enrichActiveIncomingCalls } from './src/server/pbxActiveContext';
+import { handleDeliveryScheduleRequest } from './src/server/deliverySchedule';
+import { startDeliveryReminderScheduler } from './src/server/deliveryReminderScheduler';
 import { getUserPenaltySnapshot, readPenaltySettings, syncPenaltiesThrottled, writePenaltySettings, cleanExemptCallPenalties } from './src/server/penalties';
 import { recordDownpaymentCommission, recordDeliveryCommission, syncCommissionsSinceDate, COMMISSIONS_EFFECTIVE_DATE } from './src/server/commissions';
 import { autoApplyPendingMigrations } from './src/server/autoMigrate';
@@ -1163,6 +1167,8 @@ const server = createServer(async (request, response) => {
     if (authenticatedClaims && await handleWorkflowRequest(request, response, pathname, authenticatedClaims, pool, broadcastRealtimeEvent)) return;
     if (authenticatedClaims && await handlePaymentRequest(request, response, pathname, authenticatedClaims, pool, broadcastRealtimeEvent)) return;
     if (authenticatedClaims && await handleAftersalesRequest(request, response, pathname, authenticatedClaims, pool, broadcastRealtimeEvent)) return;
+    if (authenticatedClaims && await handleOrderTimelineRequest(request, response, pathname, authenticatedClaims, pool, broadcastRealtimeEvent)) return;
+    if (await handleDeliveryScheduleRequest(request, response, pathname, authenticatedClaims, pool, broadcastRealtimeEvent)) return;
     if (effectiveInventoryClaims && await handlePrintJobsUserRequest(request, response, pathname, effectiveInventoryClaims, pool, broadcastRealtimeEvent)) return;
     if (['POST', 'PUT', 'DELETE'].includes(request.method || '') && /^\/api\/(?:claims|refunds)(?:\/(?:REC-|REF-)?\d+)?$/.test(pathname)) {
       return sendJson(response, 409, { message: 'Gestiona la incidencia desde Garantía, reclamos y devoluciones de la orden. Actualiza la aplicación para usar el flujo verificable.' });
@@ -2170,6 +2176,9 @@ const server = createServer(async (request, response) => {
           'INSERT INTO status_orders (order_id, status, description, user_id) VALUES (?, ?, ?, ?)',
           [orderResult.insertId, statusToDatabase[order.status || 'cotizacion'] || order.status || 'Cotización', 'Orden creada desde RADAR 3.0', statusUserId]
         );
+        if (order.status === 'pagado' || /pagad/i.test(statusToDatabase[order.status || 'cotizacion'] || '')) {
+          await ensurePromisedDelivery(connection, orderResult.insertId, new Date());
+        }
         await finishIdempotentRequest(connection, 'order', order.idempotencyKey!, orderResult.insertId);
         await connection.execute(
           "INSERT INTO audit_logs (user_id,action,resource_type,resource_id,details) VALUES (?,'ORDER_CREATED','order',?,?)",
@@ -3396,6 +3405,7 @@ const server = createServer(async (request, response) => {
         const wasAlreadyPaid = /pagad/i.test(prevStatusStr);
 
         if (isNowPaid && !wasAlreadyPaid) {
+          await ensurePromisedDelivery(connection, Number(orderId), new Date());
           const newSaleMsg = formatNuevaVentaMessage({
             orderCode,
             customerName: clientFullName,
@@ -5235,7 +5245,9 @@ const server = createServer(async (request, response) => {
 
     if (request.method === 'GET' && pathname === '/api/pbx/calls/active') {
       const settings = await readPbxSettings(pool);
-      const active = settings.enabled && settings.liveAlertsEnabled ? await listActiveIncomingCalls(pool) : [];
+      const active = settings.enabled && settings.liveAlertsEnabled
+        ? await enrichActiveIncomingCalls(pool, await listActiveIncomingCalls(pool))
+        : [];
       return sendJson(response, 200, { active, enabled: settings.enabled });
     }
 
@@ -7256,6 +7268,7 @@ async function startServer() {
   server.listen(port, '0.0.0.0', () => {
     console.log(`RADAR API disponible en http://0.0.0.0:${port}`);
     startDailyClaimsReportScheduler(pool, wasender);
+    startDeliveryReminderScheduler(pool, wasender);
     startDailyBackupScheduler(pool, wasender);
     startNotificationOutbox(pool, wasender);
     startPbxDailyRolloverScheduler(pool);

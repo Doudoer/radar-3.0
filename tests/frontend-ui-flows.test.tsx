@@ -150,13 +150,14 @@ describe('persisted frontend flows', () => {
     let tree = render(OrderAftersalesPanel, props);
     click(tree, 'Solicitar reembolso de compra');
     tree = render(OrderAftersalesPanel, props);
-    nodes(tree).find(node => node.type === 'textarea').props.onChange({ target: { value: 'Motivo verificable de devolución' } });
-    nodes(tree).find(node => node.type === 'input' && node.props.type === 'number').props.onChange({ target: { value: '25' } });
+    const refundForm = (value: any) => nodes(value).find(node => node.type === 'form' && nodes(node).some(n => n.type === 'button' && text(n).includes('Confirmar gestión')));
+    nodes(refundForm(tree)).find(node => node.type === 'textarea').props.onChange({ target: { value: 'Motivo verificable de devolución' } });
+    nodes(refundForm(tree)).find(node => node.type === 'input' && node.props.type === 'number').props.onChange({ target: { value: '25' } });
     tree = render(OrderAftersalesPanel, props);
-    nodes(tree).find(node => node.type === 'form').props.onSubmit({ preventDefault() {} });
+    refundForm(tree).props.onSubmit({ preventDefault() {} });
     await vi.waitFor(() => expect(text(render(OrderAftersalesPanel, props))).toContain('Conexión interrumpida'));
     tree = render(OrderAftersalesPanel, props);
-    nodes(tree).find(node => node.type === 'form').props.onSubmit({ preventDefault() {} });
+    refundForm(tree).props.onSubmit({ preventDefault() {} });
     await vi.waitFor(() => expect(changed).toHaveBeenCalledOnce());
     const payloads = vi.mocked(apiFetch).mock.calls.filter(([, options]) => options?.method === 'POST').map(([, options]) => JSON.parse(String(options?.body)));
     expect(payloads[0].idempotencyKey).toMatch(/^[0-9a-f-]{36}$/);

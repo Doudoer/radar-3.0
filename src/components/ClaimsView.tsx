@@ -84,7 +84,7 @@ const SLA_TARGET_HOURS: Record<'Pending' | 'In Process', number> = {
 const BOARD_COLUMNS: { id: string; label: string; icon: string; statuses: ClaimStatus[]; empty: string }[] = [
   { id: 'nuevo', label: 'Nuevo', icon: 'inbox', statuses: ['Pending'], empty: 'Sin reclamos nuevos' },
   { id: 'revision', label: 'En revisión', icon: 'build_circle', statuses: ['In Process'], empty: 'Sin reclamos en revisión' },
-  { id: 'resuelto', label: 'Resuelto', icon: 'task_alt', statuses: ['Resolved', 'Denied'], empty: 'Sin reclamos cerrados' },
+  { id: 'resuelto', label: 'Cerrados', icon: 'task_alt', statuses: ['Resolved', 'Denied'], empty: 'Sin reclamos cerrados' },
 ];
 
 const STATUS_FILTERS = [
@@ -160,7 +160,7 @@ const ClaimBoardCard: React.FC<{ claim: Claim; onOpen: (claim: Claim) => void }>
       type="button"
       onClick={() => onOpen(claim)}
       className="group w-full rounded-xl border border-[var(--border-color)] bg-[var(--bg-card)] px-3 py-2.5 text-left transition-colors hover:border-[var(--brand)] hover:bg-[var(--bg-card-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]"
-      title={`${claim.id} · ${claim.customerName} · Asesor: ${claim.advisor} · ${claim.callCount || 0} llamadas`}
+      title={`${claim.id} · ${claim.customerName} · Responsable: ${claim.advisor} · ${claim.callCount || 0} llamadas`}
     >
       <span className="flex min-w-0 items-center justify-between gap-2">
         <span className="min-w-0 truncate font-mono text-[10.5px] font-bold text-[var(--brand)]">
@@ -178,6 +178,9 @@ const ClaimBoardCard: React.FC<{ claim: Claim; onOpen: (claim: Claim) => void }>
         </span>
         <span className="max-w-[42%] shrink-0 truncate text-[10.5px] text-[var(--text-secondary)]">{claim.mainPart}</span>
       </span>
+      <span className="mt-1 block truncate text-[10.5px] text-[var(--text-secondary)]">
+        Responsable: <strong className="font-semibold text-[var(--text-primary)]">{claim.advisor || 'Sin asignar'}</strong>
+      </span>
       <span className="mt-1.5 flex min-w-0 items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-1.5">
         <span className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${getSlaChipClass(claim, sla)}`}>
           <Icon name={sla.tone === 'overdue' ? 'timer_off' : 'timer'} size={12} />
@@ -185,7 +188,7 @@ const ClaimBoardCard: React.FC<{ claim: Claim; onOpen: (claim: Claim) => void }>
         </span>
         <span className="inline-flex min-w-0 items-center gap-1 text-[10px] font-semibold text-[var(--text-secondary)]">
           <span aria-hidden="true" className="material-symbols-outlined shrink-0 text-[13px]">arrow_forward</span>
-          <span className="truncate">{getNextAction(claim)}</span>
+          <span className="truncate" title={getNextAction(claim)}>{getNextAction(claim)}</span>
         </span>
       </span>
     </button>
@@ -493,11 +496,11 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({ orders = [], userRole = 
           </div>
           <select
             className={fieldClass}
-            aria-label="Operador"
+            aria-label="Responsable"
             value={operator}
             onChange={(event) => setOperator(event.target.value)}
           >
-            <option value="Todos">Operador: todos</option>
+            <option value="Todos">Responsable: todos</option>
             {operatorOptions.map((name) => (
               <option key={name} value={name}>
                 {name}
@@ -636,7 +639,7 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({ orders = [], userRole = 
                   <th className="whitespace-nowrap px-3 py-2.5">Estado</th>
                   <th className="whitespace-nowrap px-3 py-2.5">SLA</th>
                   <th className="whitespace-nowrap px-3 py-2.5">Prioridad</th>
-                  <th className="hidden whitespace-nowrap px-3 py-2.5 xl:table-cell">Asesor</th>
+                  <th className="hidden whitespace-nowrap px-3 py-2.5 xl:table-cell">Responsable</th>
                   <th className="px-3 py-2.5 text-right">Abrir</th>
                 </tr>
               </thead>

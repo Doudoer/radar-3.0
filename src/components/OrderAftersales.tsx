@@ -66,6 +66,20 @@ const stageLabel: Record<string, string> = {
   refunded: 'Resuelto por reembolso',
 };
 
+const refundNextStep = (status: string, stage: string): string => {
+  if (status === 'completed' || stage === 'completed') return 'Cerrado · devolución registrada';
+  if (status === 'cancelled' || stage === 'rejected') return 'Cerrado · sin acción pendiente';
+  if (stage === 'approved') return 'Administración · registrar dinero devuelto';
+  if (stage === 'review') return 'Administración · aprobar importe';
+  return 'Administración · revisión inicial';
+};
+
+const claimNextStep = (status: string): string => {
+  if (status === 'Resolved' || status === 'Denied') return 'Cerrado · sin acción pendiente';
+  if (status === 'In Process') return 'Administrador · confirmar resolución';
+  return 'Responsable asignado · contactar y evaluar evidencia';
+};
+
 const MODE_META: Record<string, { title: string; subtitle: string; icon: string }> = {
   warranty_correct: {
     title: 'Corregir duración de garantía',
@@ -442,6 +456,11 @@ export const OrderAftersalesPanel: React.FC<{
   const [execution, setExecution] = useState<Partial<RefundExecution>>({ method: 'cash', confirmed: true });
   const [immediateCoreRefund, setImmediateCoreRefund] = useState(true);
   const [showDetailedExceptions, setShowDetailedExceptions] = useState(false);
+  const [contactChannel, setContactChannel] = useState<'call' | 'whatsapp' | 'sms' | 'in_person'>('call');
+  const [contactNote, setContactNote] = useState('');
+  const [contactLink, setContactLink] = useState('');
+  const [contactBusy, setContactBusy] = useState(false);
+  const [contactMessage, setContactMessage] = useState('');
   const lock = useRef(false);
   const key = useRef<string | null>(null);
   const generation = useRef(0);
@@ -481,6 +500,48 @@ export const OrderAftersalesPanel: React.FC<{
       window.removeEventListener('radar:data-changed', refresh);
     };
   }, [load]);
+
+  const saveContactNote = async () => {
+    if (!detail || contactBusy) return;
+    const clean = contactNote.trim();
+    if (clean.length < 5) {
+      setContactMessage('Escribe al menos 5 caracteres de lo conversado con el cliente.');
+      return;
+    }
+    const [linkType, linkId] = contactLink ? contactLink.split(':') : ['', ''];
+    const payload = {
+      action: 'contact_note' as const,
+      notes: clean,
+      channel: contactChannel,
+      ...(linkType === 'claim' ? { claimId: Number(linkId) } : {}),
+      ...(linkType === 'refund' ? { refundId: Number(linkId) } : {}),
+    };
+    const parsed = aftersalesActionSchema.safeParse(payload);
+    if (!parsed.success) {
+      setContactMessage(parsed.error.issues[0]?.message || 'Revisa la nota de contacto.');
+      return;
+    }
+    setContactBusy(true);
+    setContactMessage('');
+    try {
+      const response = await apiFetch(`/orders/${order.id}/aftersales`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ version: detail.version, idempotencyKey: crypto.randomUUID(), data: parsed.data }),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.message || 'No se pudo guardar la conversación.');
+      setContactNote('');
+      setContactLink('');
+      setContactMessage('Conversación documentada. Cualquier asesor puede consultarla en esta orden.');
+      window.dispatchEvent(new Event('radar:data-changed'));
+      await load();
+    } catch (reason) {
+      setContactMessage(reason instanceof Error ? reason.message : 'No se pudo guardar la conversación.');
+    } finally {
+      setContactBusy(false);
+    }
+  };
 
   const open = useCallback((action: string, id = 0) => {
     setMode(action);
@@ -666,6 +727,9 @@ export const OrderAftersalesPanel: React.FC<{
   );
 
   const availableToRefund = detail ? Math.max(0, Number((detail.paid - detail.refunded - detail.reserved).toFixed(2))) : 0;
+  const canOpenClaim = Boolean(detail && (detail.canContact ?? detail.canManage));
+  const canOpenRefund = Boolean(detail && (detail.canContact ?? detail.canManage));
+  const canManageClaim = (id: number) => Boolean(detail && (detail.canAdmin || detail.canManageClaimIds?.includes(id)));
   const activeMeta = MODE_META[mode] || {
     title: 'Registrar gestión verificable',
     subtitle: 'Completa los campos requeridos para guardar la gestión con respaldo auditable.',
@@ -718,6 +782,74 @@ export const OrderAftersalesPanel: React.FC<{
         <p className="text-sm text-[var(--text-secondary)]">Cargando posventa…</p>
       ) : (
         <>
+          {(detail.canContact ?? detail.canManage) && (
+            <section aria-label="Documentar conversación con el cliente" className={card}>
+              <CardHeading
+                icon="support_agent"
+                title="Conversación con el cliente"
+                subtitle="Escribe lo que se habló para que cualquier asesor tenga contexto en la próxima llamada"
+              >
+                {detail.last_contact_at && (
+                  <span className="text-[11px] text-[var(--text-secondary)]">
+                    Última nota: {stamp(detail.last_contact_at)}
+                  </span>
+                )}
+              </CardHeading>
+              {detail.last_contact_note && (
+                <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-card-subtle)] p-3 text-xs">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">Última conversación documentada</p>
+                  <p className="mt-1 text-[var(--text-primary)] whitespace-pre-wrap">{detail.last_contact_note}</p>
+                </div>
+              )}
+              <div className="grid gap-2 sm:grid-cols-3">
+                <label className={field}>
+                  <span>Canal</span>
+                  <select
+                    value={contactChannel}
+                    onChange={(event) => setContactChannel(event.target.value as typeof contactChannel)}
+                    className={inputCls}
+                  >
+                    <option value="call">Llamada telefónica</option>
+                    <option value="whatsapp">WhatsApp</option>
+                    <option value="sms">SMS</option>
+                    <option value="in_person">En persona</option>
+                  </select>
+                </label>
+                <label className={`${field} sm:col-span-2`}>
+                  <span>Relacionar con (opcional)</span>
+                  <select value={contactLink} onChange={(event) => setContactLink(event.target.value)} className={inputCls}>
+                    <option value="">Nota general de la orden</option>
+                    {detail.claims.map((claim) => (
+                      <option key={`claim-${claim.id}`} value={`claim:${claim.id}`}>REC-{claim.id} · {stageLabel[claim.stage || ''] || claim.status}</option>
+                    ))}
+                    {detail.refunds.filter((refund) => refund.refund_scope !== 'core').map((refund) => (
+                      <option key={`refund-${refund.id}`} value={`refund:${refund.id}`}>REF-{refund.id} · ${Number(refund.amount).toFixed(2)}</option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <label className={field}>
+                <span>¿Qué se conversó con el cliente?</span>
+                <textarea
+                  rows={3}
+                  maxLength={2000}
+                  value={contactNote}
+                  onChange={(event) => setContactNote(event.target.value)}
+                  placeholder="Ej.: Llamó preguntando por la pieza; se le informó que está lista y se acordó retiro para mañana."
+                  className={inputCls}
+                />
+              </label>
+              {contactMessage && (
+                <p role="status" className="text-xs font-semibold text-[var(--text-secondary)]">{contactMessage}</p>
+              )}
+              <div>
+                <button type="button" disabled={contactBusy} onClick={() => void saveContactNote()} className={primaryButton}>
+                  {contactBusy ? 'Guardando…' : 'Guardar conversación'}
+                </button>
+              </div>
+            </section>
+          )}
+
           {/* 1. GARANTÍA DE LA PIEZA */}
           <section aria-label="Garantía de la pieza" className={card}>
             <CardHeading
@@ -1104,10 +1236,10 @@ export const OrderAftersalesPanel: React.FC<{
                       </div>
                     </div>
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      {detail.canManage && (
+                      {canOpenClaim && (
                         <>
                           {actionButton('Abrir reclamo', 'claim_create', 0, 'secondary')}
-                          {actionButton('Solicitar reembolso de compra', 'refund_create', 0, 'primary')}
+                          {canOpenRefund && actionButton('Solicitar reembolso de compra', 'refund_create', 0, 'primary')}
                         </>
                       )}
                     </div>
@@ -1131,7 +1263,7 @@ export const OrderAftersalesPanel: React.FC<{
                         ? `${detail.claims.filter((claim) => !['Resolved', 'Denied'].includes(claim.status)).length} abiertos · ${detail.claims.length} total`
                         : 'Sin reclamos'}
                     </StatusBadge>
-                    {detail.canManage && actionButton('Abrir reclamo', 'claim_create', 0, 'primary')}
+                    {canOpenClaim && actionButton('Abrir reclamo', 'claim_create', 0, 'primary')}
                   </div>
                 </CardHeading>
 
@@ -1201,9 +1333,14 @@ export const OrderAftersalesPanel: React.FC<{
                           {stageLabel[claim.stage || ''] || claim.status}
                         </strong>
                       </div>
-                      <span className="text-xs text-[var(--text-secondary)]">
-                        Responsable #{claim.assigned_user_id || 'Sin asignar'} · Próxima revisión:{' '}
+                      <span className="text-right text-xs text-[var(--text-secondary)]">
+                        Responsable:{' '}
+                        <strong className="text-[var(--text-primary)]">
+                          {claim.assigned_user_name || (claim.assigned_user_id ? `#${claim.assigned_user_id}` : 'Sin asignar')}
+                        </strong>
+                        {' '}· Próxima revisión:{' '}
                         <strong className="text-[var(--text-primary)]">{claim.next_review_date?.slice(0, 10) || 'No programada'}</strong>
+                        <span className="block text-[11px]">Siguiente paso: {claimNextStep(claim.status)}</span>
                       </span>
                     </div>
 
@@ -1244,6 +1381,12 @@ export const OrderAftersalesPanel: React.FC<{
                           <strong className="text-[var(--text-primary)]">Última gestión:</strong> {claim.resolution_notes}
                         </p>
                       )}
+                      {claim.last_contact_at && claim.last_contact_note && (
+                        <p className="pt-1.5 border-t border-[var(--border-color)] text-[var(--text-secondary)]">
+                          <strong className="text-[var(--text-primary)]">Último contacto ({stamp(claim.last_contact_at)}):</strong>{' '}
+                          {claim.last_contact_note}
+                        </p>
+                      )}
                     </div>
 
                     {claim.evidence_files.length > 0 && (
@@ -1264,7 +1407,7 @@ export const OrderAftersalesPanel: React.FC<{
                     )}
 
                     {/* Action Bar */}
-                    {detail.canManage && !isClosed && (
+                    {canManageClaim(claim.id) && !isClosed && (
                       <div className="space-y-2 pt-1">
                         <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)] block">
                           Acciones disponibles para este reclamo
@@ -1275,11 +1418,15 @@ export const OrderAftersalesPanel: React.FC<{
                           {actionButton('Resolver sin reemplazo', 'claim_resolved', claim.id)}
                           {detail.canAdmin && (
                             <>
+                              <span className="inline-flex items-center gap-1 self-center rounded-lg border border-[var(--border-color)] bg-[var(--bg-card)] px-2 py-1 text-[10.5px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                                <span aria-hidden="true" className="material-symbols-outlined text-[13px]">lock</span>
+                                Solo administración
+                              </span>
                               {actionButton('Entregar reemplazo', 'claim_replacement', claim.id)}
                               {actionButton('Rechazar reclamo', 'claim_denied', claim.id)}
                             </>
                           )}
-                          {actionButton('Solicitar reembolso', 'refund_create')}
+                          {canOpenRefund && actionButton('Solicitar reembolso', 'refund_create')}
                         </div>
                       </div>
                     )}
@@ -1311,7 +1458,7 @@ export const OrderAftersalesPanel: React.FC<{
                         ? 'Ver historial'
                         : 'Sin solicitudes'}
                   </StatusBadge>
-                  {detail.canManage && actionButton('Solicitar reembolso de compra', 'refund_create', 0, 'primary')}
+                  {canOpenRefund && actionButton('Solicitar reembolso de compra', 'refund_create', 0, 'primary')}
                 </div>
               </CardHeading>
 
@@ -1406,8 +1553,35 @@ export const OrderAftersalesPanel: React.FC<{
                         </div>
                       )}
 
+                      {refund.status === 'pending' && (
+                        <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-xs space-y-1">
+                          <p className="font-bold text-amber-600 dark:text-amber-400">
+                            {stage === 'review'
+                              ? 'En revisión por administración'
+                              : stage === 'approved'
+                                ? 'Aprobada por administración; falta registrar la devolución del dinero'
+                                : 'Solicitud enviada, esperando revisión de administración'}
+                          </p>
+                          <p className="text-[var(--text-primary)]">
+                            Fecha: <strong>{stamp(refund.created_at || null)}</strong> · Monto: <strong>${Number(refund.amount).toFixed(2)}</strong>
+                          </p>
+                          <p className="text-[var(--text-secondary)]">Motivo: {refund.reason}</p>
+                          <p className="text-[var(--text-secondary)]">
+                            Solicitó: <strong className="text-[var(--text-primary)]">{refund.requested_by_name || 'Asesor'}</strong>
+                            {' '}· Siguiente responsable: <strong className="text-[var(--text-primary)]">{refundNextStep(refund.status, stage)}</strong>
+                          </p>
+                        </div>
+                      )}
+
                       <div className="rounded-xl bg-[var(--bg-card)] border border-[var(--border-color)] p-3 text-xs space-y-1.5">
                         <p className="text-[var(--text-primary)]">{refund.reason}</p>
+                        {refund.status !== 'pending' && (
+                          <p className="text-[var(--text-secondary)]">
+                            Solicitó: <strong className="text-[var(--text-primary)]">{refund.requested_by_name || 'Asesor'}</strong>
+                            {' '}· {stamp(refund.created_at || null)} · Siguiente responsable:{' '}
+                            <strong className="text-[var(--text-primary)]">{refundNextStep(refund.status, stage)}</strong>
+                          </p>
+                        )}
                         {refund.claim_id && (
                           <p className="text-amber-500 font-semibold">Vinculado a REC-{refund.claim_id}</p>
                         )}
@@ -1426,7 +1600,11 @@ export const OrderAftersalesPanel: React.FC<{
                       </div>
 
                       {detail.canAdmin && refund.status === 'pending' && (
-                        <div className="flex flex-wrap gap-2 pt-1">
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          <span className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-color)] bg-[var(--bg-card)] px-2 py-1 text-[10.5px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                            <span aria-hidden="true" className="material-symbols-outlined text-[13px]">lock</span>
+                            Solo administración
+                          </span>
                           {(!refund.review_stage || refund.review_stage === 'requested') &&
                             actionButton('Iniciar revisión', 'refund_review', refund.id, 'primary')}
                           {refund.review_stage === 'review' &&

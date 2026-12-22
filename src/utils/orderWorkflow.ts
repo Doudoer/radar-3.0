@@ -123,6 +123,28 @@ export interface WorkflowAction {
   preparation?: Preparation;
   exemptDownpayment?: boolean;
 }
+export interface WorkflowLastRecord {
+  at: string;
+  actor: string;
+  result: string;
+  notes?: string;
+  task?: string;
+}
+export interface WorkflowPbxCall {
+  id: number;
+  direction: string | null;
+  status: string | null;
+  startedAt: string | null;
+  durationSeconds: number;
+  attendedBy: string | null;
+  agentName: string | null;
+}
+export interface WorkflowPbxContext {
+  calls: WorkflowPbxCall[];
+  totalCalls: number;
+  lastCallAt: string | null;
+  isRepeatCaller: boolean;
+}
 export interface WorkflowTask {
   order: WorkflowOrder; task: WorkflowTaskKey; title: string; requirement: string;
   dueDate: string; nextAction: string; blockedBy: string | null;
@@ -132,7 +154,15 @@ export interface WorkflowTask {
   needsIncident: boolean;
   daysOverdue?: number;
   penaltyPoints?: number;
+  lastRecord?: WorkflowLastRecord | null;
+  pbxContext?: WorkflowPbxContext | null;
 }
+export const isAllowedTodayTask = (task: WorkflowTask): boolean =>
+  task.task.startsWith('post_')
+  || Boolean(task.order.yardPieceReady)
+  || task.order.status === 'listo_retiro'
+  || task.order.status === 'listo_despacho'
+  || task.task === 'incident';
 export function workflowTaskAssignee(order: WorkflowOrder, task: WorkflowTaskKey) {
   if (task === 'incident') {
     if (order.incidentAssignedUserId) return { userId: order.incidentAssignedUserId, name: order.incidentAssignedAdvisor || 'Operador asignado' };
@@ -204,7 +234,8 @@ export const completedWorkflowStages = (events: WorkflowEvent[], order?: Workflo
       if (!order || !ackNotificationRequired(order.createdAt)) return ackCompleted;
       return hasAckPayment(events, order) && hasAckNotification(events, order);
     }
-    return effectiveWorkflowEvents(events).some(event => event.task === stage.id && event.outcome === 'completed');
+    return effectiveWorkflowEvents(events).some(event => event.task === stage.id && event.outcome === 'completed'
+      && !(stage.id === 'prepare' && event.preparation?.appointmentStatus === 'pending_confirmation'));
   }).map(stage => stage.id);
 
 export function workflowTasks(order: WorkflowOrder, events: WorkflowEvent[], today = workflowDate(new Date())): WorkflowTask[] {

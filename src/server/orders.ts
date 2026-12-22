@@ -5,6 +5,7 @@ import { matchOrderInventory } from '../utils/inventoryMatching';
 import { preparationSchema } from '../utils/orderPreparation';
 import { warrantyTermsSchema, type WarrantyTerms } from '../utils/aftersales';
 import { parseYardReadyPhotoList } from '../utils/yardReadyPhotos';
+import { businessDate, dbDateText, dbTimeText, deliveryPromiseState } from '../utils/businessCalendar';
 import type { Order, OrderStatus } from '../types';
 
 export const statusToDatabase: Record<string, string> = {
@@ -104,6 +105,22 @@ export const mapOrder = (row: RowDataPacket, auctionLinks: any[] = []): Order =>
     stockNumber: row.stock_nr || '',
     workflowStep: row.workflow_step || 1,
     scheduledPickupAt: row.scheduled_pickup_at ? new Date(row.scheduled_pickup_at).toISOString().slice(0, 16) : undefined,
+    paidAtIso: row.paid_log_at ? new Date(row.paid_log_at).toISOString() : undefined,
+    promisedDeliveryFrom: dbDateText(row.promised_delivery_from) ?? undefined,
+    promisedDeliveryDate: dbDateText(row.promised_delivery_date) ?? undefined,
+    promisedDeliverySource: row.promised_delivery_source || undefined,
+    promisedDeliveryUpdatedAt: row.promised_delivery_updated_at ? new Date(row.promised_delivery_updated_at).toISOString() : undefined,
+    promisedDeliveryUpdatedBy: row.promised_delivery_updated_by ? Number(row.promised_delivery_updated_by) : undefined,
+    promisedDeliveryNote: row.promised_delivery_note || undefined,
+    appointmentStatus: row.appointment_status || 'unscheduled',
+    appointmentDate: dbDateText(row.scheduled_pickup_date) ?? undefined,
+    appointmentTime: dbTimeText(row.scheduled_pickup_time) ?? undefined,
+    appointmentConfirmedAt: row.appointment_confirmed_at ? new Date(row.appointment_confirmed_at).toISOString() : undefined,
+    appointmentConfirmedBy: row.appointment_confirmed_by ? Number(row.appointment_confirmed_by) : undefined,
+    appointmentChangeReason: row.appointment_change_reason || undefined,
+    appointmentReminderStatus: row.appointment_reminder_status || null,
+    appointmentReminderSentAt: row.appointment_reminder_sent_at ? new Date(row.appointment_reminder_sent_at).toISOString() : undefined,
+    appointmentReminderLastError: row.appointment_reminder_last_error || undefined,
     customer: {
       id: String(row.customer_id || ''),
       name: customerName,
@@ -347,7 +364,9 @@ export const getOrders = async (options: { limit?: number; offset?: number; id?:
   const [rows] = await pool.query<RowDataPacket[]>(`
     SELECT o.*, c.first_name, c.last_name, c.company, c.type, c.phone, c.email, c.address_shipping, c.zip_code, c.language AS customer_crm_language, u.name AS advisor, u.role AS advisor_role,
       (SELECT MIN(so.created_at) FROM status_orders so
-       WHERE so.order_id = o.id AND LOWER(so.status) = 'entregado') AS delivery_log_at
+       WHERE so.order_id = o.id AND LOWER(so.status) = 'entregado') AS delivery_log_at,
+      (SELECT MIN(so.created_at) FROM status_orders so
+       WHERE so.order_id = o.id AND LOWER(so.status) = 'pagado') AS paid_log_at
     FROM orders o
     LEFT JOIN customers c ON c.id = o.customer_id
     LEFT JOIN users u ON u.id = o.user_id
@@ -378,8 +397,23 @@ export const getOrders = async (options: { limit?: number; offset?: number; id?:
     'SELECT * FROM inventory_parts WHERE deleted_at IS NULL',
   );
   const inventory = inventoryRows.map(mapInventoryPartRow);
+  const [holidayRows] = await pool.query<RowDataPacket[]>(
+    "SELECT DATE_FORMAT(holiday_date, '%Y-%m-%d') AS holiday_date FROM business_holidays WHERE location='NC'",
+  );
+  const holidays = holidayRows.map(row => String(row.holiday_date));
+  const today = businessDate(new Date());
   return rows.map((row) => {
     const order = mapOrder(row, linksByOrderId?.get(Number(row.id)));
-    return { ...order, inventoryAvailability: matchOrderInventory(order, inventory) };
+    const promise = order.promisedDeliveryFrom && order.promisedDeliveryDate
+      ? deliveryPromiseState(order.promisedDeliveryFrom, order.promisedDeliveryDate, today, holidays)
+      : null;
+    return {
+      ...order,
+      deliveryPromise: promise ? {
+        state: promise.state, label: promise.label, from: order.promisedDeliveryFrom, date: order.promisedDeliveryDate,
+        daysLeft: promise.days,
+      } : { state: 'none' as const, label: 'Sin fecha prometida registrada' },
+      inventoryAvailability: matchOrderInventory(order, inventory),
+    };
   });
 };

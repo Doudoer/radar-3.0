@@ -31,6 +31,13 @@ describe('verified preparation and appointment', () => {
     expect(() => validatePreparation(preparationSchema.parse({ ...ready, dateTo: '2099-01-04' }), '2099-01-01')).not.toThrow();
     expect(preparationSchema.safeParse(emptyPreparation()).success).toBe(false);
   });
+  it('accepts a confirmed appointment with date and time even without the legacy date range', () => {
+    const confirmed = { ...ready, appointmentStatus: 'confirmed', appointmentDate: '2099-01-05', appointmentTime: '10:30', dateFrom: '', dateTo: '' };
+    expect(preparationSchema.safeParse(confirmed).success).toBe(true);
+    expect(() => validatePreparation(preparationSchema.parse(confirmed), '2099-01-01')).not.toThrow();
+    expect(preparationSchema.safeParse({ ...confirmed, appointmentDate: '' }).success).toBe(false);
+    expect(preparationSchema.safeParse({ ...confirmed, appointmentTime: '' }).success).toBe(false);
+  });
   it('requires every communicated condition, valid dates and a core intention', () => {
     for (const patch of [{ yardNotified: false }, { customerConfirmed: false }, { balanceNotified: false },
       { paymentMethodsNotified: false }, { corePlan: '' }, { corePlan: 'received' }, { dateFrom: '2099-02-31' },

@@ -98,7 +98,7 @@ export const loadOrderHistory = async (
      FROM audit_logs a
      LEFT JOIN users u ON u.id = a.user_id
      WHERE a.resource_type = 'order' AND a.resource_id = ?
-       AND a.action IN ('ORDER_CANCELLED_ADMIN', 'YARD_PIECE_UNAVAILABLE')
+       AND a.action IN ('ORDER_CANCELLED_ADMIN', 'YARD_PIECE_UNAVAILABLE', 'YARD_PIECE_READY_OWNER_AUTHORIZED')
      ORDER BY a.created_at DESC, a.id DESC`,
     [String(orderId)],
   );
@@ -188,6 +188,25 @@ export const loadOrderHistory = async (
         detail,
       });
     }
+  }
+
+  for (const row of auditRows.filter((audit) => audit.action === 'YARD_PIECE_READY_OWNER_AUTHORIZED')) {
+    const occurredAt = normalizeHistoryDate(row.created_at);
+    if (!occurredAt) continue;
+    const details = parseJsonObject(row.details);
+    const ownerName = asOptionalString(details.ownerName) || 'José Rodríguez';
+    const photosCount = asFiniteNumber(details.photosCount) || 0;
+    events.push({
+      id: `yard-ready-admin:audit:${row.id}`,
+      type: 'yard_ready_admin',
+      title: 'Pieza marcada lista en yarda por administración',
+      occurredAt,
+      actorName: asOptionalString(row.actor_name),
+      reason: `Confirmación del dueño: ${ownerName} notificó que la pieza está lista.`,
+      detail: photosCount > 0
+        ? `Se adjuntaron ${photosCount} ${photosCount === 1 ? 'foto' : 'fotos'} de evidencia.`
+        : 'Sin fotos de evidencia; autorización registrada por notificación del dueño.',
+    });
   }
 
   for (const row of claimRows) {

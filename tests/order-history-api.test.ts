@@ -230,6 +230,36 @@ describe('loadOrderHistory', () => {
     });
   });
 
+  it('records an admin yard-ready confirmation authorized by the owner notification', async () => {
+    const { executor, query } = makeExecutor([
+      [{ id: 702, workflow_data: '{}' }],
+      [],
+      [{
+        id: 41,
+        action: 'YARD_PIECE_READY_OWNER_AUTHORIZED',
+        details: JSON.stringify({ ownerName: 'José Rodríguez', ownerNotificationConfirmed: true, photosCount: 0 }),
+        created_at: '2026-12-21 22:10:00',
+        user_id: 1,
+        actor_name: 'Douglas Villalobos',
+      }],
+      [],
+      [],
+    ]);
+
+    const history = await loadOrderHistory(executor, 702);
+    expect(history).not.toBeNull();
+    expect(history!.events).toEqual([{
+      id: 'yard-ready-admin:audit:41',
+      type: 'yard_ready_admin',
+      title: 'Pieza marcada lista en yarda por administración',
+      occurredAt: '2026-12-21T22:10:00.000Z',
+      actorName: 'Douglas Villalobos',
+      reason: 'Confirmación del dueño: José Rodríguez notificó que la pieza está lista.',
+      detail: 'Sin fotos de evidencia; autorización registrada por notificación del dueño.',
+    }]);
+    expect(String(query.mock.calls[2]?.[0])).toContain('YARD_PIECE_READY_OWNER_AUTHORIZED');
+  });
+
   it('returns null when the order does not exist', async () => {
     const { executor, query } = makeExecutor([[]]);
     expect(await loadOrderHistory(executor, 9999)).toBeNull();

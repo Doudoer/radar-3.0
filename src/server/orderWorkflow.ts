@@ -7,7 +7,7 @@ import { z } from 'zod';
 import type { Claims } from './auth';
 import type { OrderStatus } from '../types';
 import { ORDER_STATUS_LABELS } from '../utils/orderStatusRules';
-import { requireRole } from './auth';
+import { requireRole, roleIs } from './auth';
 import { readBody, sendJson } from './http';
 import { fail, beginIdempotentRequest, finishIdempotentRequest } from './business';
 import { statusFromDatabase, statusToDatabase, toMysqlDateTime, warrantyFromRow } from './orders';
@@ -18,17 +18,19 @@ import { downpaymentSchema } from '../utils/downpaymentConfirmation';
 import { preparationSchema } from '../utils/orderPreparation';
 import { deliveryPhotosSchema } from '../utils/orderDelivery';
 import { assertPaymentImages, assertUploadedOrderAudio, assertYardReadyPhotosUploaded } from './paymentEvidence';
-import { claimReadyPhotosSchema, parseYardReadyPhotoList, yardReadyPhotosSchema } from '../utils/yardReadyPhotos';
+import { ensurePromisedDeliveryForExistingOrder } from './orderTimeline';
+import { claimReadyPhotosSchema, parseYardReadyPhotoList, yardReadyOwnerOverridePhotosSchema, yardReadyPhotosSchema } from '../utils/yardReadyPhotos';
 import { queueYardReadyDispatch } from './yardReadyDispatch';
 import { formatYardUnavailableMessage, queueYardUnavailableAdminDispatch } from './yardUnavailableDispatch';
 import { financeVaultExpiry } from './financeVault';
 import { recordDownpaymentCommission } from './commissions';
-import { communicationSchema, hasContactResponse } from '../utils/followupCommunication';
+import { communicationSchema, encodeCommunicationEvidence, hasContactResponse } from '../utils/followupCommunication';
+import { dbDateText, normalizeTimeText } from '../utils/businessCalendar';
 import { wasender } from '../integrations/wasender/client';
 import { YARD_ACTION_STATUSES, YARD_REVERT_STATUSES } from '../utils/yardStatuses';
 import {
   ackNotificationRequired, addWorkingDays, completedWorkflowStages, decodeAckNotificationEvidence, validateWorkflowAction, workflowDate, workflowRequired, workflowTasks, workflowTaskAssignee,
-  type WorkflowAction, type WorkflowEvent, type WorkflowOrder, type WorkflowTask, type WorkflowTaskKey,
+  type WorkflowAction, type WorkflowEvent, type WorkflowLastRecord, type WorkflowOrder, type WorkflowPbxContext, type WorkflowTask, type WorkflowTaskKey,
 } from '../utils/orderWorkflow';
 
 const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value => {
@@ -243,6 +245,8 @@ export async function queueOrderSaleNotification(
     const row = rows[0];
     if (!row) return;
 
+    await ensurePromisedDeliveryForExistingOrder(connection, Number(orderId));
+
     const customerName = row.type === 'company' && row.company
       ? row.company
       : [row.first_name, row.last_name].filter(Boolean).join(' ') || row.client_name || 'Cliente';
@@ -278,11 +282,189 @@ export async function queueOrderSaleNotification(
   }
 }
 
+const pbxPhoneSuffix = (value?: string | null) => {
+  const digits = String(value || '').replace(/\D/g, '');
+  return digits.length > 7 ? digits.slice(-8) : digits;
+};
+const pbxIsoTimestamp = (value: unknown) => {
+  if (!value) return null;
+  const date = value instanceof Date ? value : new Date(String(value));
+  return Number.isFinite(date.getTime()) ? date.toISOString() : String(value);
+};
+const emptyPbxContext = () => ({ calls: [] as Array<Record<string, unknown>>, totalCalls: 0, lastCallAt: null as string | null, isRepeatCaller: false });
+const withPbxTimeout = <T,>(promise: Promise<T>, timeoutMs: number) => new Promise<T>((resolve, reject) => {
+  const timer = setTimeout(() => reject(new Error('Tiempo de espera agotado consultando el PBX.')), timeoutMs);
+  promise.then(value => { clearTimeout(timer); resolve(value); }, error => { clearTimeout(timer); reject(error); });
+});
+async function loadOrderPbxContext(database: Pool, order: RowDataPacket) {
+  const suffix = pbxPhoneSuffix(order.contact_phone || order.customer_phone || order.customer_whatsapp || '');
+  const customerId = order.customer_id ? Number(order.customer_id) : null;
+  const params: unknown[] = [String(order.id), String(order.order_code || '')];
+  let where = '(pbx.order_id COLLATE utf8mb4_unicode_ci=? OR pbx.order_code COLLATE utf8mb4_unicode_ci=?)';
+  if (customerId) { where += ' OR pbx.client_id=?'; params.push(customerId); }
+  if (suffix.length >= 5) { where += ' OR pbx.caller_number COLLATE utf8mb4_unicode_ci LIKE ?'; params.push(`%${suffix}`); }
+  const [rows] = await withPbxTimeout(database.query<RowDataPacket[]>(
+    `SELECT pbx.id, pbx.direction, pbx.status, pbx.started_at, pbx.duration_seconds, pbx.answered_by_ext,
+       (SELECT u.name FROM users u WHERE u.deleted_at IS NULL AND (
+          CONVERT(u.pbx_extension USING utf8mb4) COLLATE utf8mb4_unicode_ci = pbx.answered_by_ext COLLATE utf8mb4_unicode_ci
+          OR FIND_IN_SET(
+            pbx.answered_by_ext COLLATE utf8mb4_unicode_ci,
+            CONVERT(REPLACE(COALESCE(u.pbx_extensions,''), ' ', '') USING utf8mb4) COLLATE utf8mb4_unicode_ci
+          ) > 0
+       ) LIMIT 1) AS agent_name
+     FROM pbx_call_logs pbx
+     WHERE ${where}
+     ORDER BY pbx.started_at DESC, pbx.id DESC
+     LIMIT 10`,
+    params,
+  ), 1500);
+  const calls = rows.slice(0, 10).map(row => {
+    const agentName = row.agent_name ? String(row.agent_name) : null;
+    const extension = row.answered_by_ext ? String(row.answered_by_ext) : null;
+    return {
+      id: Number(row.id),
+      direction: row.direction ? String(row.direction) : null,
+      status: row.status ? String(row.status) : null,
+      startedAt: pbxIsoTimestamp(row.started_at),
+      durationSeconds: Number(row.duration_seconds || 0),
+      attendedBy: agentName || extension,
+      agentName,
+    };
+  });
+  return {
+    calls,
+    totalCalls: calls.length,
+    lastCallAt: calls[0]?.startedAt || null,
+    isRepeatCaller: calls.length > 1,
+  };
+}
+
+async function loadQueuePbxContexts(database: Pool, rows: RowDataPacket[]): Promise<Map<string, WorkflowPbxContext>> {
+  const contexts = new Map<string, WorkflowPbxContext>();
+  const orderIds: string[] = [];
+  const orderCodes: string[] = [];
+  const clientIds: number[] = [];
+  const suffixToOrderIds = new Map<string, string[]>();
+  const orderByCode = new Map<string, string[]>();
+  const orderByClient = new Map<number, string[]>();
+
+  for (const row of rows) {
+    const orderId = String(row.id);
+    orderIds.push(orderId);
+    const code = String(row.order_code || '').trim();
+    if (code) {
+      orderCodes.push(code);
+      orderByCode.set(code, [...(orderByCode.get(code) || []), orderId]);
+    }
+    const clientId = row.customer_id ? Number(row.customer_id) : null;
+    if (clientId) {
+      clientIds.push(clientId);
+      orderByClient.set(clientId, [...(orderByClient.get(clientId) || []), orderId]);
+    }
+    const suffix = pbxPhoneSuffix(row.contact_phone || row.customer_phone || row.customer_whatsapp || '');
+    if (suffix.length >= 5) {
+      suffixToOrderIds.set(suffix, [...(suffixToOrderIds.get(suffix) || []), orderId]);
+    }
+  }
+  if (!rows.length) return contexts;
+
+  const conditions: string[] = [];
+  const params: unknown[] = [];
+  if (orderIds.length) { conditions.push('pbx.order_id COLLATE utf8mb4_unicode_ci IN (?)'); params.push(orderIds); }
+  if (orderCodes.length) { conditions.push('pbx.order_code COLLATE utf8mb4_unicode_ci IN (?)'); params.push(orderCodes); }
+  if (clientIds.length) { conditions.push('pbx.client_id IN (?)'); params.push([...new Set(clientIds)]); }
+  for (const suffix of suffixToOrderIds.keys()) {
+    conditions.push('pbx.caller_number COLLATE utf8mb4_unicode_ci LIKE ?');
+    params.push(`%${suffix}`);
+  }
+  if (!conditions.length) return contexts;
+
+  const [callRows] = await withPbxTimeout(database.query<RowDataPacket[]>(
+    `SELECT pbx.id, pbx.order_id, pbx.order_code, pbx.client_id, pbx.caller_number, pbx.direction, pbx.status,
+       pbx.started_at, pbx.duration_seconds, pbx.answered_by_ext,
+       (SELECT u.name FROM users u WHERE u.deleted_at IS NULL AND (
+          CONVERT(u.pbx_extension USING utf8mb4) COLLATE utf8mb4_unicode_ci = pbx.answered_by_ext COLLATE utf8mb4_unicode_ci
+          OR FIND_IN_SET(
+            pbx.answered_by_ext COLLATE utf8mb4_unicode_ci,
+            CONVERT(REPLACE(COALESCE(u.pbx_extensions,''), ' ', '') USING utf8mb4) COLLATE utf8mb4_unicode_ci
+          ) > 0
+       ) LIMIT 1) AS agent_name
+     FROM pbx_call_logs pbx
+     WHERE ${conditions.join(' OR ')}
+     ORDER BY pbx.started_at DESC, pbx.id DESC
+     LIMIT 1000`,
+    params,
+  ), 1500);
+
+  const callsByOrderId = new Map<string, WorkflowPbxContext['calls']>();
+  const attachCall = (orderId: string, call: WorkflowPbxContext['calls'][number]) => {
+    const calls = callsByOrderId.get(orderId) || [];
+    if (calls.length < 10) calls.push(call);
+    callsByOrderId.set(orderId, calls);
+  };
+  for (const call of callRows) {
+    const agentName = call.agent_name ? String(call.agent_name) : null;
+    const extension = call.answered_by_ext ? String(call.answered_by_ext) : null;
+    const payload = {
+      id: Number(call.id),
+      direction: call.direction ? String(call.direction) : null,
+      status: call.status ? String(call.status) : null,
+      startedAt: pbxIsoTimestamp(call.started_at),
+      durationSeconds: Number(call.duration_seconds || 0),
+      attendedBy: agentName || extension,
+      agentName,
+    };
+    const matched = new Set<string>();
+    if (call.order_id) matched.add(String(call.order_id));
+    if (call.order_code) for (const orderId of orderByCode.get(String(call.order_code)) || []) matched.add(orderId);
+    if (call.client_id) for (const orderId of orderByClient.get(Number(call.client_id)) || []) matched.add(orderId);
+    const suffix = pbxPhoneSuffix(call.caller_number || '');
+    if (suffix.length >= 5) for (const orderId of suffixToOrderIds.get(suffix) || []) matched.add(orderId);
+    for (const orderId of matched) attachCall(orderId, payload);
+  }
+  for (const row of rows) {
+    const orderId = String(row.id);
+    const calls = callsByOrderId.get(orderId) || [];
+    contexts.set(orderId, {
+      calls,
+      totalCalls: calls.length,
+      lastCallAt: calls[0]?.startedAt || null,
+      isRepeatCaller: calls.length > 1,
+    });
+  }
+  return contexts;
+}
+
+async function loadQueueLastNotes(database: Pool, orderIds: string[]): Promise<Map<string, WorkflowLastRecord>> {
+  const notes = new Map<string, WorkflowLastRecord>();
+  if (!orderIds.length) return notes;
+  const [rows] = await database.query<RowDataPacket[]>(
+    `SELECT order_id, author_name, note_type, content, created_at FROM (
+       SELECT n.order_id, n.author_name, n.note_type, n.content, n.created_at,
+         ROW_NUMBER() OVER (PARTITION BY n.order_id ORDER BY n.created_at DESC, n.id DESC) AS rn
+       FROM customer_conversation_notes n
+       WHERE n.order_id IN (?)
+     ) ranked WHERE rn=1`,
+    [orderIds],
+  ).catch(() => [[] as RowDataPacket[], []]);
+  for (const note of rows) {
+    notes.set(String(note.order_id), {
+      at: pbxIsoTimestamp(note.created_at) || new Date().toISOString(),
+      actor: String(note.author_name || 'Asesor'),
+      result: note.note_type === 'call_summary' ? 'Llamada registrada' : note.note_type === 'acuerdo' ? 'Acuerdo' : 'Nota de conversación',
+      notes: String(note.content || ''),
+      task: 'conversation',
+    });
+  }
+  return notes;
+}
+
 export async function handleWorkflowRequest(
   request: IncomingMessage, response: ServerResponse, pathname: string, claims: Claims, database: Pool,
   broadcast: (type: string, payload: Record<string, unknown>) => void,
 ): Promise<boolean> {
   const match = pathname.match(/^\/api\/orders\/(\d+)\/workflow$/);
+  const pbxContext = pathname.match(/^\/api\/orders\/(\d+)\/pbx-context$/);
   const assignment = pathname.match(/^\/api\/orders\/(\d+)\/workflow\/assignee$/);
   const yardReady = pathname.match(/^\/api\/orders\/(\d+)\/yard-ready$/);
   const yardReadyAck = pathname.match(/^\/api\/orders\/(\d+)\/yard-ready-ack$/);
@@ -296,10 +478,12 @@ export async function handleWorkflowRequest(
   const patioResend = pathname.match(/^\/api\/orders\/(\d+)\/resend-patio$/);
   const patioDeliveries = pathname.match(/^\/api\/orders\/(\d+)\/patio-deliveries$/);
   const queue = pathname === '/api/workflow/tasks';
-  if (!match && !queue && !assignment && !yardReady && !yardReadyAck && !yardReadyRevert && !yardUnavailable && !claimReady && !claimReadyRevert && !verifyDownpayment && !exemptDownpayment && !yardCompatibility && !patioResend && !patioDeliveries) return false;
+  if (!match && !pbxContext && !queue && !assignment && !yardReady && !yardReadyAck && !yardReadyRevert && !yardUnavailable && !claimReady && !claimReadyRevert && !verifyDownpayment && !exemptDownpayment && !yardCompatibility && !patioResend && !patioDeliveries) return false;
   const isYardAction = Boolean(yardReady || yardUnavailable || claimReady || patioResend);
   if (queue) {
     if (!requireRole(response, claims, 'admin', 'operator', 'vendedor_yarda')) return true;
+  } else if (pbxContext) {
+    if (!requireRole(response, claims, 'admin', 'operator', 'marketing', 'dispatcher', 'rct')) return true;
   } else if (isYardAction) {
     if (!requireRole(response, claims, 'admin', 'vendedor_yarda')) return true;
   } else if (!requireRole(response, claims, 'admin', 'operator')) {
@@ -517,6 +701,13 @@ export async function handleWorkflowRequest(
     if (!Number.isInteger(version) || version < 1) fail(400, 'Actualiza la orden antes de confirmar la pieza.');
     const idempotencyKey = typeof parsed.idempotencyKey === 'string' ? parsed.idempotencyKey.trim() : '';
     if (idempotencyKey.length > 100) fail(400, 'Clave de idempotencia inválida.');
+    if (parsed.ownerNotifiedReady !== undefined && typeof parsed.ownerNotifiedReady !== 'boolean') {
+      fail(400, 'Autorización del dueño inválida.');
+    }
+    const ownerNotifiedReady = parsed.ownerNotifiedReady === true;
+    if (ownerNotifiedReady && !roleIs(claims, 'admin')) {
+      fail(403, 'Solo el super administrador puede omitir las fotos con autorización del dueño.');
+    }
 
     const connection = await database.getConnection();
     try {
@@ -555,15 +746,28 @@ export async function handleWorkflowRequest(
           return true;
         }
       }
-      if (!Array.isArray(parsed.photos)) {
-        fail(400, 'Debes subir al menos 3 fotos de la pieza lista.');
+      let photos: string[] = [];
+      if (ownerNotifiedReady) {
+        const rawPhotos = parsed.photos === undefined ? [] : parsed.photos;
+        const parsedPhotos = yardReadyOwnerOverridePhotosSchema.safeParse(rawPhotos);
+        if (!parsedPhotos.success) {
+          fail(400, parsedPhotos.error.issues[0]?.message || 'Fotos de la pieza lista inválidas.');
+        }
+        photos = parsedPhotos.data;
+        if (photos.length > 0) {
+          await assertYardReadyPhotosUploaded(connection, orderId, photos, claims, 'pieza lista');
+        }
+      } else {
+        if (!Array.isArray(parsed.photos)) {
+          fail(400, 'Debes subir al menos 3 fotos de la pieza lista.');
+        }
+        const parsedPhotos = yardReadyPhotosSchema.safeParse(parsed.photos);
+        if (!parsedPhotos.success) {
+          fail(400, parsedPhotos.error.issues[0]?.message || 'Debes subir al menos 3 fotos de la pieza lista.');
+        }
+        photos = parsedPhotos.data;
+        await assertYardReadyPhotosUploaded(connection, orderId, photos, claims, 'pieza lista');
       }
-      const parsedPhotos = yardReadyPhotosSchema.safeParse(parsed.photos);
-      if (!parsedPhotos.success) {
-        fail(400, parsedPhotos.error.issues[0]?.message || 'Debes subir al menos 3 fotos de la pieza lista.');
-      }
-      const photos = parsedPhotos.data;
-      await assertYardReadyPhotosUploaded(connection, orderId, photos, claims, 'pieza lista');
 
       let workflowData: Record<string, unknown> = {};
       try {
@@ -601,6 +805,21 @@ export async function handleWorkflowRequest(
       }
       await connection.execute("INSERT INTO audit_logs (user_id,username,action,resource_type,resource_id,details) VALUES (?,?,'YARD_PIECE_READY','order',?,?)",
         [Number(claims.sub), String(claims.sub), String(orderId), JSON.stringify({ orderCode: orderRow.order_code, resolvedUnavailable: wasUnavailable, resolvedAuction: wasAuctionActive, photosCount: photos.length, photos })]);
+      if (ownerNotifiedReady) {
+        await connection.execute("INSERT INTO audit_logs (user_id,username,action,resource_type,resource_id,details) VALUES (?,?,'YARD_PIECE_READY_OWNER_AUTHORIZED','order',?,?)",
+          [
+            Number(claims.sub),
+            String(claims.sub),
+            String(orderId),
+            JSON.stringify({
+              orderCode: orderRow.order_code,
+              ownerName: 'José Rodríguez',
+              ownerNotificationConfirmed: true,
+              photosCount: photos.length,
+              photos,
+            }),
+          ]);
+      }
 
       // Alert admins (text + photos) and the order advisor (text) even if they are not watching the app.
       let notifiedRecipients = 0;
@@ -620,6 +839,7 @@ export async function handleWorkflowRequest(
           operatorId: Number(claims.sub),
           advisorId: Number(orderRow.user_id) || null,
           photos,
+          ownerAuthorized: ownerNotifiedReady,
           baseUrl: resolvePublicBaseUrl(request),
         });
         notifiedRecipients = dispatch.notifiedRecipients;
@@ -654,6 +874,7 @@ export async function handleWorkflowRequest(
         notifiedRecipients,
         photosQueued,
         yardReadyPhotos: photos,
+        ownerNotifiedReady,
         resolvedUnavailable: wasUnavailable,
       });
       return true;
@@ -1435,6 +1656,23 @@ export async function handleWorkflowRequest(
     } catch (error) { await connection.rollback(); throw error; }
     finally { connection.release(); }
   }
+  if (pbxContext) {
+    if (request.method !== 'GET') { sendJson(response, 405, { message: 'Método no permitido' }); return true; }
+    const [orders] = await database.query<RowDataPacket[]>(
+      `SELECT o.id, o.order_code, o.customer_id, o.contact_phone, c.phone AS customer_phone, c.whatsapp AS customer_whatsapp
+       FROM orders o LEFT JOIN customers c ON c.id=o.customer_id
+       WHERE o.id=? AND o.deleted_at IS NULL LIMIT 1`, [pbxContext[1]],
+    );
+    if (!orders.length) fail(404, 'Orden no encontrada');
+    let context = emptyPbxContext();
+    try {
+      context = await loadOrderPbxContext(database, orders[0]);
+    } catch (error) {
+      console.warn('[Workflow] Contexto PBX no disponible:', error);
+    }
+    sendJson(response, 200, context);
+    return true;
+  }
   if (request.method === 'GET') {
     const queueUrl = new URL(request.url || '/', 'http://localhost');
     const isSupervisor = claims.role === 'admin' || claims.role === 'marketing';
@@ -1453,7 +1691,7 @@ export async function handleWorkflowRequest(
       }
     }
     const [rows] = await database.query<RowDataPacket[]>(
-      `SELECT o.*, u.name AS advisor,u.role AS advisor_role,f.advisor_id AS followup_user_id,fu.name AS followup_advisor,c.first_name,c.last_name,c.language AS customer_crm_language, ${incidentDateSql}, ${confirmationPolicySql}, ${deliveryHistorySql}, ${match ? quoteCreatorSql : 'NULL AS quote_created_by'} FROM orders o LEFT JOIN users u ON u.id=o.user_id LEFT JOIN customers c ON c.id=o.customer_id LEFT JOIN order_followup_assignments f ON f.order_id=o.id LEFT JOIN users fu ON fu.id=f.advisor_id WHERE ${where}`, params,
+      `SELECT o.*, u.name AS advisor,u.role AS advisor_role,f.advisor_id AS followup_user_id,fu.name AS followup_advisor,c.first_name,c.last_name,c.language AS customer_crm_language,c.phone AS customer_phone,c.whatsapp AS customer_whatsapp, ${incidentDateSql}, ${confirmationPolicySql}, ${deliveryHistorySql}, ${match ? quoteCreatorSql : 'NULL AS quote_created_by'} FROM orders o LEFT JOIN users u ON u.id=o.user_id LEFT JOIN customers c ON c.id=o.customer_id LEFT JOIN order_followup_assignments f ON f.order_id=o.id LEFT JOIN users fu ON fu.id=f.advisor_id WHERE ${where}`, params,
     );
     if (match && !rows.length) fail(404, 'Orden no encontrada o no asignada a este operador.');
     const ids = rows.map(row => row.id);
@@ -1462,6 +1700,8 @@ export async function handleWorkflowRequest(
     ) : [[]];
     const today = workflowDate(new Date());
     const tasks: WorkflowTask[] = [];
+    const eventsByOrder = new Map<string, WorkflowEvent[]>();
+    const queueOrderIds = rows.map(row => String(row.id));
     const operators = new Map<number | null, { userId: number | null; name: string; completed: number; onTime: number; attempts: number; overdue: number; escalated: number; blocked: number; unassigned: number; penaltyPoints: number; overdueFollowups: number }>();
     const operatorSummary = (userId: number | null, name: string) => {
       let summary = operators.get(userId);
@@ -1474,6 +1714,7 @@ export async function handleWorkflowRequest(
     for (const row of rows) {
       const order = workflowOrderFromRow(row);
       const events = eventRows.filter(event => Number(event.order_id) === Number(row.id)).map(workflowEventFromRow);
+      if (!match) eventsByOrder.set(String(row.id), events);
       const pending = workflowTasks(order, events, today).filter(task => {
         if (match) return true;
         const assigneeId = workflowTaskAssignee(order, task.task).userId;
@@ -1517,6 +1758,40 @@ export async function handleWorkflowRequest(
         }
       }
     }
+    const lastRecords = new Map<string, WorkflowLastRecord>();
+    for (const [orderId, events] of eventsByOrder) {
+      const lastEvent = events[events.length - 1];
+      if (!lastEvent) continue;
+      const result = lastEvent.contactResult || lastEvent.partStatus || lastEvent.outcome;
+      lastRecords.set(orderId, {
+        at: lastEvent.createdAt,
+        actor: lastEvent.actorName || 'Operador',
+        result: String(result),
+        notes: lastEvent.notes || undefined,
+        task: lastEvent.task,
+      });
+    }
+    let notesByOrder = new Map<string, WorkflowLastRecord>();
+    let pbxByOrder = new Map<string, WorkflowPbxContext>();
+    try {
+      notesByOrder = await loadQueueLastNotes(database, queueOrderIds);
+    } catch (error) {
+      console.warn('[Workflow] Últimas notas no disponibles en cola:', error);
+    }
+    try {
+      pbxByOrder = await loadQueuePbxContexts(database, rows);
+    } catch (error) {
+      console.warn('[Workflow] Contexto PBX no disponible en cola:', error);
+    }
+    for (const task of tasks) {
+      const orderId = String(task.order.id);
+      const eventRecord = lastRecords.get(orderId);
+      const noteRecord = notesByOrder.get(orderId);
+      task.lastRecord = eventRecord && noteRecord
+        ? (Date.parse(noteRecord.at) >= Date.parse(eventRecord.at) ? noteRecord : eventRecord)
+        : (noteRecord || eventRecord || null);
+      task.pbxContext = pbxByOrder.get(orderId) || null;
+    }
     const rank = { overdue: 0, today: 1, blocked: 2, waiting: 3, upcoming: 4 };
     tasks.sort((a, b) => Number(b.escalated) - Number(a.escalated) || rank[a.bucket] - rank[b.bucket] || a.dueDate.localeCompare(b.dueDate));
     const [advisors] = isSupervisor
@@ -1535,7 +1810,7 @@ export async function handleWorkflowRequest(
   try {
     await connection.beginTransaction();
     const [rows] = await connection.query<RowDataPacket[]>(
-      `SELECT o.*,u.name AS advisor,u.role AS advisor_role,f.advisor_id AS followup_user_id,fu.name AS followup_advisor,c.first_name,c.last_name,c.phone AS customer_phone,c.language AS customer_crm_language,${incidentDateSql},${confirmationPolicySql},${deliveryHistorySql}
+      `SELECT o.*,o.scheduled_pickup_date AS previous_scheduled_pickup_date,o.scheduled_pickup_time AS previous_scheduled_pickup_time,u.name AS advisor,u.role AS advisor_role,f.advisor_id AS followup_user_id,fu.name AS followup_advisor,c.first_name,c.last_name,c.phone AS customer_phone,c.language AS customer_crm_language,${incidentDateSql},${confirmationPolicySql},${deliveryHistorySql}
        FROM orders o LEFT JOIN users u ON u.id=o.user_id LEFT JOIN customers c ON c.id=o.customer_id LEFT JOIN order_followup_assignments f ON f.order_id=o.id LEFT JOIN users fu ON fu.id=f.advisor_id
        WHERE o.id=? AND o.deleted_at IS NULL FOR UPDATE`, [match[1]],
     );
@@ -1591,7 +1866,7 @@ export async function handleWorkflowRequest(
         ...(action.communication?.screenshots || []),
       ];
       await assertPaymentImages(connection, order.id, images, claims);
-      await assertUploadedOrderAudio(connection, order.id, action.communication?.audio || [], claims);
+      if (action.communication?.audio?.length) await assertUploadedOrderAudio(connection, order.id, action.communication.audio, claims);
       const [actors] = await connection.query<RowDataPacket[]>('SELECT name FROM users WHERE id=?', [Number(claims.sub)]);
       if (!actors.length) fail(403, 'Operador autenticado no encontrado');
       const actorName = actors[0].name;
@@ -1618,21 +1893,76 @@ export async function handleWorkflowRequest(
             }
           }
         }
-        if (action.task === 'prepare' && action.preparation) nextStatus = action.preparation.deliveryType === 'envio_domicilio' ? statusToDatabase.listo_despacho : statusToDatabase.listo_retiro;
+        if (action.task === 'prepare' && action.preparation && action.preparation.appointmentStatus !== 'pending_confirmation') nextStatus = action.preparation.deliveryType === 'envio_domicilio' ? statusToDatabase.listo_despacho : statusToDatabase.listo_retiro;
       }
       if (action.preparation) {
-        await connection.execute(
-          'UPDATE orders SET preparation_details=?,shipping_toggle=?,shipping_address=IF(?, ?, shipping_address),scheduled_pickup_at=? WHERE id=?',
-          [JSON.stringify(action.preparation), action.preparation.deliveryType === 'envio_domicilio',
-          action.preparation.deliveryType === 'envio_domicilio', action.preparation.address,
-          `${action.preparation.dateFrom} 16:00:00`, order.id],
-        );
-        previous = {
-          ...previous, preparation_details: JSON.stringify(action.preparation),
-          shipping_toggle: action.preparation.deliveryType === 'envio_domicilio',
-          shipping_address: action.preparation.deliveryType === 'envio_domicilio' ? action.preparation.address : previous.shipping_address,
-          scheduled_pickup_at: `${action.preparation.dateFrom} 16:00:00`
-        } as RowDataPacket;
+        const preparation = action.preparation;
+        const newStyleAppointment = Boolean(preparation.appointmentStatus || preparation.appointmentTime);
+        if (newStyleAppointment) {
+          const appointmentStatus = preparation.appointmentStatus || 'confirmed';
+          const confirmed = appointmentStatus === 'confirmed';
+          const appointmentDate = preparation.appointmentDate || null;
+          const appointmentTime = preparation.appointmentTime || null;
+          const changeReason = preparation.customerNotes?.trim() || null;
+          const shipping = preparation.deliveryType === 'envio_domicilio';
+          if (confirmed) {
+            await connection.execute(
+              `UPDATE orders SET preparation_details=?,shipping_toggle=?,shipping_address=IF(?, ?, shipping_address),
+                 scheduled_pickup_at=NULL,scheduled_pickup_date=?,scheduled_pickup_time=?,appointment_status=?,
+                 appointment_confirmed_at=CURRENT_TIMESTAMP,appointment_confirmed_by=?,appointment_change_reason=? WHERE id=?`,
+              [JSON.stringify(preparation), shipping, shipping, preparation.address,
+                appointmentDate, appointmentTime, appointmentStatus, Number(claims.sub), changeReason, order.id],
+            );
+          } else {
+            await connection.execute(
+              `UPDATE orders SET preparation_details=?,shipping_toggle=?,shipping_address=IF(?, ?, shipping_address),
+                 scheduled_pickup_at=NULL,scheduled_pickup_date=?,scheduled_pickup_time=?,appointment_status=?,
+                 appointment_confirmed_at=NULL,appointment_confirmed_by=NULL,appointment_change_reason=? WHERE id=?`,
+              [JSON.stringify(preparation), shipping, shipping, preparation.address,
+                appointmentDate, appointmentTime, appointmentStatus, changeReason, order.id],
+            );
+          }
+          const previousDate = dbDateText(previous.scheduled_pickup_date)
+            ?? dbDateText(previous.previous_scheduled_pickup_date)
+            ?? dbDateText(previous.scheduled_pickup_at);
+          const previousTime = normalizeTimeText(previous.scheduled_pickup_time as string | null)
+            ?? normalizeTimeText(previous.previous_scheduled_pickup_time as string | null)
+            ?? normalizeTimeText(previous.scheduled_pickup_at instanceof Date
+              ? previous.scheduled_pickup_at.toISOString().slice(11, 19)
+              : typeof previous.scheduled_pickup_at === 'string'
+                ? previous.scheduled_pickup_at.match(/[ T](\d{2}:\d{2}(?::\d{2})?)/)?.[1] ?? null
+                : null);
+          await connection.execute(
+            `INSERT INTO order_schedule_history
+              (order_id,kind,previous_from,new_from,previous_date,new_date,previous_time,new_time,modality,reason,source,actor_id,actor_name)
+             VALUES (?,?,?,?,?,?,?,?,?,?,'workflow',?,?)`,
+            [order.id, appointmentStatus, null, null, previousDate, appointmentDate, previousTime, appointmentTime,
+              preparation.deliveryType, changeReason, Number(claims.sub), actorName],
+          );
+          previous = {
+            ...previous,
+            preparation_details: JSON.stringify(preparation),
+            shipping_toggle: shipping,
+            shipping_address: shipping ? preparation.address : previous.shipping_address,
+            scheduled_pickup_at: null,
+            scheduled_pickup_date: appointmentDate,
+            scheduled_pickup_time: appointmentTime,
+            appointment_status: appointmentStatus,
+          } as RowDataPacket;
+        } else {
+          await connection.execute(
+            'UPDATE orders SET preparation_details=?,shipping_toggle=?,shipping_address=IF(?, ?, shipping_address),scheduled_pickup_at=? WHERE id=?',
+            [JSON.stringify(preparation), preparation.deliveryType === 'envio_domicilio',
+            preparation.deliveryType === 'envio_domicilio', preparation.address,
+            `${preparation.dateFrom} 16:00:00`, order.id],
+          );
+          previous = {
+            ...previous, preparation_details: JSON.stringify(preparation),
+            shipping_toggle: preparation.deliveryType === 'envio_domicilio',
+            shipping_address: preparation.deliveryType === 'envio_domicilio' ? preparation.address : previous.shipping_address,
+            scheduled_pickup_at: `${preparation.dateFrom} 16:00:00`
+          } as RowDataPacket;
+        }
       }
       if (nextStatus && nextStatus !== previous.status) {
         await connection.execute('UPDATE orders SET status=? WHERE id=?', [nextStatus, order.id]);
@@ -1653,7 +1983,7 @@ export async function handleWorkflowRequest(
           : action.notificationScreenshots?.length ? 'Capture de notificación al cliente registrado; etapa de Confirmación completada.'
           : action.preparation ? action.preparation.channel === 'in_person' ? 'Preparación verificada con el cliente presente para entrega inmediata en yarda; sin llamada ni cita futura.' : 'Preparación y cita verificadas con el cliente; sin registrar cobros ni recepción del core.' : action.notes,
         action.notificationScreenshots?.length ? JSON.stringify({ format: 'ack-notification-v1', screenshots: action.notificationScreenshots })
-          : action.downpayment ? '' : action.communication ? JSON.stringify({ format: 'followup-contact-v1', reference: action.evidence || '', communication: action.communication })
+          : action.downpayment ? '' : action.communication ? encodeCommunicationEvidence(action.evidence || '', action.communication)
           : action.evidence || '', workflowTasks(order, events)[0]?.objectiveDueDate || null,
         action.nextDueDate || null, action.nextAction || null, action.blockedBy || null,
         action.outcome === 'completed' ? toMysqlDateTime(action.scheduledAt) : null,
@@ -1738,7 +2068,8 @@ export async function handleWorkflowRequest(
       );
     }
     const ackIncomplete = requestAction.task === 'ack' && ackNotificationRequired(original.createdAt) && !requestAction.notificationScreenshots?.length;
-    const stageIndex = ackIncomplete ? -1 : ['quote', 'ack', 'prepare', 'delivery'].indexOf(requestAction.task);
+    const pendingPrepare = requestAction.task === 'prepare' && requestAction.preparation?.appointmentStatus === 'pending_confirmation';
+    const stageIndex = ackIncomplete || pendingPrepare ? -1 : ['quote', 'ack', 'prepare', 'delivery'].indexOf(requestAction.task);
     await connection.execute(
       'UPDATE orders SET version=version+1,workflow_step=IF(? >= 0,?,workflow_step) WHERE id=?',
       [requestAction.outcome === 'completed' ? stageIndex : -1, Math.min(4, stageIndex + 2), original.id],

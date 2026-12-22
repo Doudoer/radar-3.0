@@ -38,7 +38,7 @@ export async function ensureNotificationTables(pool: Pool): Promise<void> {
       superadmin_enabled TINYINT(1) NOT NULL DEFAULT 1,
       operator_ids JSON NULL,
       external_contact_ids JSON NULL,
-      trigger_notes VARCHAR(255) NULL,
+      trigger_notes TEXT NULL,
       badge_label VARCHAR(80) NULL,
       icon VARCHAR(50) NULL,
       updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
@@ -388,6 +388,88 @@ export async function resolveRecipientsForEvent(
       addRecipient('+584127307933', fallbackName, 'Super Admin', 'superadmin');
     }
   };
+
+  // 0. AVISO DE ENTREGA PROGRAMADA (8:00 a. m. hora de Carolina del Norte)
+  // Destinatarios configurados explícitamente: administradores activos con teléfono,
+  // operadores seleccionados y contactos externos (por ejemplo, el contacto de yarda).
+  // No usa teléfonos fijos de respaldo: si no hay destinatarios con teléfono, se omite y se informa.
+  if (eventKey === 'ENTREGA_PROGRAMADA') {
+    const superadminFlag = channel.superadmin_enabled === true || Number(channel.superadmin_enabled) === 1;
+    if (superadminFlag) {
+      const [admins] = await pool.query<RowDataPacket[]>(
+        "SELECT id, name, phone FROM users WHERE role = 'admin' AND deleted_at IS NULL AND phone IS NOT NULL AND TRIM(phone) <> '' ORDER BY (id = 1) DESC, id ASC"
+      );
+      for (const admin of admins) {
+        if (admin.phone && String(admin.phone).trim()) {
+          addRecipient(admin.phone, admin.name, 'Super Admin', 'superadmin');
+        } else {
+          console.warn('[Wasender] Canal ENTREGA_PROGRAMADA: administrador configurado sin teléfono; se omite.');
+        }
+      }
+    }
+
+    let configuredOperatorIds: number[] = [];
+    try {
+      configuredOperatorIds = Array.isArray(channel.operator_ids)
+        ? channel.operator_ids
+        : JSON.parse(channel.operator_ids || '[]');
+    } catch {
+      configuredOperatorIds = [];
+    }
+    configuredOperatorIds = configuredOperatorIds.map(Number).filter((id) => Number.isFinite(id) && id > 0);
+    if (configuredOperatorIds.length > 0) {
+      const [ops] = await pool.query<RowDataPacket[]>(
+        'SELECT id, name, phone FROM users WHERE id IN (?) AND deleted_at IS NULL',
+        [configuredOperatorIds]
+      );
+      for (const op of ops) {
+        if (op.phone && String(op.phone).trim()) {
+          addRecipient(op.phone, op.name, 'Operador Asignado', 'assigned_operator');
+        } else {
+          console.warn('[Wasender] Canal ENTREGA_PROGRAMADA: operador configurado sin teléfono; se omite.');
+        }
+      }
+    }
+
+    let configuredContactIds: number[] = [];
+    try {
+      configuredContactIds = Array.isArray(channel.external_contact_ids)
+        ? channel.external_contact_ids
+        : JSON.parse(channel.external_contact_ids || '[]');
+    } catch {
+      configuredContactIds = [];
+    }
+    configuredContactIds = configuredContactIds.map(Number).filter((id) => Number.isFinite(id) && id > 0);
+
+    const [contacts] = await pool.query<RowDataPacket[]>(
+      'SELECT * FROM whatsapp_external_contacts WHERE is_active = 1'
+    );
+    for (const c of contacts) {
+      let subs: string[] = [];
+      try {
+        subs = typeof c.subscribed_channels === 'string' ? JSON.parse(c.subscribed_channels) : c.subscribed_channels || [];
+      } catch {
+        subs = [];
+      }
+      const isConfigured = configuredContactIds.includes(Number(c.id)) || (Array.isArray(subs) && subs.includes(eventKey));
+      if (!isConfigured) continue;
+      if (c.phone && String(c.phone).trim()) {
+        addRecipient(c.phone, c.name, c.label || 'Contacto Externo', 'external_contact');
+      } else {
+        console.warn('[Wasender] Canal ENTREGA_PROGRAMADA: contacto externo configurado sin teléfono; se omite.');
+      }
+    }
+
+    return {
+      allowed: recipients.length > 0,
+      channelKey: eventKey,
+      channelName: channel.channel_name,
+      recipients,
+      skippedReason: recipients.length === 0
+        ? 'Sin destinatarios configurados para el aviso de entrega programada.'
+        : undefined,
+    };
+  }
 
   // 0. EXCLUSIVIDAD ABSOLUTA: RESPALDO_AUTOMATICO
   // Por estrictas políticas de seguridad e integridad del archivo SQL,

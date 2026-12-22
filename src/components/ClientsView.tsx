@@ -594,7 +594,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
           <button
             onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
             disabled={currentPage === 1}
-            className="flex cursor-pointer items-center gap-1 rounded-xl border border-[var(--border-color)] bg-[var(--bg-card-subtle)] px-3 py-1.5 text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:text-[var(--text-heading)] disabled:cursor-not-allowed disabled:opacity-40"
+            className="flex cursor-pointer items-center gap-1 rounded-xl border border-[var(--border-color)] bg-[var(--bg-card-subtle)] px-3 py-1.5 text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:text-[var(--text-heading)] disabled:cursor-not-allowed disabled:opacity-100 disabled:border-[var(--border-subtle)] disabled:bg-[var(--bg-card)] disabled:hover:text-[var(--text-secondary)]"
           >
             <span aria-hidden="true" className="material-symbols-outlined text-[16px]">chevron_left</span>
             <span>Anterior</span>
@@ -624,7 +624,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
           <button
             onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
             disabled={currentPage === totalPages}
-            className="flex cursor-pointer items-center gap-1 rounded-xl border border-[var(--border-color)] bg-[var(--bg-card-subtle)] px-3 py-1.5 text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:text-[var(--text-heading)] disabled:cursor-not-allowed disabled:opacity-40"
+            className="flex cursor-pointer items-center gap-1 rounded-xl border border-[var(--border-color)] bg-[var(--bg-card-subtle)] px-3 py-1.5 text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:text-[var(--text-heading)] disabled:cursor-not-allowed disabled:opacity-100 disabled:border-[var(--border-subtle)] disabled:bg-[var(--bg-card)] disabled:hover:text-[var(--text-secondary)]"
           >
             <span>Siguiente</span>
             <span aria-hidden="true" className="material-symbols-outlined text-[16px]">chevron_right</span>
@@ -1723,7 +1723,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                     : 'border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-card-subtle)] hover:text-[var(--text-heading)]'
                 }`}
               >
-                {type.label} <span className="font-mono text-[10px] opacity-70">{count}</span>
+                {type.label} <span className="font-mono text-[10px]">{count}</span>
               </button>
             );
           })}

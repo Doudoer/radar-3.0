@@ -9,7 +9,8 @@ export type NotificationChannelKey =
   | 'BUSQUEDA_SUBASTAS'
   | 'LISTA_RECLAMOS'
   | 'ALERTA_SEGURIDAD'
-  | 'PATIO_COMPATIBILIDAD';
+  | 'PATIO_COMPATIBILIDAD'
+  | 'ENTREGA_PROGRAMADA';
 
 export type NotificationTargetType = 'superadmin_only' | 'creator_dynamic' | 'configurable_multicast';
 
@@ -216,5 +217,19 @@ export const DEFAULT_NOTIFICATION_CHANNELS: NotificationChannelConfig[] = [
     triggerNotes: 'Se dispara al guardar "Compatibilidad y fotos" de una orden con al menos una foto. Configura aquí los números del patio como contactos externos; el texto y cada foto se envían como mensajes separados.',
     badgeLabel: 'Multidestino Configurable',
     icon: 'photo_library',
+  },
+  {
+    key: 'ENTREGA_PROGRAMADA',
+    name: 'Aviso de entrega programada',
+    category: 'Taller & Operaciones',
+    description: 'Aviso automático de las 8:00 a. m. (hora de Carolina del Norte) el día de una cita confirmada de recogida en yarda o envío a domicilio.',
+    targetType: 'configurable_multicast',
+    isEnabled: true,
+    superadminEnabled: true,
+    operatorIds: [],
+    externalContactIds: [],
+    triggerNotes: 'Se dispara a las 8:00 a. m. hora de Carolina del Norte el día de una cita confirmada. Configura aquí administradores, operadores y contactos externos (por ejemplo, el contacto de yarda) que deben recibir el aviso. Los destinatarios sin teléfono se omiten sin bloquear a los demás.',
+    badgeLabel: 'Multidestino Configurable',
+    icon: 'event_available',
   },
 ];

@@ -26,7 +26,7 @@ describe('Horizon navigation preserves Radar access and routes', () => {
     const html = renderToStaticMarkup(<Sidebar currentScreen="dashboard" userRole="admin" onNavigate={() => {}} />);
     expect(html).toContain('aria-label="Operación"');
     expect(html).toContain('aria-label="Administración"');
-    expect(html.match(/class="horizon-nav-item /g)).toHaveLength(16);
+    expect(html.match(/class="horizon-nav-item /g)).toHaveLength(17);
     expect(html).toContain('Mi trabajo de hoy');
     expect(html).toContain('Solicitudes web');
     expect(html).toContain('Landing');

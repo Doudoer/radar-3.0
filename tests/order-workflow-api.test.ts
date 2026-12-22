@@ -196,6 +196,35 @@ describe('workflow API transactional enforcement', () => {
       }
     }
   });
+  it('persists written-only follow-up contacts as v2 without requiring uploaded audio or screenshots', async () => {
+    vi.setSystemTime(new Date('2026-11-05T16:00:00Z'));
+    const events = ['quote', 'ack', 'prepare', 'delivery'].map((task, i) => ({
+      id: i + 1, order_id: 901, task, outcome: 'completed', actor_id: 7, actor_name: 'Actor',
+      created_at: row.created_at, notes: 'Confirmed', evidence: 'Reference',
+    }));
+    const { database, connection } = setup({ status: 'Entregado', delivered_at: new Date('2026-11-01T16:00:00Z') }, events);
+    const communication = { channel: 'call', warrantyWarningGiven: true };
+    const { req, res, end } = request('POST', {
+      version: 1, task: 'post_3', outcome: 'completed', notes: 'Cliente confirmó instalación por llamada',
+      confirmed: true, contactResult: 'answered', partStatus: 'installed_ok', communication,
+    });
+    await handleWorkflowRequest(req, res, '/api/orders/901/workflow', { sub: '7', role: 'operator' }, database, vi.fn());
+    expect(res.statusCode).toBe(201);
+    expect(JSON.parse(String(end.mock.calls[0][0]))).toMatchObject({ version: 2, eventId: '21' });
+    expect(connection.query.mock.calls.some(call => String(call[0]).includes('uploaded_files'))).toBe(false);
+    expect(connection.query.mock.calls.every(call => !String(call[0]).includes('audio'))).toBe(true);
+    const insert = connection.execute.mock.calls.find(call => String(call[0]).includes('INSERT INTO order_workflow_events'));
+    expect(insert?.[1]).toContain(JSON.stringify({ format: 'followup-contact-v2', reference: '', communication }));
+    expect(connection.execute.mock.calls.some(call => String(call[0]).includes('INSERT INTO followup_evidence'))).toBe(false);
+    const contact = connection.execute.mock.calls.find(call => String(call[0]).includes('INSERT INTO order_delivery_followups'));
+    expect(contact?.[1]).toEqual(expect.arrayContaining(['901', 'Authenticated actor', 'call', 'answered', 'installed_ok', 1, null]));
+    expect(connection.execute.mock.calls.some(call => String(call[0]).includes('INSERT INTO call_register'))).toBe(true);
+    expect(connection.execute.mock.calls.some(call => String(call[0]).includes('followup_closed_at'))).toBe(true);
+    for (const call of connection.execute.mock.calls) {
+      if (Array.isArray(call[1])) expect(call[1]).not.toContain(undefined);
+    }
+    expect(connection.commit).toHaveBeenCalledOnce();
+  });
   it('rejects forged actors, impossible dates, invalid task and stale input shapes', () => {
     expect(workflowActionSchema.safeParse({ ...action, actorId: 8 }).success).toBe(false);
     expect(workflowActionSchema.safeParse({ ...action, nextDueDate: '2026-02-31' }).success).toBe(false);
@@ -515,6 +544,61 @@ describe('workflow API transactional enforcement', () => {
       expect(connection.query.mock.calls[3][1]).toEqual(['second.png', '901']);
     }
   });
+  it('persists confirmed new-style appointments without the artificial 16:00 pickup time and records schedule history', async () => {
+    const confirmedPrep = preparationSchema.parse({
+      ...preparation, appointmentStatus: 'confirmed', appointmentDate: '2099-01-05', appointmentTime: '10:30',
+      customerNotes: 'Cliente confirmó hora por llamada',
+    });
+    const { database, connection } = setup({}, acknowledged);
+    const { req, res } = request('POST', { version: 1, task: 'prepare', outcome: 'completed', preparation: confirmedPrep });
+    await handleWorkflowRequest(req, res, '/api/orders/901/workflow', { sub: '7', role: 'operator' }, database, vi.fn());
+    expect(connection.execute.mock.calls.find(call => String(call[0]) === 'UPDATE orders SET status=? WHERE id=?')?.[1])
+      .toEqual(['Listo para Retiro', '901']);
+    const update = connection.execute.mock.calls.find(call => String(call[0]).includes('appointment_status=?'));
+    expect(String(update?.[0])).toContain('scheduled_pickup_at=NULL');
+    expect(String(update?.[0])).toContain('scheduled_pickup_date=?');
+    expect(String(update?.[0])).toContain('scheduled_pickup_time=?');
+    expect(String(update?.[0])).toContain('appointment_confirmed_at=CURRENT_TIMESTAMP');
+    expect(String(update?.[0])).toContain('appointment_confirmed_by=?');
+    expect(String(update?.[0])).toContain('appointment_change_reason=?');
+    expect(update?.[1]).toEqual([
+      JSON.stringify(confirmedPrep), false, false, '', '2099-01-05', '10:30', 'confirmed',
+      7, 'Cliente confirmó hora por llamada', '901',
+    ]);
+    expect(JSON.stringify(update?.[1])).not.toContain('16:00:00');
+    const history = connection.execute.mock.calls.find(call => String(call[0]).includes('INSERT INTO order_schedule_history'));
+    expect(String(history?.[0])).toContain("'workflow'");
+    expect(history?.[1]).toEqual([
+      '901', 'confirmed', null, null, null, '2099-01-05', null, '10:30',
+      'retiro_tienda', 'Cliente confirmó hora por llamada', 7, 'Authenticated actor',
+    ]);
+    const event = connection.execute.mock.calls.find(call => String(call[0]).includes('INSERT INTO order_workflow_events'));
+    expect(event?.[1]).toContain(JSON.stringify(confirmedPrep));
+    expect(connection.commit).toHaveBeenCalledOnce();
+  });
+  it('keeps pending new-style appointments in preparation with pending_confirmation audit history', async () => {
+    const pendingPrep = preparationSchema.parse({
+      ...preparation, appointmentStatus: 'pending_confirmation', appointmentDate: '2099-01-07', appointmentTime: '11:00',
+    });
+    const { database, connection } = setup({}, acknowledged);
+    const { req, res } = request('POST', { version: 1, task: 'prepare', outcome: 'completed', preparation: pendingPrep });
+    await handleWorkflowRequest(req, res, '/api/orders/901/workflow', { sub: '7', role: 'operator' }, database, vi.fn());
+    expect(connection.execute.mock.calls.some(call => String(call[0]) === 'UPDATE orders SET status=? WHERE id=?')).toBe(false);
+    const update = connection.execute.mock.calls.find(call => String(call[0]).includes('appointment_status=?'));
+    expect(String(update?.[0])).toContain('scheduled_pickup_at=NULL');
+    expect(String(update?.[0])).toContain('appointment_confirmed_at=NULL');
+    expect(String(update?.[0])).toContain('appointment_confirmed_by=NULL');
+    expect(update?.[1]).toEqual([
+      JSON.stringify(pendingPrep), false, false, '', '2099-01-07', '11:00', 'pending_confirmation',
+      null, '901',
+    ]);
+    const history = connection.execute.mock.calls.find(call => String(call[0]).includes('INSERT INTO order_schedule_history'));
+    expect(history?.[1]).toEqual([
+      '901', 'pending_confirmation', null, null, null, '2099-01-07', null, '11:00',
+      'retiro_tienda', null, 7, 'Authenticated actor',
+    ]);
+    expect(connection.commit).toHaveBeenCalledOnce();
+  });
   it('never promotes an unanswered/blocked preparation or downgrades an already delivered historical order', async () => {
     const blocked = setup({}, acknowledged);
     const post = request('POST', { version: 1, task: 'prepare', outcome: 'blocked', notes: 'Esperar al cliente', nextAction: 'Volver a contactar', blockedBy: 'Cliente', nextDueDate: '2099-01-01' });
@@ -567,6 +651,69 @@ describe('workflow API transactional enforcement', () => {
       yardPieceReady: true, notifiedRecipients: 2, photosQueued: 3, yardReadyPhotos: readyPhotos,
     });
     expect(connection.commit).toHaveBeenCalledOnce();
+  });
+  it('lets an admin mark a yard piece ready without photos using the owner notification', async () => {
+    const { database, connection } = setup();
+    connection.query.mockReset()
+      .mockResolvedValueOnce([[{
+        id: 901, version: 1, order_code: 'ORD-901', status: 'Pagado', yard_piece_ready: 0,
+        user_id: 12, product_type: 'Engine', stock_nr: 'A-12', year: 2020, brand: 'Toyota', model: 'Camry',
+        customer_name: 'Test Customer',
+      }] as RowDataPacket[], []])
+      .mockResolvedValueOnce([[
+        { phone: '+15550001', is_admin: 1 },
+        { phone: '+15550002', is_admin: 0 },
+      ] as RowDataPacket[], []])
+      .mockResolvedValueOnce([[{ name: 'Admin Uno' }] as RowDataPacket[], []]);
+    const admin = request('POST', { version: 1, photos: [], ownerNotifiedReady: true });
+    const handled = await handleWorkflowRequest(admin.req, admin.res, '/api/orders/901/yard-ready', { sub: '1', role: 'admin' }, database, vi.fn());
+    expect(handled).toBe(true);
+    expect(admin.res.statusCode).toBe(200);
+    expect(JSON.parse(String(admin.end.mock.calls[0][0]))).toMatchObject({
+      yardPieceReady: true, notifiedRecipients: 2, photosQueued: 0, yardReadyPhotos: [], ownerNotifiedReady: true,
+    });
+    const readyUpdate = connection.execute.mock.calls.find(call => String(call[0]).includes('SET yard_piece_ready=1'));
+    expect(JSON.parse(String(readyUpdate?.[1]?.[1]))).toEqual([]);
+    const audits = connection.execute.mock.calls.filter(call => String(call[0]).includes('INSERT INTO audit_logs'));
+    const ownerAudit = audits.find(call => String(call[0]).includes('YARD_PIECE_READY_OWNER_AUTHORIZED'));
+    expect(ownerAudit).toBeTruthy();
+    expect(JSON.parse(String(ownerAudit?.[1]?.[3]))).toMatchObject({
+      orderCode: 'ORD-901', ownerName: 'José Rodríguez', ownerNotificationConfirmed: true, photosCount: 0,
+    });
+    const outbox = connection.execute.mock.calls.filter(call => String(call[0]).includes('notification_outbox'));
+    expect(outbox).toHaveLength(2);
+    const payloads = outbox.map(call => JSON.parse(String(call[1]?.[0])));
+    expect(payloads.some(payload => payload.mediaType === 'image')).toBe(false);
+    const adminText = payloads.find(payload => payload.to === '+15550001')?.text || '';
+    expect(adminText).toContain('notificación del dueño (José Rodríguez)');
+    expect(adminText).not.toContain('verificada con fotos');
+    expect(connection.commit).toHaveBeenCalledOnce();
+  });
+  it('rejects owner-notification photo bypass for non-admins and invalid flags', async () => {
+    const nonAdmin = setup();
+    const nonAdminReq = request('POST', { version: 1, photos: [], ownerNotifiedReady: true });
+    await expect(handleWorkflowRequest(nonAdminReq.req, nonAdminReq.res, '/api/orders/901/yard-ready', { sub: '15', role: 'vendedor_yarda' }, nonAdmin.database, vi.fn()))
+      .rejects.toMatchObject({ statusCode: 403 });
+    expect(nonAdmin.connection.query).not.toHaveBeenCalled();
+    expect(nonAdmin.connection.execute).not.toHaveBeenCalled();
+
+    const invalidFlag = setup();
+    const invalidReq = request('POST', { version: 1, photos: [], ownerNotifiedReady: 'yes' });
+    await expect(handleWorkflowRequest(invalidReq.req, invalidReq.res, '/api/orders/901/yard-ready', { sub: '1', role: 'admin' }, invalidFlag.database, vi.fn()))
+      .rejects.toMatchObject({ statusCode: 400 });
+    expect(invalidFlag.connection.query).not.toHaveBeenCalled();
+
+    const invalidPhotos = setup();
+    invalidPhotos.connection.query.mockReset()
+      .mockResolvedValueOnce([[{
+        id: 901, version: 1, order_code: 'ORD-901', status: 'Pagado', yard_piece_ready: 0,
+        user_id: 12, product_type: 'Engine', year: 2020, brand: 'Toyota', model: 'Camry',
+        customer_name: 'Test Customer',
+      }] as RowDataPacket[], []]);
+    const invalidPhotosReq = request('POST', { version: 1, photos: ['/uploads/a.jpg', '/uploads/a.jpg'], ownerNotifiedReady: true });
+    await expect(handleWorkflowRequest(invalidPhotosReq.req, invalidPhotosReq.res, '/api/orders/901/yard-ready', { sub: '1', role: 'admin' }, invalidPhotos.database, vi.fn()))
+      .rejects.toMatchObject({ statusCode: 400 });
+    expect(invalidPhotos.connection.execute).not.toHaveBeenCalled();
   });
   it('requires 3 to 10 valid uploaded photos before confirming a yard piece ready', async () => {
     for (const photos of [undefined, readyPhotos.slice(0, 2), [...readyPhotos, readyPhotos[0]], Array.from({ length: 11 }, (_, i) => `/uploads/photo-${i}.jpg`)]) {
@@ -1060,6 +1207,81 @@ describe('workflow API transactional enforcement', () => {
     expect(connection.execute.mock.calls.some(call => String(call[0]).includes('downpayment_verified=1'))).toBe(true);
     expect(connection.execute.mock.calls.some(call => String(call[0]).includes("status='Pagado'"))).toBe(true);
     expect(connection.commit).toHaveBeenCalledOnce();
+  });
+  it('returns bounded PBX metadata by order/phone suffix without exposing audio and allows every reader role', async () => {
+    for (const role of ['admin', 'operator', 'marketing', 'dispatcher', 'rct']) {
+      const { database, connection } = setup();
+      connection.query.mockReset()
+        .mockResolvedValueOnce([[{ id: 901, order_code: 'ORD-TEST', customer_id: 1, contact_phone: '555-123-4567', customer_phone: null }] as RowDataPacket[], []])
+        .mockResolvedValueOnce([[
+          { id: 5, direction: 'inbound', status: 'answered', started_at: '2026-11-05T15:00:00Z', duration_seconds: 42, answered_by_ext: '202', agent_name: 'Ana' },
+          { id: 4, direction: 'outbound', status: 'missed', started_at: '2026-11-04T15:00:00Z', duration_seconds: 0, answered_by_ext: null, agent_name: null },
+        ] as RowDataPacket[], []]);
+      const { req, res, end } = request('GET');
+      const broadcast = vi.fn();
+      expect(await handleWorkflowRequest(req, res, '/api/orders/901/pbx-context', { sub: '3', role }, database, broadcast)).toBe(true);
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(String(end.mock.calls[0][0]))).toEqual({
+        calls: [
+          { id: 5, direction: 'inbound', status: 'answered', startedAt: '2026-11-05T15:00:00.000Z', durationSeconds: 42, attendedBy: 'Ana', agentName: 'Ana' },
+          { id: 4, direction: 'outbound', status: 'missed', startedAt: '2026-11-04T15:00:00.000Z', durationSeconds: 0, attendedBy: null, agentName: null },
+        ],
+        totalCalls: 2,
+        lastCallAt: '2026-11-05T15:00:00.000Z',
+        isRepeatCaller: true,
+      });
+      expect(broadcast).not.toHaveBeenCalled();
+      const pbxQuery = String(connection.query.mock.calls[1][0]);
+      expect(pbxQuery).toContain('FROM pbx_call_logs');
+      expect(pbxQuery).toContain('LIMIT 10');
+      expect(pbxQuery).not.toMatch(/recording_url|recording_mime_type|qa_result|transcript/);
+      expect(connection.query.mock.calls[1][1]).toEqual(['901', 'ORD-TEST', 1, '%51234567']);
+    }
+  });
+  it('denies PBX context to yard and unknown roles without querying and validates method/order', async () => {
+    for (const role of ['vendedor_yarda', 'guest']) {
+      const { database, connection } = setup();
+      const { req, res } = request('GET');
+      expect(await handleWorkflowRequest(req, res, '/api/orders/901/pbx-context', { sub: '15', role }, database, vi.fn())).toBe(true);
+      expect(res.statusCode).toBe(403);
+      expect(connection.query).not.toHaveBeenCalled();
+    }
+    const method = setup();
+    const post = request('POST', {});
+    await handleWorkflowRequest(post.req, post.res, '/api/orders/901/pbx-context', { sub: '3', role: 'marketing' }, method.database, vi.fn());
+    expect(post.res.statusCode).toBe(405);
+    expect(method.connection.query).not.toHaveBeenCalled();
+    const missing = setup();
+    missing.connection.query.mockReset().mockResolvedValueOnce([[], []]);
+    const empty = request('GET');
+    await expect(handleWorkflowRequest(empty.req, empty.res, '/api/orders/901/pbx-context', { sub: '3', role: 'marketing' }, missing.database, vi.fn()))
+      .rejects.toMatchObject({ statusCode: 404 });
+  });
+  it('degrades PBX context to an empty safe payload when metadata is unavailable or times out', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const failed = setup();
+    const orderRow = { id: 901, order_code: 'ORD-TEST', customer_id: 1, contact_phone: '555-123-4567', customer_phone: null };
+    failed.connection.query.mockReset()
+      .mockResolvedValueOnce([[orderRow] as RowDataPacket[], []])
+      .mockRejectedValueOnce(new Error('Table pbx_call_logs missing'));
+    const first = request('GET');
+    await handleWorkflowRequest(first.req, first.res, '/api/orders/901/pbx-context', { sub: '3', role: 'marketing' }, failed.database, vi.fn());
+    expect(first.res.statusCode).toBe(200);
+    expect(JSON.parse(String(first.end.mock.calls[0][0]))).toEqual({ calls: [], totalCalls: 0, lastCallAt: null, isRepeatCaller: false });
+
+    vi.useFakeTimers();
+    const hanging = setup();
+    hanging.connection.query.mockReset()
+      .mockResolvedValueOnce([[orderRow] as RowDataPacket[], []])
+      .mockImplementationOnce(() => new Promise(() => {}));
+    const second = request('GET');
+    const run = handleWorkflowRequest(second.req, second.res, '/api/orders/901/pbx-context', { sub: '3', role: 'marketing' }, hanging.database, vi.fn());
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(1600);
+    expect(await run).toBe(true);
+    expect(second.res.statusCode).toBe(200);
+    expect(JSON.parse(String(second.end.mock.calls[0][0]))).toEqual({ calls: [], totalCalls: 0, lastCallAt: null, isRepeatCaller: false });
+    expect(warn).toHaveBeenCalled();
   });
 });
 

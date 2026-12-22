@@ -5,6 +5,7 @@ import {
   YARD_READY_PHOTOS_MAX,
   YARD_READY_PHOTOS_MIN,
   parseYardReadyPhotoList,
+  yardReadyOwnerOverridePhotosSchema,
   yardReadyPhotosSchema,
 } from '../src/utils/yardReadyPhotos';
 import {
@@ -44,6 +45,15 @@ describe('yardReadyPhotosSchema', () => {
     const claimResult = claimReadyPhotosSchema.safeParse(photos.slice(0, 2));
     expect(claimResult.success).toBe(false);
     expect(claimResult.error?.issues[0]?.message).toBe('Debes subir al menos 3 fotos de la pieza de cambio.');
+  });
+
+  it('accepts optional uploaded photos for an owner-authorized admin confirmation', () => {
+    expect(yardReadyOwnerOverridePhotosSchema.safeParse([]).success).toBe(true);
+    expect(yardReadyOwnerOverridePhotosSchema.safeParse(photos.slice(0, 2)).success).toBe(true);
+    expect(yardReadyOwnerOverridePhotosSchema.safeParse(photos).success).toBe(true);
+    expect(yardReadyOwnerOverridePhotosSchema.safeParse(['/uploads/a.jpg', '/uploads/a.jpg']).success).toBe(false);
+    expect(yardReadyOwnerOverridePhotosSchema.safeParse(Array.from({ length: YARD_READY_PHOTOS_MAX + 1 }, (_, i) => `/uploads/lista-${i + 1}.jpg`)).success).toBe(false);
+    expect(yardReadyOwnerOverridePhotosSchema.safeParse(['https://radar.test/uploads/a.jpg']).success).toBe(false);
   });
 
   it('parses stored JSON lists safely', () => {
@@ -88,6 +98,14 @@ describe('formatYardReadyMessage', () => {
     expect(claim).toContain('Ubicación / Pallet: P-4');
     expect(claim).toContain('Motivo del reclamo: Pieza incorrecta');
     expect(claim).toContain('📷 2 fotos de la pieza a continuación');
+  });
+
+  it('documents owner authorization without claiming that photos verified the piece', () => {
+    const owner = formatYardReadyMessage({ ...base, ownerAuthorized: true }, 0, false);
+    expect(owner).toContain('Autorizada por: notificación del dueño (José Rodríguez)');
+    expect(owner).toContain('confirmación del dueño');
+    expect(owner).not.toContain('verificada con fotos');
+    expect(owner).not.toContain('📷');
   });
 });
 
@@ -209,6 +227,38 @@ describe('queueYardReadyDispatch', () => {
       expect(payload.text).toContain('Motivo del reclamo: Pieza incorrecta');
       expect(payload.text).toContain('📷 3 fotos');
     });
+  });
+
+  it('queues an owner-authorized notice without photos or photo-verification wording', async () => {
+    const { connection, execute } = makeConnection([
+      { phone: '04141234567', is_admin: 1 },
+      { phone: '04249876543', is_admin: 0 },
+    ]);
+
+    const result = await queueYardReadyDispatch(connection, {
+      kind: 'venta',
+      orderId: 13,
+      version: 1,
+      orderCode: 'ORD-13',
+      customerName: 'Ana Ruiz',
+      vehicle: '2012 Toyota Camry',
+      part: 'Motor',
+      operatorId: 1,
+      operatorName: 'Douglas Villalobos',
+      advisorId: 9,
+      photos: [],
+      ownerAuthorized: true,
+      baseUrl: 'https://radar.test',
+    });
+
+    expect(result).toEqual({ notifiedRecipients: 2, textQueued: 2, photosQueued: 0 });
+    const payloads = execute.mock.calls.map((call) => JSON.parse(String(call[1][0])));
+    expect(payloads).toHaveLength(2);
+    const adminText = payloads.find((payload) => payload.to === '+584141234567')?.text || '';
+    expect(adminText).toContain('Autorizada por: notificación del dueño (José Rodríguez)');
+    expect(adminText).not.toContain('verificada con fotos');
+    expect(adminText).not.toContain('📷');
+    payloads.forEach((payload) => expect(payload.mediaType).toBeUndefined());
   });
 
   it('does not count photos when the signing secret is missing', async () => {

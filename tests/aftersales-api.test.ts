@@ -64,22 +64,191 @@ const request = (method: string, data?: unknown) => {
   return { req, res, end };
 };
 describe('verified aftersales API', () => {
-  it('allows delegated postdelivery read access but denies it before delivery and keeps refunds admin-only', async () => {
+  it('allows cross-advisor team read access without delivery and keeps refunds admin-only', async () => {
     for (const delivered of [true, false]) {
-      const { database, connection } = setup({ followup_user_id: 8, delivered_at: delivered ? new Date() : null });
+      const { database } = setup({ followup_user_id: 8, delivered_at: delivered ? new Date() : null, user_id: 7 });
       const { req, res, end } = request('GET');
-      const result = handleAftersalesRequest(req, res, '/api/orders/901/aftersales', { sub: '8', role: 'operator' }, database, vi.fn());
-      if (delivered) {
-        await result;
-        expect(JSON.parse(String(end.mock.calls[0][0]))).toMatchObject({ canManage: true, canAdmin: false });
-      } else {
-        await expect(result).rejects.toThrow(/operador asignado/);
-        expect(connection.rollback).toHaveBeenCalledOnce();
-      }
+      await handleAftersalesRequest(req, res, '/api/orders/901/aftersales', { sub: '8', role: 'operator' }, database, vi.fn());
+      expect(JSON.parse(String(end.mock.calls[0][0]))).toMatchObject({
+        canManage: true, canAdmin: false, canContact: true, canDecide: false,
+      });
+    }
+    for (const role of ['operator', 'dispatcher', 'rct', 'marketing']) {
+      const { database } = setup({ user_id: 7, delivered_at: null });
+      const { req, res, end } = request('GET');
+      await handleAftersalesRequest(req, res, '/api/orders/901/aftersales', { sub: '42', role }, database, vi.fn());
+      expect(JSON.parse(String(end.mock.calls[0][0]))).toMatchObject({ canManage: true, canContact: true, canAdmin: false });
     }
     const { apply } = setup({ followup_user_id: 8 });
-    await expect(apply({ action: 'refund_update', id: 9, stage: 'completed', notes: 'Refund attempt', files: [], execution: cash },
+    await expect(apply({ action: 'refund_update', id: 9, stage: 'completed', notes: 'Refund attempt', execution: cash },
       { sub: '8', role: 'operator' })).rejects.toThrow(/administración/);
+  });
+  it('lets a cross-advisor team member add a written contact note with history and customer timeline', async () => {
+    const { database, connection, row, context } = setup({ user_id: 7, customer_id: 55, status: 'Reclamo', delivered_at: null, version: 3 });
+    const originalQuery = connection.query.getMockImplementation()!;
+    connection.query.mockImplementation(async (...args) => {
+      if (String(args[0]).includes('FROM api_idempotency')) {
+        return [[{ user_id: 42, request_hash: context.hash, resource_id: null }] as RowDataPacket[], []];
+      }
+      return originalQuery(...args);
+    });
+    const note = 'Cliente confirmó que llevará la pieza al taller el lunes';
+    const input = request('POST', { version: 3, idempotencyKey: 'b6fbe592-e2eb-46a9-9f60-a7f3db45eea2',
+      data: { action: 'contact_note', notes: note, channel: 'whatsapp', claimId: 8, refundId: 9 } });
+    const broadcast = vi.fn();
+    await handleAftersalesRequest(input.req, input.res, '/api/orders/901/aftersales', { sub: '42', role: 'operator' }, database, broadcast);
+    expect(input.res.statusCode).toBe(200);
+    expect(JSON.parse(String(input.end.mock.calls[0][0]))).toEqual({ ok: true });
+    expect(row.status).toBe('Reclamo');
+    expect(connection.execute.mock.calls.some(call => String(call[0]).includes('UPDATE orders SET version=version+1'))).toBe(true);
+    expect(broadcast).toHaveBeenCalledWith('order:updated', expect.objectContaining({ orderId: 901, action: 'AFTERSALES_UPDATED' }));
+    const history = connection.execute.mock.calls.find(call => String(call[0]).includes('INSERT INTO order_aftersales_history'));
+    expect(history).toBeTruthy();
+    expect(history![1]).toEqual(expect.arrayContaining([901, 'contact_note', `[WHATSAPP] ${note}`]));
+    expect(String((history![1] as unknown[])[3])).toContain('"channel":"whatsapp"');
+    const details = JSON.parse(String((history![1] as unknown[])[3]));
+    expect(details).toMatchObject({ action: 'contact_note', channel: 'whatsapp', claimId: 8, refundId: 9,
+      note, notes: note, source: 'aftersales', orderId: 901 });
+    expect(history![1]).toEqual(expect.arrayContaining([42, 'Test actor']));
+    const conversation = connection.execute.mock.calls.find(call => String(call[0]).includes('INSERT INTO customer_conversation_notes'));
+    expect(conversation).toBeTruthy();
+    expect(conversation![1]).toEqual(expect.arrayContaining([55, 901, 42, 'Test actor', 'nota', `[WHATSAPP] ${note}`]));
+    expect(connection.execute.mock.calls.some(call => String(call[0]).includes('SET status='))).toBe(false);
+  });
+  it('stores contact note history without a linked customer and accepts closed or undelivered orders', async () => {
+    const { apply, connection } = setup({ user_id: 7, customer_id: null, status: 'Reembolsado', delivered_at: null });
+    await apply({ action: 'contact_note', notes: 'Cliente llamó para confirmar el cierre del caso', channel: 'call', claimId: 8 },
+      { sub: '42', role: 'dispatcher' });
+    const history = connection.execute.mock.calls.find(call => String(call[0]).includes('INSERT INTO order_aftersales_history'));
+    expect(history![1]).toEqual(expect.arrayContaining([901, 'contact_note', '[LLAMADA] Cliente llamó para confirmar el cierre del caso']));
+    expect(connection.execute.mock.calls.some(call => String(call[0]).includes('INSERT INTO customer_conversation_notes'))).toBe(false);
+    expect(connection.execute.mock.calls.some(call => String(call[0]).includes('SET status='))).toBe(false);
+  });
+  it('rejects contact notes whose linked claim or refund belongs to another order', async () => {
+    const badClaim = setup({ customer_id: 55 });
+    badClaim.context.claim = null as unknown as RowDataPacket;
+    await expect(badClaim.apply({ action: 'contact_note', notes: 'Nota con reclamo ajeno', claimId: 999 },
+      { sub: '7', role: 'operator' })).rejects.toThrow(/reclamo indicado no pertenece/);
+    const badRefund = setup({ customer_id: 55 });
+    badRefund.context.refund = null as unknown as RowDataPacket;
+    await expect(badRefund.apply({ action: 'contact_note', notes: 'Nota con reembolso ajeno', refundId: 999 },
+      { sub: '7', role: 'operator' })).rejects.toThrow(/reembolso indicado no pertenece/);
+  });
+  it('does not allow contact notes on deleted orders', async () => {
+    const { apply } = setup({ deleted_at: new Date() });
+    await expect(apply({ action: 'contact_note', notes: 'Orden eliminada no permite notas' })).rejects.toThrow(/encontrada/);
+  });
+  it('keeps vendedor_yarda limited to invoice and rejects claim, refund and contact actions', async () => {
+    for (const data of [
+      { action: 'claim_create', notes: 'Forbidden claim by yard seller', files: [], nextDate: today },
+      { action: 'refund_create', amount: 10, notes: 'Forbidden refund by yard seller', files: [], pieceRequired: false },
+      { action: 'claim_update', id: 8, stage: 'review', notes: 'Forbidden update by yard seller', files: [], nextDate: today },
+      { action: 'refund_update', id: 9, stage: 'review', notes: 'Forbidden refund update by yard seller', files: [] },
+      { action: 'contact_note', notes: 'Forbidden contact note by yard seller' },
+    ]) {
+      const { database } = setup({ user_id: 7 });
+      const input = request('POST', { version: 1, idempotencyKey: 'b6fbe592-e2eb-46a9-9f60-a7f3db45eea3', data });
+      await expect(handleAftersalesRequest(input.req, input.res, '/api/orders/901/aftersales',
+        { sub: '7', role: 'vendedor_yarda' }, database, vi.fn())).rejects.toThrow(/administración|permiso/);
+    }
+  });
+  it('denies admin-only decisions and foreign claim updates to non-admin advisors while admins can decide', async () => {
+    const operator = { sub: '7', role: 'operator' };
+    const { apply, context } = setup({ status: 'Reclamo' });
+    for (const data of [
+      { action: 'refund_update', id: 9, stage: 'review', notes: 'Refund review attempt' },
+      { action: 'core_receive', notes: 'Core reception attempt', confirmed: true, files: [] },
+      { action: 'core_refund', execution: cash },
+      { action: 'warranty_correct', days: 90, notes: 'Warranty correction attempt' },
+    ]) await expect(apply(data, operator)).rejects.toThrow(/administración/);
+    context.claim.assigned_user_id = 99;
+    await expect(apply({ action: 'claim_update', id: 8, stage: 'review', notes: 'Foreign claim update try',
+      files: [], nextDate: today }, operator)).rejects.toThrow(/responsable/);
+    context.claim.assigned_user_id = 7;
+    await expect(apply({ action: 'claim_update', id: 8, stage: 'denied', notes: 'Denied claim attempt',
+      files: [], notified: true }, operator)).rejects.toThrow(/administración/);
+    await expect(apply({ action: 'claim_update', id: 8, stage: 'resolved', notes: 'Assigned advisor resolves',
+      files: [], notified: true }, operator)).resolves.toBeUndefined();
+    const admin = setup({ status: 'Reclamo' });
+    await expect(admin.apply({ action: 'claim_update', id: 8, stage: 'denied', notes: 'Admin denies claim',
+      files: [], notified: true })).resolves.toBeUndefined();
+  });
+  it('still rejects a second pending purchase refund for the same order', async () => {
+    const { apply, connection } = setup({ status: 'Entregado' });
+    const originalQuery = connection.query.getMockImplementation()!;
+    connection.query.mockImplementation(async (...args) => {
+      if (String(args[0]).includes('FROM refund_requests') && String(args[0]).includes("status='pending'")) {
+        return [[{ id: 9 }] as RowDataPacket[], []];
+      }
+      return originalQuery(...args);
+    });
+    await expect(apply({ action: 'refund_create', amount: 50, notes: 'Second pending refund request',
+      files: [], pieceRequired: false })).rejects.toThrow(/pendiente/);
+    expect(connection.execute.mock.calls.some(call => String(call[0]).includes('INSERT INTO refund_requests'))).toBe(false);
+  });
+  it('restores the previous order status for partial completed and rejected refunds', async () => {
+    for (const stage of ['completed', 'rejected'] as const) {
+      const { apply, row, context } = setup({ status: 'Solicitud Reembolso' });
+      context.refund.review_stage = stage === 'completed' ? 'approved' : 'requested';
+      await apply({ action: 'refund_update', id: 9, stage, notes: 'Refund status restoration check',
+        execution: stage === 'completed' ? cash : undefined });
+      expect(row.status).toBe('Entregado');
+    }
+  });
+  it('returns authoritative role capabilities, names and last contact context from GET', async () => {
+    const { database, context } = setup({ user_id: 7, owner_name: 'Asesor Dueño', followup_advisor_name: 'Asesor Seguimiento' });
+    const contactAt = '2026-12-20T15:30:00.000Z';
+    const contactNote = '[LLAMADA] Cliente confirmó retiro el martes';
+    context.openClaims = [
+      { id: 8, assigned_user_id: 7, assigned_user_name: 'Asesor Siete', evidence_files: null, warranty_snapshot: null },
+      { id: 11, assigned_user_id: 99, assigned_user_name: 'Asesor Noventa y Nueve', evidence_files: null, warranty_snapshot: null },
+    ] as RowDataPacket[];
+    context.getRefunds = [
+      { id: 9, amount: '100', refund_scope: 'purchase', status: 'pending', requested_by: 7, requested_by_name: 'Asesor Siete' },
+      { id: 10, amount: '50', refund_scope: 'purchase', status: 'pending', requested_by: 99, requested_by_name: 'Asesor Noventa y Nueve' },
+    ] as RowDataPacket[];
+    context.getHistory = [
+      { id: 3, action: 'contact_note', notes: contactNote, created_at: contactAt,
+        details: JSON.stringify({ action: 'contact_note', channel: 'call', notes: contactNote, claimId: 8 }) },
+    ] as RowDataPacket[];
+    const read = async (claims: { sub: string; role: string }) => {
+      const input = request('GET');
+      await handleAftersalesRequest(input.req, input.res, '/api/orders/901/aftersales', claims, database, vi.fn());
+      return JSON.parse(String(input.end.mock.calls[0][0]));
+    };
+    const admin = await read({ sub: '7', role: 'admin' });
+    expect(admin).toMatchObject({
+      canManage: true, canAdmin: true, canContact: true, canDecide: true,
+      canManageClaimIds: [8, 11], canManageRefundIds: [9, 10],
+      canUpdateWarranty: true, canReceiveCore: true, canRefundCore: true, canInvoice: true,
+      last_contact_note: contactNote, last_contact_at: contactAt,
+      ownerName: 'Asesor Dueño', advisorName: 'Asesor Dueño', followupAdvisorName: 'Asesor Seguimiento',
+    });
+    expect(admin.history[0].details).toMatchObject({ action: 'contact_note', channel: 'call', claimId: 8 });
+    expect(admin.claims[0]).toMatchObject({ id: 8, assigned_user_name: 'Asesor Siete',
+      last_contact_note: contactNote, last_contact_at: contactAt });
+    expect(admin.claims[1]).toMatchObject({ id: 11, assigned_user_name: 'Asesor Noventa y Nueve',
+      last_contact_note: contactNote, last_contact_at: contactAt });
+    expect(admin.refunds[0]).toMatchObject({ id: 9, requested_by_name: 'Asesor Siete' });
+    const operator = await read({ sub: '7', role: 'operator' });
+    expect(operator).toMatchObject({
+      canManage: true, canAdmin: false, canContact: true, canDecide: false,
+      canManageClaimIds: [8], canManageRefundIds: [],
+      canUpdateWarranty: false, canReceiveCore: false, canRefundCore: false, canInvoice: true,
+    });
+    for (const role of ['dispatcher', 'rct', 'marketing']) {
+      const payload = await read({ sub: '42', role });
+      expect(payload).toMatchObject({
+        canManage: true, canContact: true, canAdmin: false, canDecide: false,
+        canManageClaimIds: [], canManageRefundIds: [],
+      });
+    }
+    const yard = await read({ sub: '7', role: 'vendedor_yarda' });
+    expect(yard).toMatchObject({
+      canManage: false, canAdmin: false, canContact: false, canDecide: false,
+      canManageClaimIds: [], canManageRefundIds: [], canInvoice: false,
+      canUpdateWarranty: false, canReceiveCore: false, canRefundCore: false,
+    });
   });
   it('creates claims with original terms and follows review, resolution, notification and replacement', async () => {
     const { apply, row, context, connection } = setup();

@@ -24,6 +24,7 @@ export interface YardReadyDispatchParams {
   claimAssigneeId?: number | null;
   photos: string[];
   baseUrl: string;
+  ownerAuthorized?: boolean;
 }
 
 export interface YardReadyDispatchResult {
@@ -35,7 +36,7 @@ export interface YardReadyDispatchResult {
 const hashKey = (value: string, length = 32) => crypto.createHash('sha256').update(value).digest('hex').slice(0, length);
 
 export const formatYardReadyMessage = (
-  params: Pick<YardReadyDispatchParams, 'kind' | 'orderCode' | 'customerName' | 'vehicle' | 'part' | 'stockNumber' | 'claimReason' | 'operatorName'>,
+  params: Pick<YardReadyDispatchParams, 'kind' | 'orderCode' | 'customerName' | 'vehicle' | 'part' | 'stockNumber' | 'claimReason' | 'operatorName' | 'ownerAuthorized'>,
   photoCount: number,
   includePhotos: boolean,
 ): string => {
@@ -52,6 +53,7 @@ export const formatYardReadyMessage = (
     if (params.claimReason) lines.push(`Motivo del reclamo: ${params.claimReason}`);
   }
   if (params.operatorName) lines.push(`Confirmada por: ${params.operatorName}`);
+  if (params.ownerAuthorized) lines.push('Autorizada por: notificación del dueño (José Rodríguez)');
   if (includePhotos && photoCount > 0) {
     lines.push(`📷 ${photoCount} ${photoCount === 1 ? 'foto' : 'fotos'} de la pieza a continuación`);
   }
@@ -59,9 +61,11 @@ export const formatYardReadyMessage = (
   lines.push(
     isClaim
       ? 'La pieza de cambio está lista en patio. Coordinen con el cliente para realizar el cambio.'
-      : includePhotos
-        ? 'La pieza ya está lista en patio y fue verificada con fotos por el operador.'
-        : 'La pieza ya está lista en patio. Contacta al cliente para acordar retiro/entrega y pasa la orden a *Listo para Retiro*.',
+      : params.ownerAuthorized
+        ? 'La pieza ya está lista en patio por confirmación del dueño. Contacta al cliente para acordar retiro/entrega y pasa la orden a *Listo para Retiro*.'
+        : includePhotos
+          ? 'La pieza ya está lista en patio y fue verificada con fotos por el operador.'
+          : 'La pieza ya está lista en patio. Contacta al cliente para acordar retiro/entrega y pasa la orden a *Listo para Retiro*.',
   );
   return lines.join('\n');
 };
@@ -114,7 +118,7 @@ export async function queueYardReadyDispatch(
     addRecipient(SUPERADMIN_FALLBACK_PHONE, true);
   }
 
-  const adminMessage = formatYardReadyMessage({ ...params, operatorName }, params.photos.length, true);
+  const adminMessage = formatYardReadyMessage({ ...params, operatorName }, params.photos.length, params.photos.length > 0);
   const plainMessage = formatYardReadyMessage({ ...params, operatorName }, params.photos.length, false);
   const cycleKey = `yard-ready:${params.kind}:${params.orderId}:v${params.version}`;
 

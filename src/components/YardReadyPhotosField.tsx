@@ -28,6 +28,7 @@ const YardReadyPhotosField: React.FC<YardReadyPhotosFieldProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const busy = uploading || disabled;
+  const optional = minPhotos === 0;
   const remaining = Math.max(0, maxPhotos - photos.length);
   const missing = Math.max(0, minPhotos - photos.length);
   const canAddMore = remaining > 0;
@@ -82,14 +83,16 @@ const YardReadyPhotosField: React.FC<YardReadyPhotosFieldProps> = ({
       <div className="flex items-center justify-between gap-2">
         <span className="text-[11.5px] font-bold text-slate-200 flex items-center gap-1.5">
           <span aria-hidden="true" className="material-symbols-outlined text-[16px] text-amber-400">photo_camera</span>
-          Fotos de la pieza lista
+          Fotos de la pieza lista{optional ? ' (opcional)' : ''}
         </span>
-        <span className={`text-[10.5px] font-bold px-2 py-0.5 rounded-lg border ${photos.length >= minPhotos ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300' : 'bg-amber-500/15 border-amber-500/30 text-amber-300'}`}>
+        <span className={`text-[10.5px] font-bold px-2 py-0.5 rounded-lg border ${optional || photos.length >= minPhotos ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300' : 'bg-amber-500/15 border-amber-500/30 text-amber-300'}`}>
           {photos.length}/{maxPhotos}
         </span>
       </div>
       <p className="text-[10.5px] text-slate-400 leading-relaxed">
-        Toma o selecciona mínimo {minPhotos} y máximo {maxPhotos} fotos claras de la pieza física. Se enviarán al super administrador por WhatsApp.
+        {optional
+          ? `Adjunta hasta ${maxPhotos} fotos claras de la pieza física si están disponibles. Se enviarán al super administrador por WhatsApp.`
+          : `Toma o selecciona mínimo ${minPhotos} y máximo ${maxPhotos} fotos claras de la pieza física. Se enviarán al super administrador por WhatsApp.`}
       </p>
 
       <input
@@ -166,10 +169,14 @@ const YardReadyPhotosField: React.FC<YardReadyPhotosFieldProps> = ({
         </div>
       )}
 
-      <div className={`text-[10.5px] font-bold ${missing > 0 ? 'text-amber-300' : 'text-emerald-300'}`}>
-        {missing > 0
-          ? `Faltan ${missing} ${missing === 1 ? 'foto' : 'fotos'} para confirmar.`
-          : `${photos.length} ${photos.length === 1 ? 'foto lista' : 'fotos listas'} para enviar.`}
+      <div className={`text-[10.5px] font-bold ${!optional && missing > 0 ? 'text-amber-300' : 'text-emerald-300'}`}>
+        {optional
+          ? photos.length === 0
+            ? 'Sin fotos. Puedes confirmar con la autorización del dueño.'
+            : `${photos.length} ${photos.length === 1 ? 'foto lista' : 'fotos listas'} para enviar.`
+          : missing > 0
+            ? `Faltan ${missing} ${missing === 1 ? 'foto' : 'fotos'} para confirmar.`
+            : `${photos.length} ${photos.length === 1 ? 'foto lista' : 'fotos listas'} para enviar.`}
       </div>
     </div>
   );
