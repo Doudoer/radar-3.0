@@ -152,6 +152,7 @@ export default function App() {
     loadMoreYardOrders,
     searchYardOrders,
     webRequestsNewCount,
+    payrollNotifications,
   } = useRadarData(authenticated && !authChecking && !callsPortalActive && !invPortalActive, authUser?.role);
   const isYardRole = userRole === 'vendedor_yarda';
   const canManageWebRequests = ['admin', 'operator', 'dispatcher', 'rct', 'marketing'].includes(userRole);
@@ -482,6 +483,7 @@ export default function App() {
     workflowTasks,
     legacyFollowups: pendingFollowupItems,
     incomingCalls: incomingCallAlerts,
+    payrollNotifications,
     onOpenOrder: handleSelectOrder,
     onOpenYardReadyWorkflow: handleOpenYardReadyWorkflow,
     onOpenClaims: handleOpenClaims,
@@ -489,6 +491,7 @@ export default function App() {
     onOpenOrderConversation: (orderId) => handleSelectOrderTab(orderId, 'conversaciones'),
     onOpenCallLog: () => handleNavigate('llamadas'),
     onDismissCall: dismissIncomingCall,
+    onOpenProfile: () => openProfileFor(),
   }), [
     yardAlertNow,
     yardReadyAlerts,
@@ -501,6 +504,8 @@ export default function App() {
     handleOpenWorkflowTask,
     handleSelectOrderTab,
     dismissIncomingCall,
+    openProfileFor,
+    payrollNotifications,
     orders,
     userRole,
     authUser?.id,

@@ -660,9 +660,14 @@ export const listActiveIncomingCalls = async (pool: Pool): Promise<PbxCallRecord
   return rows.map(mapCallRow);
 };
 
-export const PBX_BUSINESS_TIMEZONE = 'America/New_York';
+export const PBX_BUSINESS_TIMEZONE = 'America/Tegucigalpa';
 export const PBX_BUSINESS_START_HOUR = 8;
 export const PBX_BUSINESS_END_HOUR = 17;
+export interface PbxBusinessHoursConfig {
+  timeZone?: string;
+  startHour?: number;
+  endHour?: number;
+}
 
 const getTimeZoneParts = (date: Date, timeZone = PBX_BUSINESS_TIMEZONE) => {
   const parts = new Intl.DateTimeFormat('en-CA', {
@@ -692,9 +697,12 @@ const getTimeZoneParts = (date: Date, timeZone = PBX_BUSINESS_TIMEZONE) => {
 export const getPbxBusinessDate = (value: Date | string = new Date()): string =>
   getTimeZoneParts(typeof value === 'string' ? new Date(value) : value).dateStr;
 
-export const isDuringPbxBusinessHours = (value: Date | string): boolean => {
-  const { hour } = getTimeZoneParts(typeof value === 'string' ? new Date(value) : value);
-  return hour >= PBX_BUSINESS_START_HOUR && hour < PBX_BUSINESS_END_HOUR;
+export const isDuringPbxBusinessHours = (value: Date | string, config: PbxBusinessHoursConfig = {}): boolean => {
+  const timeZone = config.timeZone || PBX_BUSINESS_TIMEZONE;
+  const startHour = Number.isFinite(config.startHour) ? Number(config.startHour) : PBX_BUSINESS_START_HOUR;
+  const endHour = Number.isFinite(config.endHour) ? Number(config.endHour) : PBX_BUSINESS_END_HOUR;
+  const { hour } = getTimeZoneParts(typeof value === 'string' ? new Date(value) : value, timeZone);
+  return hour >= startHour && hour < endHour;
 };
 
 const tzOffsetMinutesAt = (utcMs: number): number => {
@@ -1415,7 +1423,7 @@ export const listPbxDailyAnalytics = async (
     today,
     startDate,
     endDate,
-    businessHours: { start: '08:00', end: '17:00', timeZone: PBX_BUSINESS_TIMEZONE },
+    businessHours: { start: `${String(PBX_BUSINESS_START_HOUR).padStart(2, '0')}:00`, end: `${String(PBX_BUSINESS_END_HOUR).padStart(2, '0')}:00`, timeZone: PBX_BUSINESS_TIMEZONE },
     days: sorted,
     employeePerformance,
   };

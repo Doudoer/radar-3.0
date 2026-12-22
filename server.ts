@@ -77,6 +77,7 @@ import {
   penaltyAppealSchema,
   penaltyAppealResolveSchema,
   penaltySettingsSchema,
+  cancellationRuleUpdateSchema,
   evidenceReviewSchema,
   wasenderDispatchSchema,
   backupRestoreSchema,
@@ -103,8 +104,8 @@ import { ensurePromisedDelivery, handleOrderTimelineRequest } from './src/server
 import { enrichActiveIncomingCalls } from './src/server/pbxActiveContext';
 import { ensureOfficialBusinessHolidays, handleDeliveryScheduleRequest } from './src/server/deliverySchedule';
 import { startDeliveryReminderScheduler } from './src/server/deliveryReminderScheduler';
-import { getUserPenaltySnapshot, readPenaltySettings, syncPenaltiesThrottled, writePenaltySettings, cleanExemptCallPenalties } from './src/server/penalties';
-import { recordDownpaymentCommission, recordDeliveryCommission, syncCommissionsSinceDate, COMMISSIONS_EFFECTIVE_DATE } from './src/server/commissions';
+import { getUserPenaltySnapshot, readPenaltySettings, syncPenaltiesThrottled, writePenaltySettings, cleanExemptCallPenalties, startPayrollScheduler, runPayrollSchedulerTick } from './src/server/penalties';
+import { recordDownpaymentCommission, recordDeliveryCommission, syncCommissionsSinceDate, COMMISSIONS_EFFECTIVE_DATE, applyOrderCancellation, readCancellationRule, saveCancellationRule, syncCancellationAdjustments, createPayrollCreditAdjustment } from './src/server/commissions';
 import { autoApplyPendingMigrations } from './src/server/autoMigrate';
 import {
   buildR2OrderObjectKey,
@@ -3156,6 +3157,18 @@ const server = createServer(async (request, response) => {
           ]
         );
 
+        try {
+          await applyOrderCancellation(connection, {
+            orderId: targetOrderId,
+            reason: data.reason.trim(),
+            actorId: currentUserId,
+            source: 'cancel_admin',
+            cancelledAt: new Date(),
+          });
+        } catch (err) {
+          console.warn('[Commissions] Error aplicando regla de cancelación admin en orden', targetOrderId, err);
+        }
+
         await connection.commit();
         activeCancelOrderOtps.delete(targetOrderId);
         void purgeOrderFiles(pool, targetOrderId).catch((err) => {
@@ -3386,6 +3399,19 @@ const server = createServer(async (request, response) => {
           'INSERT INTO status_orders (order_id, status, description, user_id) VALUES (?, ?, ?, ?)',
           [orderId, newDbStatus || 'Actualizada', 'Orden actualizada desde RADAR 3.0', currentUserId]
         );
+        if (/cancelad/i.test(newDbStatus) && !/cancelad/i.test(String(prevOrder.status || ''))) {
+          try {
+            await applyOrderCancellation(connection, {
+              orderId: Number(orderId),
+              reason: order.notes || 'Cancelación de orden antes de entrega',
+              actorId: currentUserId,
+              source: 'order_put',
+              cancelledAt: new Date(),
+            });
+          } catch (err) {
+            console.warn('[Commissions] Error aplicando regla de cancelación en orden', orderId, err);
+          }
+        }
         await connection.execute(
           "INSERT INTO audit_logs (user_id,username,action,resource_type,resource_id,details) VALUES (?,?,'ORDER_UPDATED','order',?,?)",
           [currentUserId, authenticatedClaims?.email || null, orderId, JSON.stringify({ before: prevOrder, after: order })],
@@ -4439,6 +4465,15 @@ const server = createServer(async (request, response) => {
             'INSERT INTO status_orders (order_id, status, description, user_id) VALUES (?, ?, ?, ?)',
             [orderIdVal, restoredStatus, `Reembolso REF-${refundId} completado por $${refundRow.amount}.`, currentUserId]
           );
+          if (fullyRefunded) {
+            await applyOrderCancellation(connection, {
+              orderId: Number(orderIdVal),
+              reason: 'Reembolso completo antes de entrega',
+              actorId: currentUserId,
+              source: 'refund_flow',
+              cancelledAt: new Date(),
+            });
+          }
         } else if (refund.status === 'cancelled') {
           if (!refundRow.previous_order_status) fail(409, 'La devolución histórica requiere revisión: no tiene estado anterior verificable');
           if (authenticatedClaims) await recordWorkflowReopening(connection, lockedOrder[0], statusFromDatabase(refundRow.previous_order_status), authenticatedClaims);
@@ -4680,6 +4715,142 @@ const server = createServer(async (request, response) => {
       return sendJson(response, 200, { ok: true, id: Number(userId) });
     }
 
+    if (request.method === 'GET' && pathname === '/api/notifications/payroll') {
+      if (!authenticatedClaims?.sub) return sendJson(response, 401, { message: 'Sesión no válida' });
+      const userId = Number(authenticatedClaims.sub);
+      await syncPenaltiesThrottled(pool);
+      const [penaltyRows] = await pool.query<RowDataPacket[]>(
+        `SELECT p.id, p.source, p.units, p.amount, p.period_end, p.created_at, p.cutoff_at,
+                o.order_code,
+                pa.id AS appeal_id, pa.status AS appeal_status, pa.resolution_note,
+                pa.resolution_action, pa.credit_adjustment_id,
+                pa.created_at AS appeal_created_at, pa.reviewed_at AS appeal_resolved_at,
+                pa.deadline_at AS appeal_deadline_at
+           FROM order_penalties p
+           LEFT JOIN penalty_appeals pa ON pa.penalty_id = p.id
+           LEFT JOIN orders o ON o.id = p.order_id
+          WHERE p.user_id = ?
+            AND (
+              p.status IN ('pending', 'liquidated')
+              OR pa.status = 'pending'
+              OR pa.reviewed_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 7 DAY)
+            )
+          ORDER BY p.created_at DESC
+          LIMIT 80`,
+        [userId],
+      );
+      const [faultRows] = await pool.query<RowDataPacket[]>(
+        `SELECT f.id, f.fault_type, f.points, f.amount, f.status, f.created_at, f.effective_at,
+                DATE_FORMAT(f.fault_date, '%Y-%m-%d') AS fault_date,
+                a.id AS appeal_id, a.status AS appeal_status, a.resolution_note,
+                a.resolution_action, a.created_at AS appeal_created_at,
+                a.resolved_at AS appeal_resolved_at, a.deadline_at AS appeal_deadline_at
+           FROM employee_faults f
+           LEFT JOIN fault_appeals a ON a.fault_id = f.id
+          WHERE f.user_id = ?
+            AND (
+              f.status = 'activa'
+              OR a.id IS NOT NULL
+            )
+          ORDER BY f.created_at DESC
+          LIMIT 80`,
+        [userId],
+      );
+
+      const toIso = (value: unknown): string | null => {
+        if (!value) return null;
+        const parsed = value instanceof Date ? value : new Date(String(value));
+        return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+      };
+      const plusFiveDays = (value: string | null): string | null => {
+        if (!value) return null;
+        const parsed = new Date(value);
+        if (Number.isNaN(parsed.getTime())) return null;
+        return new Date(parsed.getTime() + 5 * 86_400_000).toISOString();
+      };
+      const nowMs = Date.now();
+      const recentCutoffMs = nowMs - 7 * 86_400_000;
+      const items: Array<Record<string, unknown>> = [];
+
+      for (const row of penaltyRows) {
+        const createdAt = toIso(row.created_at);
+        const baseDate = createdAt || toIso(row.cutoff_at) || toIso(row.period_end);
+        const deadlineAt = toIso(row.appeal_deadline_at) || plusFiveDays(baseDate);
+        const appeal = row.appeal_id ? {
+          id: Number(row.appeal_id),
+          status: String(row.appeal_status || 'pending'),
+          resolutionNote: row.resolution_note ? String(row.resolution_note) : null,
+          resolutionAction: row.resolution_action ? String(row.resolution_action) : null,
+          creditAdjustmentId: row.credit_adjustment_id ? Number(row.credit_adjustment_id) : null,
+          deadlineAt,
+          createdAt: toIso(row.appeal_created_at),
+          resolvedAt: toIso(row.appeal_resolved_at),
+        } : null;
+        let stage: 'open' | 'appeal_pending' | 'appeal_resolved' | null = null;
+        if (!appeal) {
+          if (deadlineAt && Date.parse(deadlineAt) > nowMs) stage = 'open';
+        } else if (appeal.status === 'pending') {
+          stage = 'appeal_pending';
+        } else if (appeal.resolvedAt && Date.parse(appeal.resolvedAt) >= recentCutoffMs) {
+          stage = 'appeal_resolved';
+        }
+        if (!stage) continue;
+        items.push({
+          kind: 'penalty',
+          id: Number(row.id),
+          stage,
+          amount: Number(row.amount || 0),
+          units: Number(row.units || 0),
+          source: String(row.source || ''),
+          orderCode: row.order_code ? String(row.order_code) : null,
+          periodEnd: toIso(row.period_end),
+          deadlineAt,
+          createdAt,
+          appeal,
+        });
+      }
+
+      for (const row of faultRows) {
+        const createdAt = toIso(row.created_at);
+        const baseDate = toIso(row.effective_at) || createdAt
+          || (row.fault_date ? toIso(`${String(row.fault_date)}T12:00:00-06:00`) : null);
+        const deadlineAt = toIso(row.appeal_deadline_at) || plusFiveDays(baseDate);
+        const appeal = row.appeal_id ? {
+          id: Number(row.appeal_id),
+          status: String(row.appeal_status || 'pendiente'),
+          resolutionNote: row.resolution_note ? String(row.resolution_note) : null,
+          resolutionAction: row.resolution_action ? String(row.resolution_action) : null,
+          creditAdjustmentId: null,
+          deadlineAt,
+          createdAt: toIso(row.appeal_created_at),
+          resolvedAt: toIso(row.appeal_resolved_at),
+        } : null;
+        let stage: 'open' | 'appeal_pending' | 'appeal_resolved' | null = null;
+        if (!appeal) {
+          if (String(row.status || '') === 'activa' && deadlineAt && Date.parse(deadlineAt) > nowMs) stage = 'open';
+        } else if (appeal.status === 'pendiente') {
+          stage = 'appeal_pending';
+        } else if (appeal.resolvedAt && Date.parse(appeal.resolvedAt) >= recentCutoffMs) {
+          stage = 'appeal_resolved';
+        }
+        if (!stage) continue;
+        items.push({
+          kind: 'fault',
+          id: Number(row.id),
+          stage,
+          amount: Number(row.amount || 0),
+          points: Number(row.points || 0),
+          faultType: String(row.fault_type || 'Falta manual'),
+          deadlineAt,
+          createdAt,
+          appeal,
+        });
+      }
+
+      items.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+      return sendJson(response, 200, { items: items.slice(0, 30) });
+    }
+
     // ==========================================
     // EMPLOYEE PROFILES, FAULTS & WEEKLY PAYROLL
     // ==========================================
@@ -4708,11 +4879,15 @@ const server = createServer(async (request, response) => {
       const [faultRows] = await pool.query<RowDataPacket[]>(
         `SELECT f.id, f.fault_type, f.points, f.amount,
                 DATE_FORMAT(f.fault_date, '%Y-%m-%d') AS fault_date,
-                f.notes, f.status, f.created_at, f.annulled_at,
+                f.notes, f.status, f.created_at, f.annulled_at, f.effective_at,
+                f.settlement_id, f.payroll_period_end,
                 creator.name AS created_by_name,
                 a.id AS appeal_id, a.message AS appeal_message, a.status AS appeal_status,
                 a.resolution_note AS appeal_resolution_note, a.created_at AS appeal_created_at,
-                a.resolved_at AS appeal_resolved_at
+                a.resolved_at AS appeal_resolved_at, a.deadline_at AS appeal_deadline_at,
+                a.evidence_urls AS appeal_evidence_urls, a.category AS appeal_category,
+                a.paused_at AS appeal_paused_at, a.resumed_at AS appeal_resumed_at,
+                a.resolution_action AS appeal_resolution_action
            FROM employee_faults f
            LEFT JOIN users creator ON creator.id = f.created_by
            LEFT JOIN fault_appeals a ON a.fault_id = f.id
@@ -4721,7 +4896,28 @@ const server = createServer(async (request, response) => {
           LIMIT 200`,
         [targetId]
       );
-      const faults = faultRows.map((row) => ({
+      const parseFaultEvidence = (value: unknown): string[] => {
+        try {
+          const parsed = typeof value === 'string' ? JSON.parse(value) : value;
+          return Array.isArray(parsed) ? parsed.map(String).filter(Boolean) : [];
+        } catch {
+          return [];
+        }
+      };
+      const faults = faultRows.map((row) => {
+        const baseDate = row.effective_at
+          ? new Date(row.effective_at)
+          : row.created_at
+            ? new Date(row.created_at)
+            : row.fault_date
+              ? new Date(`${row.fault_date}T12:00:00-06:00`)
+              : null;
+        const computedDeadline = row.appeal_deadline_at
+          ? new Date(row.appeal_deadline_at)
+          : baseDate && !Number.isNaN(baseDate.getTime())
+            ? new Date(baseDate.getTime() + 5 * 86_400_000)
+            : null;
+        return {
         id: Number(row.id),
         faultType: String(row.fault_type),
         points: Number(row.points),
@@ -4730,7 +4926,11 @@ const server = createServer(async (request, response) => {
         notes: row.notes || '',
         status: String(row.status),
         createdAt: row.created_at,
+        effectiveAt: row.effective_at || null,
         annulledAt: row.annulled_at,
+        settlementId: row.settlement_id ? Number(row.settlement_id) : null,
+        payrollPeriodEnd: row.payroll_period_end || null,
+        appealDeadlineAt: computedDeadline && !Number.isNaN(computedDeadline.getTime()) ? computedDeadline.toISOString() : null,
         createdByName: row.created_by_name || '',
         appeal: row.appeal_id ? {
           id: Number(row.appeal_id),
@@ -4739,8 +4939,15 @@ const server = createServer(async (request, response) => {
           resolutionNote: row.appeal_resolution_note || '',
           createdAt: row.appeal_created_at,
           resolvedAt: row.appeal_resolved_at,
+          deadlineAt: row.appeal_deadline_at || null,
+          evidenceUrls: parseFaultEvidence(row.appeal_evidence_urls),
+          category: row.appeal_category || null,
+          pausedAt: row.appeal_paused_at || null,
+          resumedAt: row.appeal_resumed_at || null,
+          resolutionAction: row.appeal_resolution_action || null,
         } : null,
-      }));
+      };
+      });
       const salary = rows[0].weekly_salary === null ? null : Number(rows[0].weekly_salary);
       const activeFaults = faults
         .filter((fault) => fault.status === 'activa')
@@ -4838,6 +5045,40 @@ const server = createServer(async (request, response) => {
         penaltiesEnabledSince: settings.enabledSince,
         updatedAt: settings.updatedAt,
       });
+    }
+
+    if (request.method === 'GET' && pathname === '/api/settings/cancellation-rule') {
+      if (!requireRoleOrPermission(response, authenticatedClaims, ['admin'], 'settings:manage')) return;
+      const rule = await readCancellationRule(pool);
+      return sendJson(response, 200, { rule });
+    }
+
+    if (request.method === 'PUT' && pathname === '/api/settings/cancellation-rule') {
+      if (!requireRoleOrPermission(response, authenticatedClaims, ['admin'], 'settings:manage')) return;
+      const payload = cancellationRuleUpdateSchema.parse(await readBody(request));
+      if (payload.effectiveFrom) {
+        const parsed = new Date(payload.effectiveFrom);
+        if (Number.isNaN(parsed.getTime())) {
+          return sendJson(response, 400, { message: 'La fecha de vigencia no es válida' });
+        }
+        payload.effectiveFrom = parsed.toISOString();
+      }
+      const before = await readCancellationRule(pool);
+      const patch = { ...payload } as Partial<typeof before>;
+      if (patch.effectiveFrom === null) patch.effectiveFrom = null;
+      await saveCancellationRule(pool, patch, Number(authenticatedClaims?.sub));
+      const rule = await readCancellationRule(pool);
+      await recordAuditLog(pool, {
+        userId: Number(authenticatedClaims?.sub),
+        username: authenticatedClaims?.email,
+        action: 'CANCELLATION_RULE_UPDATED',
+        resourceType: 'settings',
+        resourceId: 'cancellation_discount',
+        details: { before, after: rule, changes: payload },
+        ipAddress: request.socket.remoteAddress || 'unknown',
+        userAgent: request.headers['user-agent'] || null,
+      });
+      return sendJson(response, 200, { ok: true, rule });
     }
 
     if (request.method === 'PUT' && pathname === '/api/settings/penalties') {
@@ -5614,12 +5855,12 @@ const server = createServer(async (request, response) => {
       if (!catalog) return sendJson(response, 404, { message: 'Tipo de falta no encontrado' });
       if (!catalog.active) return sendJson(response, 409, { message: 'Ese tipo de falta esta inactivo' });
       const [result] = await pool.execute<ResultSetHeader>(
-        `INSERT INTO employee_faults (user_id, catalog_id, fault_type, points, amount, fault_date, notes, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO employee_faults (user_id, catalog_id, fault_type, points, amount, fault_date, notes, created_by, effective_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
         [payload.user_id, payload.catalog_id, catalog.name, Number(catalog.points), Number(catalog.amount),
           payload.fault_date, payload.notes?.trim() || null, authenticatedClaims.sub]
       );
-      void recordAuditLog(pool, {
+      await recordAuditLog(pool, {
         userId: Number(authenticatedClaims.sub),
         username: authenticatedClaims.email,
         action: 'FAULT_CREATED',
@@ -5637,62 +5878,147 @@ const server = createServer(async (request, response) => {
       if (!requireRole(response, authenticatedClaims, 'admin', 'marketing')) return;
       if (vaultBlocked('Desbloquea la boveda antes de anular faltas')) return;
       const payload = faultAnnulSchema.parse(await readBody(request));
-      const [result] = await pool.execute<ResultSetHeader>(
-        "UPDATE employee_faults SET status = 'anulada', annulled_by = ?, annulled_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'activa'",
-        [authenticatedClaims.sub, annulMatch[1]]
-      );
-      if (result.affectedRows === 0) return sendJson(response, 404, { message: 'Falta no encontrada o ya anulada' });
-      await pool.execute(
-        `UPDATE fault_appeals SET status = 'aceptada', resolution_note = COALESCE(?, 'Anulada por administración'),
-                resolved_by = ?, resolved_at = CURRENT_TIMESTAMP
-          WHERE fault_id = ? AND status = 'pendiente'`,
-        [payload.note?.trim() || null, authenticatedClaims.sub, annulMatch[1]]
-      );
-      void recordAuditLog(pool, {
-        userId: Number(authenticatedClaims.sub),
-        username: authenticatedClaims.email,
-        action: 'FAULT_ANNULLED',
-        resourceType: 'employee_fault',
-        resourceId: Number(annulMatch[1]),
-        details: { note: payload.note?.trim() || null },
-        ipAddress: request.socket.remoteAddress || 'unknown',
-        userAgent: request.headers['user-agent'] || null,
-      });
-      return sendJson(response, 200, { ok: true });
+      const faultId = Number(annulMatch[1]);
+      const connection = await pool.getConnection();
+      let creditAdjustmentId: number | null = null;
+      let creditCreated = false;
+      let faultUserId = 0;
+      try {
+        await connection.beginTransaction();
+        const [faultRows] = await connection.query<RowDataPacket[]>(
+          `SELECT id, user_id, amount, status, settlement_id
+             FROM employee_faults WHERE id = ? LIMIT 1 FOR UPDATE`,
+          [faultId],
+        );
+        const fault = faultRows[0];
+        if (!fault) fail(404, 'Falta no encontrada o ya anulada');
+        if (fault.status !== 'activa') fail(404, 'Falta no encontrada o ya anulada');
+        faultUserId = Number(fault.user_id);
+        const wasSettled = fault.settlement_id !== null && fault.settlement_id !== undefined;
+        await connection.execute(
+          "UPDATE employee_faults SET status = 'anulada', annulled_by = ?, annulled_at = CURRENT_TIMESTAMP, appeal_paused_at = NULL WHERE id = ? AND status = 'activa'",
+          [authenticatedClaims.sub, faultId]
+        );
+        await connection.execute(
+          `UPDATE fault_appeals
+              SET status = 'aceptada',
+                  resolution_note = COALESCE(?, 'Anulada por administración'),
+                  resolved_by = ?, resolved_at = CURRENT_TIMESTAMP,
+                  resolution_action = 'fault_annulled', resumed_at = CURRENT_TIMESTAMP
+            WHERE fault_id = ? AND status = 'pendiente'`,
+          [payload.note?.trim() || null, authenticatedClaims.sub, faultId]
+        );
+        if (wasSettled) {
+          const credit = await createPayrollCreditAdjustment(connection, {
+            userId: faultUserId,
+            amount: Number(fault.amount || 0),
+            adjustmentType: 'fault_annul_credit',
+            referenceKey: `fault-annul-credit:${faultId}`,
+            reason: payload.note?.trim() || 'Anulación de falta después del cierre de nómina',
+            metadata: { faultId, source: 'fault_annul' },
+            actorId: Number(authenticatedClaims.sub),
+          });
+          creditAdjustmentId = credit.id;
+          creditCreated = credit.created;
+        }
+        await recordAuditLog(connection, {
+          userId: Number(authenticatedClaims.sub),
+          username: authenticatedClaims.email,
+          action: 'FAULT_ANNULLED',
+          resourceType: 'employee_fault',
+          resourceId: faultId,
+          details: { note: payload.note?.trim() || null, wasSettled, creditAdjustmentId, creditCreated },
+          ipAddress: request.socket.remoteAddress || 'unknown',
+          userAgent: request.headers['user-agent'] || null,
+        });
+        await connection.commit();
+      } catch (error) {
+        await connection.rollback();
+        throw error;
+      } finally {
+        connection.release();
+      }
+      return sendJson(response, 200, { ok: true, creditAdjustmentId, creditCreated });
     }
 
     const appealMatch = pathname.match(/^\/api\/faults\/(\d+)\/appeal$/);
     if (request.method === 'POST' && appealMatch) {
       const payload = faultAppealSchema.parse(await readBody(request));
-      const [faultRows] = await pool.query<RowDataPacket[]>(
-        'SELECT user_id, status FROM employee_faults WHERE id = ? LIMIT 1', [appealMatch[1]]
-      );
-      if (!faultRows[0]) return sendJson(response, 404, { message: 'Falta no encontrada' });
-      if (Number(faultRows[0].user_id) !== Number(authenticatedClaims.sub)) {
-        return sendJson(response, 403, { message: 'Solo puedes apelar tus propias faltas' });
-      }
-      if (faultRows[0].status !== 'activa') return sendJson(response, 409, { message: 'Esta falta ya fue anulada' });
+      const faultId = Number(appealMatch[1]);
+      const connection = await pool.getConnection();
       try {
-        const [result] = await pool.execute<ResultSetHeader>(
-          'INSERT INTO fault_appeals (fault_id, user_id, message) VALUES (?, ?, ?)',
-          [appealMatch[1], authenticatedClaims.sub, payload.message]
+        await connection.beginTransaction();
+        const [faultRows] = await connection.query<RowDataPacket[]>(
+          `SELECT user_id, status, effective_at, created_at,
+                  DATE_FORMAT(fault_date, '%Y-%m-%d') AS fault_date
+             FROM employee_faults WHERE id = ? LIMIT 1 FOR UPDATE`,
+          [faultId]
         );
-        void recordAuditLog(pool, {
+        const fault = faultRows[0];
+        if (!fault) fail(404, 'Falta no encontrada');
+        if (Number(fault.user_id) !== Number(authenticatedClaims.sub)) {
+          fail(403, 'Solo puedes apelar tus propias faltas');
+        }
+        if (fault.status !== 'activa') fail(409, 'Esta falta ya fue anulada');
+        const [existingAppeal] = await connection.query<RowDataPacket[]>(
+          'SELECT id, status FROM fault_appeals WHERE fault_id = ? LIMIT 1',
+          [faultId],
+        );
+        if (existingAppeal.length > 0) {
+          fail(409, 'Ya enviaste una apelación para esta falta');
+        }
+        const baseDate = fault.effective_at
+          ? new Date(fault.effective_at)
+          : fault.created_at
+            ? new Date(fault.created_at)
+            : fault.fault_date
+              ? new Date(`${fault.fault_date}T12:00:00-06:00`)
+              : null;
+        const deadline = baseDate && !Number.isNaN(baseDate.getTime())
+          ? new Date(baseDate.getTime() + 5 * 86_400_000)
+          : null;
+        if (deadline && Date.now() > deadline.getTime()) {
+          fail(409, `El plazo de 5 días para apelar venció el ${deadline.toLocaleDateString('es-HN')}`);
+        }
+        const [result] = await connection.execute<ResultSetHeader>(
+          `INSERT INTO fault_appeals
+             (fault_id, user_id, message, deadline_at, evidence_urls, category,
+              original_fault_status, paused_at, status)
+           VALUES (?, ?, ?, ?, ?, ?, 'activa', CURRENT_TIMESTAMP, 'pendiente')`,
+          [
+            faultId,
+            authenticatedClaims.sub,
+            payload.message,
+            deadline ? toMysqlDateTime(deadline.toISOString()) : null,
+            JSON.stringify(payload.evidenceUrls || []),
+            payload.category?.trim() || 'other',
+          ]
+        );
+        await connection.execute(
+          'UPDATE employee_faults SET appeal_paused_at = CURRENT_TIMESTAMP WHERE id = ?',
+          [faultId]
+        );
+        await recordAuditLog(connection, {
           userId: Number(authenticatedClaims.sub),
           username: authenticatedClaims.email,
           action: 'FAULT_APPEALED',
           resourceType: 'employee_fault',
-          resourceId: Number(appealMatch[1]),
-          details: { appealId: result.insertId },
+          resourceId: faultId,
+          details: { appealId: result.insertId, category: payload.category || 'other', evidenceCount: (payload.evidenceUrls || []).length },
           ipAddress: request.socket.remoteAddress || 'unknown',
           userAgent: request.headers['user-agent'] || null,
         });
+        await connection.commit();
         return sendJson(response, 201, { id: result.insertId });
       } catch (error) {
+        await connection.rollback();
         if (typeof error === 'object' && error && 'code' in error && error.code === 'ER_DUP_ENTRY') {
           return sendJson(response, 409, { message: 'Ya enviaste una apelación para esta falta' });
         }
+        if (typeof error === 'object' && error && 'statusCode' in error) throw error;
         throw error;
+      } finally {
+        connection.release();
       }
     }
 
@@ -5701,34 +6027,90 @@ const server = createServer(async (request, response) => {
       if (!requireRole(response, authenticatedClaims, 'admin', 'marketing')) return;
       if (vaultBlocked('Desbloquea la boveda antes de resolver apelaciones')) return;
       const payload = faultAppealResolveSchema.parse(await readBody(request));
-      const [rows] = await pool.query<RowDataPacket[]>(
-        'SELECT id, fault_id, status FROM fault_appeals WHERE id = ? LIMIT 1', [resolveMatch[1]]
-      );
-      if (!rows[0]) return sendJson(response, 404, { message: 'Apelación no encontrada' });
-      if (rows[0].status !== 'pendiente') return sendJson(response, 409, { message: 'Esta apelación ya fue resuelta' });
-      const [result] = await pool.execute<ResultSetHeader>(
-        `UPDATE fault_appeals SET status = ?, resolution_note = ?, resolved_by = ?, resolved_at = CURRENT_TIMESTAMP
-          WHERE id = ? AND status = 'pendiente'`,
-        [payload.decision, payload.note?.trim() || null, authenticatedClaims.sub, resolveMatch[1]]
-      );
-      if (result.affectedRows === 0) return sendJson(response, 409, { message: 'Esta apelación ya fue resuelta' });
-      if (payload.decision === 'aceptada') {
-        await pool.execute(
-          "UPDATE employee_faults SET status = 'anulada', annulled_by = ?, annulled_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'activa'",
-          [authenticatedClaims.sub, rows[0].fault_id]
-        );
+      const note = payload.note?.trim() || '';
+      if (payload.decision === 'aceptada' && note.length < 3) {
+        return sendJson(response, 400, { message: 'Para aceptar una apelación debes escribir la nota de resolución' });
       }
-      void recordAuditLog(pool, {
-        userId: Number(authenticatedClaims.sub),
-        username: authenticatedClaims.email,
-        action: 'FAULT_APPEAL_RESOLVED',
-        resourceType: 'fault_appeal',
-        resourceId: Number(resolveMatch[1]),
-        details: { decision: payload.decision, faultId: Number(rows[0].fault_id) },
-        ipAddress: request.socket.remoteAddress || 'unknown',
-        userAgent: request.headers['user-agent'] || null,
-      });
-      return sendJson(response, 200, { ok: true });
+      const appealId = Number(resolveMatch[1]);
+      const connection = await pool.getConnection();
+      try {
+        await connection.beginTransaction();
+        const [rows] = await connection.query<RowDataPacket[]>(
+          `SELECT a.id, a.fault_id, a.user_id, a.status, a.paused_at,
+                  f.amount, f.status AS fault_status, f.settlement_id
+             FROM fault_appeals a
+             JOIN employee_faults f ON f.id = a.fault_id
+            WHERE a.id = ? LIMIT 1 FOR UPDATE`,
+          [appealId]
+        );
+        const appeal = rows[0];
+        if (!appeal) fail(404, 'Apelación no encontrada');
+        if (appeal.status !== 'pendiente') fail(409, 'Esta apelación ya fue resuelta');
+        const faultId = Number(appeal.fault_id);
+        let resolutionAction = 'rejected';
+        let creditAdjustmentId: number | null = null;
+        let creditCreated = false;
+
+        if (payload.decision === 'aceptada') {
+          const wasSettled = appeal.settlement_id !== null && appeal.settlement_id !== undefined;
+          if (wasSettled) {
+            const credit = await createPayrollCreditAdjustment(connection, {
+              userId: Number(appeal.user_id),
+              amount: Number(appeal.amount || 0),
+              adjustmentType: 'fault_appeal_credit',
+              referenceKey: `fault-appeal-credit:${faultId}`,
+              reason: note,
+              metadata: { appealId, faultId, source: 'fault_appeal_approved_after_settlement' },
+              actorId: Number(authenticatedClaims.sub),
+            });
+            creditAdjustmentId = credit.id;
+            creditCreated = credit.created;
+            resolutionAction = 'credit_created';
+          } else {
+            resolutionAction = 'fault_annulled';
+          }
+          await connection.execute(
+            "UPDATE employee_faults SET status = 'anulada', annulled_by = ?, annulled_at = CURRENT_TIMESTAMP, appeal_paused_at = NULL WHERE id = ?",
+            [authenticatedClaims.sub, faultId]
+          );
+        } else {
+          await connection.execute(
+            'UPDATE employee_faults SET appeal_paused_at = NULL WHERE id = ?',
+            [faultId]
+          );
+        }
+        await connection.execute(
+          `UPDATE fault_appeals
+              SET status = ?, resolution_note = ?, resolved_by = ?, resolved_at = CURRENT_TIMESTAMP,
+                  resolution_action = ?, resumed_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND status = 'pendiente'`,
+          [payload.decision, note || null, authenticatedClaims.sub, resolutionAction, appealId]
+        );
+        await recordAuditLog(connection, {
+          userId: Number(authenticatedClaims.sub),
+          username: authenticatedClaims.email,
+          action: 'FAULT_APPEAL_RESOLVED',
+          resourceType: 'fault_appeal',
+          resourceId: appealId,
+          details: {
+            decision: payload.decision,
+            faultId,
+            note: note || null,
+            resolutionAction,
+            creditAdjustmentId,
+            creditCreated,
+          },
+          ipAddress: request.socket.remoteAddress || 'unknown',
+          userAgent: request.headers['user-agent'] || null,
+        });
+        await connection.commit();
+        return sendJson(response, 200, { ok: true, resolutionAction, creditAdjustmentId, creditCreated });
+      } catch (error) {
+        await connection.rollback();
+        throw error;
+      } finally {
+        connection.release();
+      }
     }
 
     // ==========================================
@@ -5739,48 +6121,95 @@ const server = createServer(async (request, response) => {
       if (!requireRole(response, authenticatedClaims, 'admin', 'operator', 'yard')) return;
       const penaltyId = Number(penaltyAppealMatch[1]);
       const payload = penaltyAppealSchema.parse(await readBody(request));
-
-      const [penRows] = await pool.query<RowDataPacket[]>(
-        'SELECT id, user_id, status FROM order_penalties WHERE id = ? LIMIT 1',
-        [penaltyId]
-      );
-      if (!penRows[0]) return sendJson(response, 404, { message: 'Cargo de amonestación no encontrado' });
-
-      const penUser = Number(penRows[0].user_id);
-      if (authenticatedClaims.role !== 'admin' && penUser !== Number(authenticatedClaims.sub)) {
-        return sendJson(response, 403, { message: 'Solo puedes apelar tus propios cargos' });
+      const connection = await pool.getConnection();
+      try {
+        await connection.beginTransaction();
+        const [penRows] = await connection.query<RowDataPacket[]>(
+          `SELECT id, user_id, status, amount, period_end, created_at, cutoff_at
+             FROM order_penalties WHERE id = ? LIMIT 1 FOR UPDATE`,
+          [penaltyId]
+        );
+        const penalty = penRows[0];
+        if (!penalty) fail(404, 'Cargo de amonestación no encontrado');
+        const penUser = Number(penalty.user_id);
+        if (authenticatedClaims.role !== 'admin' && penUser !== Number(authenticatedClaims.sub)) {
+          fail(403, 'Solo puedes apelar tus propios cargos');
+        }
+        if (penalty.status === 'void') {
+          fail(409, 'Este cargo ya fue exonerado / desestimado');
+        }
+        if (penalty.status === 'rejected') {
+          fail(409, 'Este cargo fue rechazado y no admite apelación');
+        }
+        const [existing] = await connection.query<RowDataPacket[]>(
+          'SELECT id, status FROM penalty_appeals WHERE penalty_id = ? LIMIT 1',
+          [penaltyId]
+        );
+        if (existing.length > 0) {
+          const isPending = String(existing[0].status) === 'pending';
+          fail(409, isPending
+            ? 'Ya enviaste una apelación para este cargo que está pendiente de revisión'
+            : 'Solo se permite una apelación por cargo');
+        }
+        const baseDate = penalty.created_at
+          ? new Date(penalty.created_at)
+          : penalty.cutoff_at
+            ? new Date(penalty.cutoff_at)
+            : penalty.period_end
+              ? new Date(penalty.period_end)
+              : null;
+        const deadline = baseDate && !Number.isNaN(baseDate.getTime())
+          ? new Date(baseDate.getTime() + 5 * 86_400_000)
+          : null;
+        if (deadline && Date.now() > deadline.getTime()) {
+          fail(409, `El plazo de 5 días para apelar venció el ${deadline.toLocaleDateString('es-HN')}`);
+        }
+        const [result] = await connection.execute<ResultSetHeader>(
+          `INSERT INTO penalty_appeals
+             (penalty_id, user_id, category, reason, evidence_urls, status,
+              deadline_at, original_penalty_status, effective_period_end)
+           VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
+          [
+            penaltyId,
+            penUser,
+            payload.category,
+            payload.reason,
+            JSON.stringify(payload.evidenceUrls || []),
+            deadline ? toMysqlDateTime(deadline.toISOString()) : null,
+            String(penalty.status || 'pending'),
+            penalty.period_end ? toMysqlDateTime(new Date(penalty.period_end).toISOString()) : null,
+          ]
+        );
+        await connection.execute(
+          'UPDATE order_penalties SET appeal_paused_at = CURRENT_TIMESTAMP WHERE id = ?',
+          [penaltyId]
+        );
+        await recordAuditLog(connection, {
+          userId: Number(authenticatedClaims.sub),
+          username: authenticatedClaims.email,
+          action: 'PENALTY_APPEAL_CREATED',
+          resourceType: 'penalty_appeal',
+          resourceId: result.insertId,
+          details: {
+            penaltyId,
+            category: payload.category,
+            evidenceCount: (payload.evidenceUrls || []).length,
+            deadlineAt: deadline ? deadline.toISOString() : null,
+          },
+          ipAddress: request.socket.remoteAddress || 'unknown',
+          userAgent: request.headers['user-agent'] || null,
+        });
+        await connection.commit();
+        return sendJson(response, 201, { ok: true, id: result.insertId });
+      } catch (error) {
+        await connection.rollback();
+        if (typeof error === 'object' && error && 'code' in error && error.code === 'ER_DUP_ENTRY') {
+          return sendJson(response, 409, { message: 'Ya existe una apelación para este cargo' });
+        }
+        throw error;
+      } finally {
+        connection.release();
       }
-
-      if (penRows[0].status === 'void') {
-        return sendJson(response, 409, { message: 'Este cargo ya fue exonerado / desestimado' });
-      }
-
-      const [existing] = await pool.query<RowDataPacket[]>(
-        'SELECT id, status FROM penalty_appeals WHERE penalty_id = ? AND status = ? LIMIT 1',
-        [penaltyId, 'pending']
-      );
-      if (existing.length > 0) {
-        return sendJson(response, 409, { message: 'Ya enviaste una apelación para este cargo que está pendiente de revisión' });
-      }
-
-      const [result] = await pool.execute<ResultSetHeader>(
-        `INSERT INTO penalty_appeals (penalty_id, user_id, category, reason, evidence_urls, status)
-         VALUES (?, ?, ?, ?, ?, 'pending')`,
-        [penaltyId, penUser, payload.category, payload.reason, JSON.stringify(payload.evidenceUrls || [])]
-      );
-
-      void recordAuditLog(pool, {
-        userId: Number(authenticatedClaims.sub),
-        username: authenticatedClaims.email,
-        action: 'PENALTY_APPEAL_CREATED',
-        resourceType: 'penalty_appeal',
-        resourceId: result.insertId,
-        details: { penaltyId, category: payload.category },
-        ipAddress: request.socket.remoteAddress || 'unknown',
-        userAgent: request.headers['user-agent'] || null,
-      });
-
-      return sendJson(response, 201, { ok: true, id: result.insertId });
     }
 
     if (request.method === 'GET' && pathname === '/api/penalties/appeals') {
@@ -5795,7 +6224,10 @@ const server = createServer(async (request, response) => {
         `SELECT pa.id, pa.penalty_id, pa.user_id, u.name AS user_name, u.role AS user_role,
                 pa.category, pa.reason, pa.evidence_urls, pa.status,
                 pa.reviewed_by, u_rev.name AS reviewer_name, pa.reviewed_at, pa.resolution_note, pa.created_at,
+                pa.deadline_at, pa.original_penalty_status, pa.effective_period_end,
+                pa.resolution_action, pa.credit_adjustment_id,
                 p.source, p.reference_key, p.units, p.percent, p.amount, p.period_end,
+                p.status AS penalty_status, p.created_at AS penalty_created_at,
                 p.order_id, o.order_code
            FROM penalty_appeals pa
            JOIN users u ON u.id = pa.user_id
@@ -5814,6 +6246,18 @@ const server = createServer(async (request, response) => {
         } catch {
           evUrls = [];
         }
+        const penalty = {
+          id: Number(r.penalty_id),
+          source: String(r.source || ''),
+          referenceKey: String(r.reference_key || ''),
+          units: Number(r.units || 0),
+          percent: Number(r.percent || 0),
+          amount: Number(r.amount || 0),
+          periodEnd: r.period_end ? new Date(r.period_end).toISOString() : null,
+          orderId: Number(r.order_id || 0),
+          orderCode: r.order_code ? String(r.order_code) : null,
+          status: String(r.penalty_status || ''),
+        };
         return {
           id: Number(r.id),
           penaltyId: Number(r.penalty_id),
@@ -5829,14 +6273,21 @@ const server = createServer(async (request, response) => {
           reviewedAt: r.reviewed_at ? new Date(r.reviewed_at).toISOString() : null,
           resolutionNote: r.resolution_note ? String(r.resolution_note) : null,
           createdAt: r.created_at ? new Date(r.created_at).toISOString() : null,
-          source: String(r.source || ''),
-          referenceKey: String(r.reference_key || ''),
-          units: Number(r.units || 0),
-          percent: Number(r.percent || 0),
-          amount: Number(r.amount || 0),
-          periodEnd: r.period_end ? new Date(r.period_end).toISOString() : null,
-          orderId: Number(r.order_id || 0),
-          orderCode: r.order_code ? String(r.order_code) : null,
+          deadlineAt: r.deadline_at ? new Date(r.deadline_at).toISOString() : null,
+          originalPenaltyStatus: r.original_penalty_status ? String(r.original_penalty_status) : null,
+          effectivePeriodEnd: r.effective_period_end ? new Date(r.effective_period_end).toISOString() : null,
+          resolutionAction: r.resolution_action ? String(r.resolution_action) : null,
+          creditAdjustmentId: r.credit_adjustment_id ? Number(r.credit_adjustment_id) : null,
+          // Campos planos por compatibilidad con vistas previas
+          source: penalty.source,
+          referenceKey: penalty.referenceKey,
+          units: penalty.units,
+          percent: penalty.percent,
+          amount: penalty.amount,
+          periodEnd: penalty.periodEnd,
+          orderId: penalty.orderId,
+          orderCode: penalty.orderCode,
+          penalty,
         };
       });
 
@@ -5846,91 +6297,132 @@ const server = createServer(async (request, response) => {
     const resolvePenaltyAppealMatch = pathname.match(/^\/api\/penalties\/appeals\/(\d+)\/resolve$/);
     if (request.method === 'POST' && resolvePenaltyAppealMatch) {
       if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      if (vaultBlocked('Desbloquea la boveda antes de resolver apelaciones')) return;
       const appealId = Number(resolvePenaltyAppealMatch[1]);
       const payload = penaltyAppealResolveSchema.parse(await readBody(request));
-
-      const [appealRows] = await pool.query<RowDataPacket[]>(
-        'SELECT id, penalty_id, user_id, status FROM penalty_appeals WHERE id = ? LIMIT 1',
-        [appealId]
-      );
-      if (!appealRows[0]) return sendJson(response, 404, { message: 'Apelación no encontrada' });
-      if (appealRows[0].status !== 'pending') {
-        return sendJson(response, 409, { message: 'Esta apelación ya fue resuelta previamente' });
+      const note = payload.note?.trim() || '';
+      if (payload.decision === 'approved' && note.length < 3) {
+        return sendJson(response, 400, { message: 'Para aprobar una apelación debes escribir la nota de resolución' });
       }
 
-      const note = payload.note?.trim() || (payload.decision === 'approved' ? 'Exonerada por administración' : 'Rechazada');
-
-      await pool.execute(
-        `UPDATE penalty_appeals
-            SET status = ?, resolution_note = ?, reviewed_by = ?, reviewed_at = CURRENT_TIMESTAMP
-          WHERE id = ? AND status = 'pending'`,
-        [payload.decision, note, authenticatedClaims.sub, appealId]
-      );
-
-      if (payload.decision === 'approved') {
-        await pool.execute(
-          "UPDATE order_penalties SET status = 'void', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-          [appealRows[0].penalty_id]
+      const connection = await pool.getConnection();
+      try {
+        await connection.beginTransaction();
+        const [appealRows] = await connection.query<RowDataPacket[]>(
+          `SELECT id, penalty_id, user_id, status, original_penalty_status
+             FROM penalty_appeals WHERE id = ? LIMIT 1 FOR UPDATE`,
+          [appealId]
         );
-      } else {
-        await pool.execute(
-          "UPDATE order_penalties SET status = 'pending', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-          [appealRows[0].penalty_id]
+        const appeal = appealRows[0];
+        if (!appeal) fail(404, 'Apelación no encontrada');
+        if (appeal.status !== 'pending') fail(409, 'Esta apelación ya fue resuelta previamente');
+
+        const penaltyId = Number(appeal.penalty_id);
+        const [penaltyRows] = await connection.query<RowDataPacket[]>(
+          `SELECT id, user_id, status, amount, period_end, source, reference_key, order_id
+             FROM order_penalties WHERE id = ? LIMIT 1 FOR UPDATE`,
+          [penaltyId]
         );
+        const penalty = penaltyRows[0];
+        if (!penalty) fail(404, 'Cargo de amonestación no encontrado');
+
+        let resolutionAction = 'rejected';
+        let creditAdjustmentId: number | null = null;
+        let creditCreated = false;
+
+        if (payload.decision === 'approved') {
+          let settledExists = String(penalty.status) === 'liquidated'
+            || String(appeal.original_penalty_status || '') === 'liquidated';
+          if (!settledExists && penalty.period_end) {
+            const [settlements] = await connection.query<RowDataPacket[]>(
+              `SELECT id FROM payroll_settlements
+                WHERE user_id = ? AND mode = 'official' AND status <> 'reversed'
+                  AND period_end = ? LIMIT 1`,
+              [Number(penalty.user_id), toMysqlDateTime(new Date(penalty.period_end).toISOString())],
+            );
+            settledExists = settlements.length > 0;
+          }
+          if (settledExists) {
+            const credit = await createPayrollCreditAdjustment(connection, {
+              userId: Number(penalty.user_id),
+              amount: Number(penalty.amount || 0),
+              adjustmentType: 'penalty_appeal_credit',
+              referenceKey: `penalty-appeal-credit:${penaltyId}`,
+              reason: note,
+              metadata: {
+                appealId,
+                penaltyId,
+                source: penalty.source,
+                referenceKey: penalty.reference_key,
+                periodEnd: penalty.period_end ? new Date(penalty.period_end).toISOString() : null,
+                sourceEvent: 'penalty_appeal_approved_after_settlement',
+              },
+              orderId: penalty.order_id ? Number(penalty.order_id) : null,
+              actorId: Number(authenticatedClaims.sub),
+            });
+            creditAdjustmentId = credit.id;
+            creditCreated = credit.created;
+            resolutionAction = 'credit_created';
+          } else {
+            resolutionAction = 'penalty_voided';
+          }
+          await connection.execute(
+            `UPDATE order_penalties
+                SET status = 'void', appeal_paused_at = NULL, appeal_resumed_at = CURRENT_TIMESTAMP,
+                    updated_at = CURRENT_TIMESTAMP
+              WHERE id = ?`,
+            [penaltyId]
+          );
+        } else {
+          await connection.execute(
+            `UPDATE order_penalties
+                SET appeal_paused_at = NULL, appeal_resumed_at = CURRENT_TIMESTAMP,
+                    updated_at = CURRENT_TIMESTAMP
+              WHERE id = ?`,
+            [penaltyId]
+          );
+        }
+
+        await connection.execute(
+          `UPDATE penalty_appeals
+              SET status = ?, resolution_note = ?, reviewed_by = ?, reviewed_at = CURRENT_TIMESTAMP,
+                  resolution_action = ?, credit_adjustment_id = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND status = 'pending'`,
+          [payload.decision, note || null, authenticatedClaims.sub, resolutionAction, creditAdjustmentId, appealId]
+        );
+
+        await recordAuditLog(connection, {
+          userId: Number(authenticatedClaims.sub),
+          username: authenticatedClaims.email,
+          action: 'PENALTY_APPEAL_RESOLVED',
+          resourceType: 'penalty_appeal',
+          resourceId: appealId,
+          details: {
+            decision: payload.decision,
+            penaltyId,
+            note: note || null,
+            resolutionAction,
+            creditAdjustmentId,
+            creditCreated,
+          },
+          ipAddress: request.socket.remoteAddress || 'unknown',
+          userAgent: request.headers['user-agent'] || null,
+        });
+        await connection.commit();
+        return sendJson(response, 200, { ok: true, resolutionAction, creditAdjustmentId, creditCreated });
+      } catch (error) {
+        await connection.rollback();
+        throw error;
+      } finally {
+        connection.release();
       }
-
-      void recordAuditLog(pool, {
-        userId: Number(authenticatedClaims.sub),
-        username: authenticatedClaims.email,
-        action: 'PENALTY_APPEAL_RESOLVED',
-        resourceType: 'penalty_appeal',
-        resourceId: appealId,
-        details: { decision: payload.decision, penaltyId: Number(appealRows[0].penalty_id) },
-        ipAddress: request.socket.remoteAddress || 'unknown',
-        userAgent: request.headers['user-agent'] || null,
-      });
-
-      return sendJson(response, 200, { ok: true });
     }
 
     if (request.method === 'POST' && pathname === '/api/penalties/appeals/resolve-all') {
       if (!requireRole(response, authenticatedClaims, 'admin')) return;
-      const body = z.object({
-        decision: z.enum(['approved', 'rejected']).default('approved'),
-        note: z.string().trim().max(255).optional(),
-      }).parse(await readBody(request));
-
-      const [pendingAppeals] = await pool.query<RowDataPacket[]>(
-        "SELECT id, penalty_id FROM penalty_appeals WHERE status = 'pending'"
-      );
-
-      if (pendingAppeals.length === 0) {
-        return sendJson(response, 200, { ok: true, count: 0, message: 'No hay apelaciones pendientes' });
-      }
-
-      const note = body.note?.trim() || (body.decision === 'approved' ? 'Aprobación masiva por administración' : 'Rechazo masivo');
-
-      await pool.execute(
-        `UPDATE penalty_appeals
-            SET status = ?, resolution_note = ?, reviewed_by = ?, reviewed_at = CURRENT_TIMESTAMP
-          WHERE status = 'pending'`,
-        [body.decision, note, authenticatedClaims.sub]
-      );
-
-      const penaltyIds = pendingAppeals.map((a) => Number(a.penalty_id));
-      if (body.decision === 'approved') {
-        await pool.query(
-          "UPDATE order_penalties SET status = 'void', updated_at = CURRENT_TIMESTAMP WHERE id IN (?)",
-          [penaltyIds]
-        );
-      } else {
-        await pool.query(
-          "UPDATE order_penalties SET status = 'pending', updated_at = CURRENT_TIMESTAMP WHERE id IN (?)",
-          [penaltyIds]
-        );
-      }
-
-      return sendJson(response, 200, { ok: true, count: pendingAppeals.length });
+      return sendJson(response, 410, {
+        message: 'La resolución masiva fue deshabilitada. Resuelve cada apelación con su nota y evidencia para dejar auditoría por cargo.',
+      });
     }
 
     // ==========================================
@@ -7277,6 +7769,10 @@ async function startServer() {
     startPbxDailyRolloverScheduler(pool);
     startMaintenanceScheduler(pool, wasender);
     startR2AutoSyncScheduler(pool);
+    startPayrollScheduler(pool);
+    void runPayrollSchedulerTick(pool).catch((err) => {
+      console.warn('[Startup] Advertencia al ejecutar cierre inicial de nómina:', err);
+    });
     void pbxAmiManager.refresh();
   });
 }

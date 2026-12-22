@@ -2,6 +2,7 @@ import { useEffect, useState, useCallback, useRef } from 'react';
 import { ActivityItem, Customer, Order } from '../types';
 import { ordersApi } from '../services/ordersApi';
 import { apiFetch } from '../services/apiFetch';
+import type { PayrollNotificationRecord } from '../utils/advisorNotifications';
 import {
   mergeYardOrders,
   YARD_QUEUE_MAX_PAGE_SIZE,
@@ -27,6 +28,7 @@ export const useRadarData = (authenticated: boolean, role?: string) => {
   const [isLoadingMoreYard, setIsLoadingMoreYard] = useState(false);
   const [isSearchingYard, setIsSearchingYard] = useState(false);
   const [webRequestsNewCount, setWebRequestsNewCount] = useState(0);
+  const [payrollNotifications, setPayrollNotifications] = useState<PayrollNotificationRecord[]>([]);
 
   const isMountedRef = useRef(true);
   const lastFetchTimeRef = useRef<number>(Date.now());
@@ -95,11 +97,12 @@ export const useRadarData = (authenticated: boolean, role?: string) => {
         }
       }
 
-      const [ordersResult, activitiesResult, customersResult, webRequestsResult] = await Promise.allSettled([
+      const [ordersResult, activitiesResult, customersResult, webRequestsResult, payrollNotificationsResult] = await Promise.allSettled([
         ordersApi.list(),
         apiFetch('/activities').then((response) => (response.ok ? response.json() : Promise.reject())),
         apiFetch('/customers').then((response) => (response.ok ? response.json() : Promise.reject())),
         apiFetch('/web-requests/summary').then((response) => (response.ok ? response.json() : Promise.reject())),
+        apiFetch('/notifications/payroll').then((response) => (response.ok ? response.json() : Promise.reject())),
       ]);
 
       if (!isMountedRef.current || !authenticatedRef.current || generation !== generationRef.current) return;
@@ -129,6 +132,11 @@ export const useRadarData = (authenticated: boolean, role?: string) => {
 
       if (webRequestsResult.status === 'fulfilled') {
         setWebRequestsNewCount(Number(webRequestsResult.value?.counts?.nueva) || 0);
+      }
+
+      if (payrollNotificationsResult.status === 'fulfilled') {
+        const items = payrollNotificationsResult.value?.items;
+        setPayrollNotifications(Array.isArray(items) ? items as PayrollNotificationRecord[] : []);
       }
 
       if ([ordersResult, activitiesResult, customersResult].every((result) => result.status === 'fulfilled')) {
@@ -176,6 +184,7 @@ export const useRadarData = (authenticated: boolean, role?: string) => {
       setIsLoadingMoreYard(false);
       setIsSearchingYard(false);
       setWebRequestsNewCount(0);
+      setPayrollNotifications([]);
       yardLoadedCountRef.current = 0;
       yardQueryRef.current = '';
       return;
@@ -341,6 +350,7 @@ export const useRadarData = (authenticated: boolean, role?: string) => {
     loadMoreYardOrders,
     searchYardOrders,
     webRequestsNewCount,
+    payrollNotifications,
     refreshWebRequestsCount,
     replaceOrder,
     prependOrder,

@@ -45,6 +45,28 @@ const formatWasenderTimestamp = (iso: string): string => {
   return `${date.toLocaleDateString('es-VE', { day: '2-digit', month: 'short' })} · ${time}`;
 };
 
+type CancellationRuleDraft = {
+  enabled: boolean;
+  discountAmount: string;
+  windowDays: string;
+  anchor: 'sale' | 'downpayment_verified' | 'scheduled_delivery';
+  effectiveFrom: string;
+  exemptYardUnavailable: boolean;
+};
+
+const toHondurasDateTimeLocal = (iso: string | null): string => {
+  if (!iso) return '';
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return '';
+  return new Date(parsed.getTime() - 6 * 60 * 60 * 1000).toISOString().slice(0, 16);
+};
+
+const fromHondurasDateTimeLocal = (value: string): string | null => {
+  if (!value.trim()) return null;
+  const parsed = new Date(`${value.trim()}:00-06:00`);
+  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+};
+
 export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
   userRole,
   onOpenChangePassword,
@@ -112,6 +134,9 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
   const [penaltiesEnabled, setPenaltiesEnabled] = useState<boolean | null>(null);
   const [penaltiesSaving, setPenaltiesSaving] = useState(false);
   const [penaltiesMessage, setPenaltiesMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [cancellationRule, setCancellationRule] = useState<CancellationRuleDraft | null>(null);
+  const [cancellationRuleSaving, setCancellationRuleSaving] = useState(false);
+  const [cancellationRuleMessage, setCancellationRuleMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [pbxSettings, setPbxSettings] = useState<{
     enabled: boolean;
     liveAlertsEnabled: boolean;
@@ -241,6 +266,26 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
   const [evidenceLoading, setEvidenceLoading] = useState(false);
   const [evidenceReviewing, setEvidenceReviewing] = useState<number | null>(null);
   const [evidenceMessage, setEvidenceMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  const fetchCancellationRule = useCallback(async () => {
+    try {
+      const response = await apiFetch('/settings/cancellation-rule');
+      const payload = await response.json().catch(() => ({}));
+      if (response.ok && payload.rule) {
+        const rule = payload.rule;
+        setCancellationRule({
+          enabled: Boolean(rule.enabled),
+          discountAmount: String(Number(rule.discountAmount ?? 5)),
+          windowDays: String(Number(rule.windowDays ?? 10)),
+          anchor: (['sale', 'downpayment_verified', 'scheduled_delivery'].includes(rule.anchor) ? rule.anchor : 'sale') as CancellationRuleDraft['anchor'],
+          effectiveFrom: toHondurasDateTimeLocal(rule.effectiveFrom || null),
+          exemptYardUnavailable: rule.exemptYardUnavailable !== false,
+        });
+      }
+    } catch {
+      // El panel conserva el último estado conocido.
+    }
+  }, []);
 
   const fetchPendingEvidence = useCallback(async () => {
     setEvidenceLoading(true);
@@ -420,6 +465,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
     void fetchWasenderStatus();
     void fetchDbHealth();
     void fetchPendingEvidence();
+    void fetchCancellationRule();
     void fetchPbxSettings();
     void fetchMaintenance();
     void apiFetch('/settings')
@@ -428,7 +474,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
         if (response.ok) setPenaltiesEnabled(Boolean(payload.penaltiesEnabled));
       })
       .catch(() => setPenaltiesEnabled(null));
-  }, [checkVaultStatus, fetchBackups, fetchWasenderStatus, fetchDbHealth, fetchPendingEvidence]);
+  }, [checkVaultStatus, fetchBackups, fetchWasenderStatus, fetchDbHealth, fetchPendingEvidence, fetchCancellationRule]);
 
   const fetchMaintenance = useCallback(async () => {
     if (!isSuperAdmin) return;
@@ -882,6 +928,57 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
     }
   };
 
+  const saveCancellationRule = async () => {
+    if (!cancellationRule || cancellationRuleSaving) return;
+    const amount = Number(cancellationRule.discountAmount);
+    const days = Number(cancellationRule.windowDays);
+    if (!Number.isFinite(amount) || amount < 0) {
+      setCancellationRuleMessage({ type: 'error', text: 'El monto del descuento debe ser un número mayor o igual a 0.' });
+      return;
+    }
+    if (!Number.isFinite(days) || days < 0) {
+      setCancellationRuleMessage({ type: 'error', text: 'El plazo debe ser un número de días mayor o igual a 0.' });
+      return;
+    }
+    const effectiveFrom = fromHondurasDateTimeLocal(cancellationRule.effectiveFrom);
+    if (cancellationRule.effectiveFrom.trim() && !effectiveFrom) {
+      setCancellationRuleMessage({ type: 'error', text: 'La fecha de vigencia no es válida.' });
+      return;
+    }
+    setCancellationRuleSaving(true);
+    setCancellationRuleMessage(null);
+    try {
+      const response = await apiFetch('/settings/cancellation-rule', {
+        method: 'PUT',
+        body: JSON.stringify({
+          enabled: cancellationRule.enabled,
+          discountAmount: amount,
+          windowDays: Math.floor(days),
+          anchor: cancellationRule.anchor,
+          exemptYardUnavailable: cancellationRule.exemptYardUnavailable,
+          effectiveFrom,
+        }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.message || 'No se pudo guardar la regla de cancelación.');
+      if (payload.rule) {
+        setCancellationRule({
+          enabled: Boolean(payload.rule.enabled),
+          discountAmount: String(Number(payload.rule.discountAmount ?? amount)),
+          windowDays: String(Number(payload.rule.windowDays ?? days)),
+          anchor: (['sale', 'downpayment_verified', 'scheduled_delivery'].includes(payload.rule.anchor) ? payload.rule.anchor : cancellationRule.anchor) as CancellationRuleDraft['anchor'],
+          effectiveFrom: toHondurasDateTimeLocal(payload.rule.effectiveFrom || null),
+          exemptYardUnavailable: payload.rule.exemptYardUnavailable !== false,
+        });
+      }
+      setCancellationRuleMessage({ type: 'success', text: 'Regla de cancelación guardada. Solo aplica a cancelaciones nuevas desde la vigencia configurada.' });
+    } catch (error) {
+      setCancellationRuleMessage({ type: 'error', text: error instanceof Error ? error.message : 'No se pudo guardar la regla de cancelación.' });
+    } finally {
+      setCancellationRuleSaving(false);
+    }
+  };
+
   // Handle immediate snapshot creation
   const handleCreateSnapshot = async () => {
     if (vaultExpiresAt <= Date.now()) {
@@ -1265,6 +1362,107 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                 })}
               </ul>
             )}
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'penalties' && isSuperAdmin && cancellationRule && (
+        <div className="relative overflow-hidden rounded-3xl border border-amber-400/25 bg-[#070c18]/90 p-5 shadow-[0_10px_30px_rgba(0,0,0,0.6)] backdrop-blur-2xl md:p-6">
+          <div className="absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-transparent via-amber-300 to-transparent" />
+          <div className="flex flex-col gap-4">
+            <div className="flex items-start gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-amber-400/40 bg-amber-500/10 text-amber-300">
+                <span aria-hidden="true" className="material-symbols-outlined text-[20px]">event_busy</span>
+              </div>
+              <div>
+                <h2 className="font-mono text-sm font-black uppercase tracking-wider text-white">Descuento por cancelación antes de entrega</h2>
+                <p className="mt-1 max-w-3xl text-xs text-slate-400">
+                  Si una orden se cancela antes de la entrega dentro del plazo configurado, se descuenta el monto indicado de la comisión de venta. Nunca se descuenta del salario base. La regla es prospectiva desde la fecha de vigencia y no reescribe cortes cerrados.
+                </p>
+              </div>
+            </div>
+            <div className="grid gap-3 border-t border-cyan-500/15 pt-4 sm:grid-cols-2 lg:grid-cols-5">
+              <label className="flex flex-col gap-1 text-[11px] font-bold text-slate-300">
+                Monto (USD)
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={cancellationRule.discountAmount}
+                  onChange={(event) => setCancellationRule((prev) => prev ? { ...prev, discountAmount: event.target.value } : prev)}
+                  className="rounded-xl border border-slate-700 bg-[#040814] px-3 py-2 text-xs text-white outline-none focus:border-amber-400"
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-[11px] font-bold text-slate-300">
+                Plazo (días)
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={cancellationRule.windowDays}
+                  onChange={(event) => setCancellationRule((prev) => prev ? { ...prev, windowDays: event.target.value } : prev)}
+                  className="rounded-xl border border-slate-700 bg-[#040814] px-3 py-2 text-xs text-white outline-none focus:border-amber-400"
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-[11px] font-bold text-slate-300">
+                Contar desde
+                <select
+                  value={cancellationRule.anchor}
+                  onChange={(event) => setCancellationRule((prev) => prev ? { ...prev, anchor: event.target.value as CancellationRuleDraft['anchor'] } : prev)}
+                  className="rounded-xl border border-slate-700 bg-[#040814] px-3 py-2 text-xs text-white outline-none focus:border-amber-400"
+                >
+                  <option value="sale">Fecha de venta</option>
+                  <option value="downpayment_verified">Abono verificado</option>
+                  <option value="scheduled_delivery">Entrega programada</option>
+                </select>
+              </label>
+              <label className="flex flex-col gap-1 text-[11px] font-bold text-slate-300">
+                Vigente desde (Honduras)
+                <input
+                  type="datetime-local"
+                  value={cancellationRule.effectiveFrom}
+                  onChange={(event) => setCancellationRule((prev) => prev ? { ...prev, effectiveFrom: event.target.value } : prev)}
+                  className="rounded-xl border border-slate-700 bg-[#040814] px-3 py-2 text-xs text-white outline-none focus:border-amber-400"
+                />
+              </label>
+              <div className="flex flex-col justify-end gap-2">
+                <label className="flex items-center gap-2 text-[11px] font-semibold text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={cancellationRule.enabled}
+                    onChange={(event) => setCancellationRule((prev) => prev ? { ...prev, enabled: event.target.checked } : prev)}
+                  />
+                  Regla activa
+                </label>
+                <label className="flex items-center gap-2 text-[11px] font-semibold text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={cancellationRule.exemptYardUnavailable}
+                    onChange={(event) => setCancellationRule((prev) => prev ? { ...prev, exemptYardUnavailable: event.target.checked } : prev)}
+                  />
+                  Exonerar si yarda no tenía pieza
+                </label>
+              </div>
+            </div>
+            {cancellationRuleMessage && (
+              <p className={`rounded-2xl px-3 py-2 font-mono text-[11px] ${
+                cancellationRuleMessage.type === 'success'
+                  ? 'border border-emerald-500/40 bg-emerald-950/40 text-emerald-300'
+                  : 'border border-amber-400/40 bg-amber-950/30 text-amber-200'
+              }`}>
+                {cancellationRuleMessage.text}
+              </p>
+            )}
+            <div className="flex justify-end">
+              <button
+                type="button"
+                disabled={cancellationRuleSaving}
+                onClick={() => { void saveCancellationRule(); }}
+                className="cyber-btn-primary px-3.5 py-2 text-[11px] font-bold disabled:opacity-50"
+              >
+                {cancellationRuleSaving ? 'Guardando…' : 'Guardar regla de cancelación'}
+              </button>
+            </div>
           </div>
         </div>
       )}

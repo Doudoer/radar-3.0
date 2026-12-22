@@ -3,7 +3,7 @@ import type { ActiveIncomingCall } from '../hooks/useIncomingCalls';
 import { isAllowedTodayTask, type WorkflowTask } from './orderWorkflow';
 import { formatYardReadyElapsed, isYardReadyUrgent, yardReadyAgeMinutes } from './yardAlerts';
 
-export type AdvisorNotificationCategory = 'yarda' | 'reclamo' | 'seguimiento' | 'llamada';
+export type AdvisorNotificationCategory = 'yarda' | 'reclamo' | 'seguimiento' | 'llamada' | 'nomina';
 
 export interface AdvisorNotificationItem {
   id: string;
@@ -25,6 +25,33 @@ export interface AdvisorNotificationItem {
   onDismiss?: () => void;
 }
 
+export interface PayrollNotificationAppeal {
+  id: number;
+  status: string;
+  resolutionNote?: string | null;
+  resolutionAction?: string | null;
+  creditAdjustmentId?: number | null;
+  deadlineAt?: string | null;
+  createdAt?: string | null;
+  resolvedAt?: string | null;
+}
+
+export interface PayrollNotificationRecord {
+  kind: 'penalty' | 'fault';
+  id: number;
+  stage: 'open' | 'appeal_pending' | 'appeal_resolved';
+  amount: number;
+  units?: number;
+  points?: number;
+  source?: string;
+  faultType?: string;
+  orderCode?: string | null;
+  periodEnd?: string | null;
+  deadlineAt?: string | null;
+  createdAt?: string | null;
+  appeal?: PayrollNotificationAppeal | null;
+}
+
 export interface BuildAdvisorNotificationsInput {
   now: number;
   yardReadyAlerts: Order[];
@@ -32,6 +59,7 @@ export interface BuildAdvisorNotificationsInput {
   workflowTasks: WorkflowTask[];
   legacyFollowups: PendingFollowupItem[];
   incomingCalls: ActiveIncomingCall[];
+  payrollNotifications?: PayrollNotificationRecord[];
   onOpenOrder: (orderId: string) => void;
   onOpenYardReadyWorkflow: (orderId: string) => void;
   onOpenClaims: (orderId?: string) => void;
@@ -39,7 +67,32 @@ export interface BuildAdvisorNotificationsInput {
   onOpenOrderConversation?: (orderId: string) => void;
   onOpenCallLog?: () => void;
   onDismissCall?: (uniqueid: string) => void;
+  onOpenProfile?: () => void;
 }
+
+const PAYROLL_SOURCE_LABELS: Record<string, string> = {
+  post_delivery: 'Seguimiento post-entrega',
+  ready_piece: 'Pieza lista sin notificar',
+  ack_notification: 'Acuse de notificación',
+  claim: 'Reclamo',
+  call_missed: 'Llamada perdida',
+  call_rejected: 'Llamada rechazada',
+};
+
+const formatPayrollMoney = (amount: number) => `$${Number(amount || 0).toFixed(2)}`;
+
+const formatPayrollDateTime = (value?: string | null) => {
+  if (!value) return '';
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return '';
+  return new Intl.DateTimeFormat('es-HN', {
+    timeZone: 'America/Tegucigalpa',
+    day: '2-digit',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(parsed);
+};
 
 const customerNameFor = (order: Order) => order.customer?.name?.trim() || 'Cliente sin nombre';
 
@@ -255,6 +308,83 @@ export const buildAdvisorNotifications = (input: BuildAdvisorNotificationsInput)
       actionLabel: 'Abrir orden',
       actionIcon: 'visibility',
       onAction: () => input.onOpenOrder(item.orderId),
+    });
+  }
+
+  for (const record of input.payrollNotifications || []) {
+    const amountLabel = formatPayrollMoney(record.amount);
+    const isPenalty = record.kind === 'penalty';
+    const sourceLabel = isPenalty
+      ? (PAYROLL_SOURCE_LABELS[record.source || ''] || 'Amonestación automática')
+      : (record.faultType || 'Falta manual');
+    const subtitle = isPenalty
+      ? `${sourceLabel}${record.orderCode ? ` · #${record.orderCode}` : ''}`
+      : `${sourceLabel}${record.points ? ` · ${record.points} pts` : ''}`;
+    const appeal = record.appeal;
+    const deadlineLabel = formatPayrollDateTime(record.deadlineAt);
+    const action = {
+      actionLabel: 'Abrir mi perfil',
+      actionIcon: 'badge',
+      onAction: () => input.onOpenProfile?.(),
+    };
+
+    if (record.stage === 'open') {
+      const deadlineMs = record.deadlineAt ? Date.parse(record.deadlineAt) : NaN;
+      const urgent = Number.isFinite(deadlineMs) && deadlineMs > input.now && deadlineMs - input.now <= 48 * 60 * 60 * 1000;
+      items.push({
+        id: `payroll-${record.kind}-${record.id}-open`,
+        category: 'nomina',
+        categoryLabel: 'Nómina',
+        icon: isPenalty ? 'receipt_long' : 'assignment_late',
+        title: isPenalty
+          ? `Amonestación pendiente de apelar · ${amountLabel}`
+          : `Falta manual registrada · ${amountLabel}`,
+        subtitle,
+        detail: deadlineLabel
+          ? `Puedes enviar una apelación hasta el ${deadlineLabel}.`
+          : 'Revisa el detalle y el plazo en tu perfil.',
+        meta: deadlineLabel ? `Apelar antes del ${deadlineLabel}` : 'Cargo activo',
+        urgent,
+        ...action,
+      });
+      continue;
+    }
+
+    if (record.stage === 'appeal_pending') {
+      items.push({
+        id: `payroll-${record.kind}-${record.id}-pending`,
+        category: 'nomina',
+        categoryLabel: 'Nómina',
+        icon: 'hourglass_top',
+        title: isPenalty
+          ? `Apelación de amonestación en revisión · ${amountLabel}`
+          : `Apelación de falta en revisión · ${amountLabel}`,
+        subtitle,
+        detail: 'El descuento queda en pausa cautelar hasta que administración resuelva.',
+        meta: `Enviada ${formatPayrollDateTime(appeal?.createdAt || record.createdAt)}`.trim(),
+        urgent: false,
+        ...action,
+      });
+      continue;
+    }
+
+    const approved = appeal?.status === 'approved' || appeal?.status === 'aceptada';
+    const creditCreated = appeal?.resolutionAction === 'credit_created';
+    items.push({
+      id: `payroll-${record.kind}-${record.id}-resolved`,
+      category: 'nomina',
+      categoryLabel: 'Nómina',
+      icon: approved ? 'check_circle' : 'cancel',
+      title: approved
+        ? (creditCreated
+          ? `Apelación aprobada · crédito para el próximo corte · ${amountLabel}`
+          : `Apelación aprobada · ${isPenalty ? 'cargo exonerado' : 'falta anulada'} · ${amountLabel}`)
+        : `Apelación rechazada · ${isPenalty ? 'cargo se mantiene' : 'falta se mantiene'} · ${amountLabel}`,
+      subtitle,
+      detail: appeal?.resolutionNote || undefined,
+      meta: `Resuelta ${formatPayrollDateTime(appeal?.resolvedAt)}`.trim(),
+      urgent: false,
+      ...action,
     });
   }
 

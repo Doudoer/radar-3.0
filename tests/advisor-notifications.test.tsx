@@ -2,7 +2,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { NotificationCenter, NotificationPanel } from '../src/components/NotificationCenter';
-import { buildAdvisorNotifications } from '../src/utils/advisorNotifications';
+import { buildAdvisorNotifications, type PayrollNotificationRecord } from '../src/utils/advisorNotifications';
 import type { ActiveIncomingCall } from '../src/hooks/useIncomingCalls';
 import type { WorkflowTask } from '../src/utils/orderWorkflow';
 import type { Order, PendingFollowupItem } from '../src/types';
@@ -245,6 +245,99 @@ describe('buildAdvisorNotifications', () => {
   });
 });
 
+describe('payroll notifications', () => {
+  const records: PayrollNotificationRecord[] = [
+    {
+      kind: 'penalty',
+      id: 10,
+      stage: 'open',
+      amount: 10,
+      units: 2,
+      source: 'post_delivery',
+      orderCode: 'ORD-10',
+      deadlineAt: '2026-12-23T00:00:00.000Z',
+    },
+    {
+      kind: 'fault',
+      id: 20,
+      stage: 'appeal_pending',
+      amount: 25,
+      points: 5,
+      faultType: 'Retardo',
+      createdAt: '2026-12-21T15:00:00.000Z',
+      appeal: { id: 3, status: 'pendiente', createdAt: '2026-12-21T16:00:00.000Z' },
+    },
+    {
+      kind: 'penalty',
+      id: 30,
+      stage: 'appeal_resolved',
+      amount: 12.5,
+      source: 'claim',
+      appeal: {
+        id: 4,
+        status: 'approved',
+        resolutionAction: 'credit_created',
+        resolutionNote: 'Evidencia válida.',
+        resolvedAt: '2026-12-21T12:00:00.000Z',
+      },
+    },
+  ];
+
+  it('builds open, pending and resolved payroll alerts with profile action', () => {
+    const onOpenProfile = vi.fn();
+    const items = buildAdvisorNotifications({
+      now,
+      yardReadyAlerts: [],
+      claimReadyAlerts: [],
+      workflowTasks: [],
+      legacyFollowups: [],
+      incomingCalls: [],
+      payrollNotifications: records,
+      onOpenOrder: vi.fn(),
+      onOpenYardReadyWorkflow: vi.fn(),
+      onOpenClaims: vi.fn(),
+      onOpenWorkflowTask: vi.fn(),
+      onOpenProfile,
+    });
+
+    expect(items.map((item) => item.id)).toEqual([
+      'payroll-penalty-10-open',
+      'payroll-fault-20-pending',
+      'payroll-penalty-30-resolved',
+    ]);
+    expect(items.every((item) => item.category === 'nomina')).toBe(true);
+    expect(items[0].title).toContain('Amonestación pendiente de apelar · $10.00');
+    expect(items[0].urgent).toBe(true);
+    expect(items[1].title).toContain('Apelación de falta en revisión');
+    expect(items[1].detail).toContain('pausa cautelar');
+    expect(items[2].title).toContain('crédito para el próximo corte');
+    expect(items[2].detail).toBe('Evidencia válida.');
+    items[0].onAction();
+    expect(onOpenProfile).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders the Nómina filter in the notification panel', () => {
+    const items = buildAdvisorNotifications({
+      now,
+      yardReadyAlerts: [],
+      claimReadyAlerts: [],
+      workflowTasks: [],
+      legacyFollowups: [],
+      incomingCalls: [],
+      payrollNotifications: [records[0]],
+      onOpenOrder: vi.fn(),
+      onOpenYardReadyWorkflow: vi.fn(),
+      onOpenClaims: vi.fn(),
+      onOpenWorkflowTask: vi.fn(),
+      onOpenProfile: vi.fn(),
+    });
+    const html = renderToStaticMarkup(<NotificationPanel notifications={items} onClose={() => undefined} />);
+    expect(html).toContain('Nómina');
+    expect(html).toContain('Abrir mi perfil');
+    expect(html).toContain('post-entrega');
+  });
+});
+
 describe('advisor notification center UI', () => {
   const sampleItems = buildAdvisorNotifications({
     now,
@@ -310,6 +403,6 @@ describe('advisor notification center UI', () => {
   it('renders an empty state when there are no pending notifications', () => {
     const html = renderToStaticMarkup(<NotificationPanel notifications={[]} onClose={() => undefined} />);
     expect(html).toContain('Sin notificaciones pendientes');
-    expect(html).toContain('Aquí verás las alertas de yarda, reclamos, seguimiento y llamadas.');
+    expect(html).toContain('Aquí verás las alertas de yarda, reclamos, seguimiento, llamadas y nómina.');
   });
 });

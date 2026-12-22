@@ -460,8 +460,16 @@ export const faultAnnulSchema = z.object({
   note: z.string().trim().max(500).optional().nullable(),
 });
 
+export const appealEvidenceUrlsSchema = z
+  .array(z.string().trim().min(1).max(1500))
+  .max(5, 'Puedes adjuntar hasta 5 evidencias')
+  .optional()
+  .default([]);
+
 export const faultAppealSchema = z.object({
   message: z.string().trim().min(10, 'Explica tu apelación con al menos 10 caracteres').max(500),
+  category: z.string().trim().max(60).optional().nullable(),
+  evidenceUrls: appealEvidenceUrlsSchema,
 });
 
 export const faultAppealResolveSchema = z.object({
@@ -491,10 +499,19 @@ export const penaltyAppealSchema = z.object({
     'other',
   ]).default('other'),
   reason: z.string().trim().min(3, 'Explica tu apelación con al menos 3 caracteres').max(1000),
-  evidenceUrls: z.array(z.string().trim()).optional().default([]),
+  evidenceUrls: appealEvidenceUrlsSchema,
 });
 
 export const penaltyAppealResolveSchema = z.object({
   decision: z.enum(['approved', 'rejected']),
   note: z.string().trim().max(500).optional().nullable(),
+});
+
+export const cancellationRuleUpdateSchema = z.object({
+  enabled: z.boolean().optional(),
+  discountAmount: z.coerce.number().min(0).max(1000).optional(),
+  windowDays: z.coerce.number().int().min(0).max(60).optional(),
+  anchor: z.enum(['sale', 'downpayment_verified', 'scheduled_delivery']).optional(),
+  exemptYardUnavailable: z.boolean().optional(),
+  effectiveFrom: z.string().trim().max(40).optional().nullable(),
 });

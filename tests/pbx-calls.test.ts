@@ -142,14 +142,16 @@ describe('pbxCalls helpers', () => {
     });
   });
 
-  it('detects 8am-5pm North Carolina (America/New_York) business hours and persists daily summaries for analytics', async () => {
-    expect(isDuringPbxBusinessHours('2026-11-15T12:59:00.000Z')).toBe(false); // 07:59 EST
-    expect(isDuringPbxBusinessHours('2026-11-15T13:00:00.000Z')).toBe(true); // 08:00 EST
-    expect(isDuringPbxBusinessHours('2026-11-15T21:59:00.000Z')).toBe(true); // 16:59 EST
-    expect(isDuringPbxBusinessHours('2026-11-15T22:00:00.000Z')).toBe(false); // 17:00 EST
+  it('detects 8am-5pm Honduras (America/Tegucigalpa) business hours by default and persists daily summaries for analytics', async () => {
+    expect(isDuringPbxBusinessHours('2026-11-15T13:59:00.000Z')).toBe(false); // 07:59 CST
+    expect(isDuringPbxBusinessHours('2026-11-15T14:00:00.000Z')).toBe(true); // 08:00 CST
+    expect(isDuringPbxBusinessHours('2026-11-15T22:59:00.000Z')).toBe(true); // 16:59 CST
+    expect(isDuringPbxBusinessHours('2026-11-15T23:00:00.000Z')).toBe(false); // 17:00 CST
+    expect(isDuringPbxBusinessHours('2026-11-15T13:00:00.000Z', { timeZone: 'America/New_York', startHour: 8, endHour: 17 })).toBe(true);
+    expect(isDuringPbxBusinessHours('2026-11-15T13:00:00.000Z', { timeZone: 'America/Tegucigalpa', startHour: 8, endHour: 12 })).toBe(false);
     const range = getUtcRangeForPbxDate('2026-11-15');
-    expect(range.startUtc).toBe('2026-11-15 05:00:00');
-    expect(range.endUtc).toBe('2026-11-16 05:00:00');
+    expect(range.startUtc).toBe('2026-11-15 06:00:00');
+    expect(range.endUtc).toBe('2026-11-16 06:00:00');
 
     const { pool, execute } = createMockPool((sql) => {
       if (sql.includes('FROM users')) {
@@ -195,7 +197,7 @@ describe('pbxCalls helpers', () => {
     expect(execute).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO pbx_daily_summaries'), expect.any(Array));
 
     const analytics = await listPbxDailyAnalytics(pool, 7);
-    expect(analytics.businessHours).toEqual({ start: '08:00', end: '17:00', timeZone: 'America/New_York' });
+    expect(analytics.businessHours).toEqual({ start: '08:00', end: '17:00', timeZone: 'America/Tegucigalpa' });
     expect(analytics.days.length).toBeGreaterThanOrEqual(2);
     expect(analytics.employeePerformance.find((e) => e.pbxExtension === '204')).toMatchObject({
       userName: 'Darrel Machado',
@@ -416,8 +418,8 @@ describe('pbxCalls helpers', () => {
       }
       if (sql.includes('WHERE occurred_at >= ? AND occurred_at < ?')) {
         return [
-          { extension: '204', status: 'online', reason: 'ContactStatus:Reachable', occurred_at: '2026-11-15T13:00:00.000Z' }, // 08:00 EST
-          { extension: '204', status: 'offline', reason: 'ContactStatus:Removed', occurred_at: '2026-11-15T15:00:00.000Z' }, // 10:00 EST (2h)
+          { extension: '204', status: 'online', reason: 'ContactStatus:Reachable', occurred_at: '2026-11-15T14:00:00.000Z' }, // 08:00 CST
+          { extension: '204', status: 'offline', reason: 'ContactStatus:Removed', occurred_at: '2026-11-15T16:00:00.000Z' }, // 10:00 CST (2h)
         ];
       }
       return [];
@@ -425,7 +427,7 @@ describe('pbxCalls helpers', () => {
     expect(await recordPbxExtensionPresence(pool, '204', 'online', 'ContactStatus')).toBe(true);
     expect(execute).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO pbx_extension_presence_logs'), expect.any(Array));
 
-    const now = new Date('2026-11-15T17:00:00.000Z'); // 12:00 EST (4h elapsed in workday 08:00-12:00)
+    const now = new Date('2026-11-15T18:00:00.000Z'); // 12:00 CST (4h elapsed in workday 08:00-12:00)
     const report = await getPbxExtensionsPresenceReport(pool, '2026-11-15', { '204': 'offline' }, now);
     expect(report.extensions[0]).toMatchObject({
       extension: '204',

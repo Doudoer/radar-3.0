@@ -1,6 +1,7 @@
 import { PDFDocument, PDFFont, PDFPage, RGB, StandardFonts, rgb } from 'pdf-lib';
 import { Order } from '../types';
 import { OfficeEmployee, RecurringExpense } from '../components/WeeklyRelationView';
+import type { PayrollMode, PayrollSettlementBreakdown } from './payroll';
 
 // ============================================================================
 // TYPES
@@ -48,6 +49,8 @@ export interface WeeklyPayrollPdfItem {
   payableCommissions?: number;
   totalPayout: number;
   isAdvisor?: boolean;
+  settlement?: PayrollSettlementBreakdown;
+  supervisorPaidDeliveryCommissions?: number;
 }
 
 export interface WeeklyPayrollAdvisorSaleItem {
@@ -78,12 +81,23 @@ export interface WeeklyPayrollPdfData {
   totalCommissions: number;
   totalPayroll: number;
   weekLabel?: string;
+  periodLabel?: string;
+  payrollMode?: PayrollMode;
   recurringExpenses?: RecurringExpense[];
   managerCommission?: number;
   totalGrandBill?: number;
   advisorSalesOrders?: WeeklyPayrollAdvisorSaleItem[];
   deliveredOrders?: WeeklyPayrollDeliveredItem[];
   adHocExpenses?: Array<{ description: string; amount: number }>;
+  totalSupervisorPaidDeliveries?: number;
+  totals?: {
+    automaticPenalties?: number;
+    manualFaults?: number;
+    adjustmentsNet?: number;
+    previousCarryover?: number;
+    appliedDeductions?: number;
+    netCommissions?: number;
+  };
 }
 
 export interface GeneralRelationPdfData {
@@ -995,12 +1009,18 @@ export const generateWeeklyPayrollPdf = async (
   const successGreen = rgb(0.02, 0.55, 0.35);
 
   const cols = [
-    { header: 'EMPLEADO', width: 155, align: 'left' as const },
-    { header: 'CARGO', width: 105, align: 'left' as const },
-    { header: 'BASE SEM.', width: 70, align: 'right' as const },
-    { header: 'VENTAS ($5)', width: 65, align: 'center' as const },
-    { header: 'COMISIONES', width: 70, align: 'right' as const },
-    { header: 'TOTAL PAGO', width: 75, align: 'right' as const },
+    { header: 'EMPLEADO', width: 90, align: 'left' as const },
+    { header: 'CARGO', width: 48, align: 'left' as const },
+    { header: 'BASE', width: 42, align: 'right' as const },
+    { header: 'VENTAS $5', width: 40, align: 'center' as const },
+    { header: 'COMISION', width: 42, align: 'right' as const },
+    { header: 'COM. NETAS', width: 42, align: 'right' as const },
+    { header: 'AMONEST.', width: 36, align: 'right' as const },
+    { header: 'FALTAS', width: 32, align: 'right' as const },
+    { header: 'AJUSTES', width: 36, align: 'right' as const },
+    { header: 'ARRASTRE', width: 34, align: 'right' as const },
+    { header: 'APLICADO', width: 38, align: 'right' as const },
+    { header: 'NETO PAGO', width: 60, align: 'right' as const },
   ];
 
   let page = pdf.addPage([pageWidth, pageHeight]);
@@ -1024,12 +1044,22 @@ export const generateWeeklyPayrollPdf = async (
       const subWidth = regular.widthOfTextAtSize(sub, subSize);
       page.drawText(sub, {
         x: (pageWidth - subWidth) / 2,
-        y: y - 24,
+        y: y - 23,
         size: subSize,
         font: regular,
         color: textMuted,
       });
-      y -= 40;
+      const modeLabel = data.payrollMode === 'official' ? 'MODO OFICIAL (CORTE CERRADO)' : 'MODO ADELANTO (PROYECCIÓN)';
+      const modeLine = data.periodLabel ? `${modeLabel} · ${cleanPdfText(data.periodLabel)}` : modeLabel;
+      const modeWidth = bold.widthOfTextAtSize(modeLine, 8);
+      page.drawText(modeLine, {
+        x: (pageWidth - modeWidth) / 2,
+        y: y - 34,
+        size: 8,
+        font: bold,
+        color: tableHeaderBg,
+      });
+      y -= 46;
     } else {
       y -= 10;
     }
@@ -1091,18 +1121,33 @@ export const generateWeeklyPayrollPdf = async (
       borderWidth: 0.5,
     });
 
-    const commVal = emp.payableCommissions || 0;
-    const salesText = emp.isAdvisor && emp.payableSalesCount
-      ? `${emp.payableSalesCount} ($${(emp.payableSalesCount * 5).toFixed(0)})`
-      : '—';
+    const st = emp.settlement;
+    const commVal = st ? st.payableCommissions : (emp.payableCommissions || 0);
+    const salesCount = emp.payableSalesCount || 0;
+    const salesText = salesCount > 0 ? `${salesCount} ($${(salesCount * 5).toFixed(0)})` : '—';
+    const deductionText = (value: number) => value > 0.004 ? `-${formatMoney(value)}` : '$ 0.00';
+    const adjustmentValue = st ? st.adjustmentsNet : 0;
+    const adjustmentText = Math.abs(adjustmentValue) > 0.004
+      ? `${adjustmentValue > 0 ? '+' : '-'}${formatMoney(Math.abs(adjustmentValue))}`
+      : '$ 0.00';
+    const appliedValue = st ? st.appliedDeduction : 0;
+    const netCommissions = st ? st.netCommissions : commVal;
+    const carryoverText = st ? deductionText(st.previousCarryoverDebt) : '$ 0.00';
+    const payoutText = st ? formatMoney(st.netPayout) : formatMoney(emp.totalPayout);
 
     const cellValues = [
-      { text: fitText(emp.name, bold, 7.5, cols[0].width - 12), font: bold, size: 7.5, color: textDark },
-      { text: fitText(emp.role || 'Oficina', regular, 7, cols[1].width - 12), font: regular, size: 7, color: textMuted },
-      { text: formatMoney(emp.weeklySalary), font: regular, size: 7.5, color: textDark },
-      { text: salesText, font: regular, size: 7, color: emp.payableSalesCount ? successGreen : textMuted },
-      { text: commVal > 0 ? formatMoney(commVal) : '$ 0.00', font: commVal > 0 ? bold : regular, size: 7.5, color: commVal > 0 ? successGreen : textMuted },
-      { text: formatMoney(emp.totalPayout), font: bold, size: 8, color: textDark },
+      { text: fitText(emp.name, bold, 7, cols[0].width - 8), font: bold, size: 7, color: textDark },
+      { text: fitText(emp.role || 'Oficina', regular, 6.2, cols[1].width - 8), font: regular, size: 6.2, color: textMuted },
+      { text: formatMoney(emp.weeklySalary), font: regular, size: 6.5, color: textDark },
+      { text: salesText, font: regular, size: 6.2, color: salesCount > 0 ? successGreen : textMuted },
+      { text: commVal > 0.004 ? formatMoney(commVal) : '$ 0.00', font: commVal > 0.004 ? bold : regular, size: 6.5, color: commVal > 0.004 ? successGreen : textMuted },
+      { text: formatMoney(netCommissions), font: bold, size: 6.5, color: netCommissions > 0.004 ? successGreen : textMuted },
+      { text: st ? deductionText(st.automaticPenalties) : '$ 0.00', font: regular, size: 6.5, color: st && st.automaticPenalties > 0.004 ? rgb(0.75, 0.12, 0.12) : textMuted },
+      { text: st ? deductionText(st.manualFaults) : '$ 0.00', font: regular, size: 6.5, color: st && st.manualFaults > 0.004 ? rgb(0.75, 0.12, 0.12) : textMuted },
+      { text: adjustmentText, font: regular, size: 6.5, color: adjustmentValue > 0.004 ? tableHeaderBg : adjustmentValue < -0.004 ? rgb(0.75, 0.12, 0.12) : textMuted },
+      { text: carryoverText, font: regular, size: 6.5, color: st && st.previousCarryoverDebt > 0.004 ? rgb(0.65, 0.42, 0.05) : textMuted },
+      { text: deductionText(appliedValue), font: regular, size: 6.5, color: appliedValue > 0.004 ? rgb(0.75, 0.12, 0.12) : textMuted },
+      { text: payoutText, font: bold, size: 7.5, color: textDark },
     ];
 
     let cellX = margin;
@@ -1141,10 +1186,10 @@ export const generateWeeklyPayrollPdf = async (
     borderWidth: 1,
   });
 
-  page.drawText('SUBTOTAL NÓMINA (SUELDOS BASE + COMISIONES DE VENTAS):', {
+  page.drawText('SUBTOTAL NÓMINA (NETO A PAGAR - SUELDO BASE PROTEGIDO):', {
     x: margin + 10,
     y: y - 15,
-    size: 8,
+    size: 7.5,
     font: bold,
     color: darkNavy,
   });
@@ -1159,7 +1204,31 @@ export const generateWeeklyPayrollPdf = async (
     color: darkNavy,
   });
 
-  y -= subtotalHeight + 16;
+  y -= subtotalHeight + 10;
+
+  if (data.totals) {
+    const t = data.totals;
+    const summaryLine = `Totales: Amonest. -${formatMoney(t.automaticPenalties || 0)} · Faltas -${formatMoney(t.manualFaults || 0)} · Ajustes ${(t.adjustmentsNet || 0) >= 0 ? '+' : '-'}${formatMoney(Math.abs(t.adjustmentsNet || 0))} · Arrastre ant. -${formatMoney(t.previousCarryover || 0)} · Aplicado -${formatMoney(t.appliedDeductions || 0)} · Com. netas ${formatMoney(t.netCommissions || 0)}`;
+    page.drawText(cleanPdfText(summaryLine, 140), {
+      x: margin,
+      y: y - 6,
+      size: 7,
+      font: regular,
+      color: textMuted,
+    });
+    y -= 12;
+  }
+  if ((data.totalSupervisorPaidDeliveries || 0) > 0.004) {
+    page.drawText(`Entregas ($2) pagadas aparte por el supervisor, no incluidas en la nómina administrada: ${formatMoney(data.totalSupervisorPaidDeliveries || 0)}`, {
+      x: margin,
+      y: y - 6,
+      size: 7,
+      font: bold,
+      color: tableHeaderBg,
+    });
+    y -= 12;
+  }
+  y -= 10;
 
   // Bottom Grand Summary (Nómina + Gastos + Comisión Gerencia = Total a Transferir)
   if (data.totalGrandBill) {

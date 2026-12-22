@@ -6,6 +6,7 @@ import { Claims, requireRole } from './auth';
 import { readBody, sendJson } from './http';
 import { fail } from './business';
 import { financeVaultExpiry } from './financeVault';
+import { getPayrollPreview } from './penalties';
 
 const money = z.number().finite().min(0).max(10_000_000).refine(v => Math.abs(v * 100 - Math.round(v * 100)) < 0.00001);
 const employee = z.object({ id: z.string().min(1).max(100), name: z.string().min(1).max(200), weeklySalary: money, role: z.string().max(200).optional() });
@@ -131,6 +132,16 @@ export async function handleFinanceRequest(request: IncomingMessage, response: S
   if (!requireRole(response, claims, 'admin')) return true;
   if (!financeVaultExpiry(request, claims)) {
     sendJson(response, 403, { code: 'FINANCE_LOCKED', message: 'Desbloquea la bóveda con autenticación en dos pasos' });
+    return true;
+  }
+  if (pathname === '/api/finance/payroll-preview' && request.method === 'GET') {
+    const url = new URL(request.url || '/', 'http://localhost');
+    const mode = url.searchParams.get('mode') === 'advance' ? 'advance' : 'official';
+    const anchorRaw = url.searchParams.get('at') || url.searchParams.get('date') || '';
+    const parsed = anchorRaw ? new Date(anchorRaw) : new Date();
+    const anchor = Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+    const preview = await getPayrollPreview(pool, mode, anchor);
+    sendJson(response, 200, preview);
     return true;
   }
   if (pathname === '/api/finance/state' && request.method === 'GET') {

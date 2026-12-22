@@ -16,6 +16,7 @@ const CATEGORY_FILTERS: { key: NotificationFilter; label: string }[] = [
   { key: 'reclamo', label: 'Reclamos' },
   { key: 'seguimiento', label: 'Seguimiento' },
   { key: 'llamada', label: 'Llamadas' },
+  { key: 'nomina', label: 'Nómina' },
 ];
 
 const CATEGORY_TONE: Record<AdvisorNotificationCategory, string> = {
@@ -23,6 +24,7 @@ const CATEGORY_TONE: Record<AdvisorNotificationCategory, string> = {
   reclamo: 'bg-[var(--state-urgency-tint)] text-[var(--state-urgency-text)]',
   seguimiento: 'bg-[var(--brand-soft)] text-[var(--brand)]',
   llamada: 'bg-[var(--positive)]/12 text-[var(--positive)]',
+  nomina: 'bg-[var(--state-urgency-tint)] text-[var(--state-urgency-text)]',
 };
 
 const safeDomId = (value: string) => value.replace(/[^a-zA-Z0-9_-]/g, '-');
@@ -57,7 +59,7 @@ export const NotificationPanel: React.FC<NotificationPanelProps> = ({ notificati
           <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
             {notifications.length > 0
               ? `${notifications.length} ${notifications.length === 1 ? 'pendiente' : 'pendientes'} · elige una alerta para actuar`
-              : 'Aquí verás las alertas de yarda, reclamos, seguimiento y llamadas.'}
+              : 'Aquí verás las alertas de yarda, reclamos, seguimiento, llamadas y nómina.'}
           </p>
         </div>
         <button
@@ -104,7 +106,7 @@ export const NotificationPanel: React.FC<NotificationPanelProps> = ({ notificati
           </span>
           <p className="text-xs font-bold text-[var(--text-heading)]">Sin notificaciones pendientes</p>
           <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
-            Cuando haya una pieza lista, un reclamo o un seguimiento por atender aparecerá listado aquí.
+            Cuando haya una pieza lista, un reclamo, un seguimiento o una apelación por atender aparecerá listado aquí.
           </p>
         </div>
       ) : (

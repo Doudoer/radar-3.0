@@ -40,6 +40,9 @@ export interface PenaltyAppealData {
   reviewedByName?: string | null;
   reviewedAt?: string | null;
   createdAt: string;
+  deadlineAt?: string | null;
+  resolutionAction?: string | null;
+  creditAdjustmentId?: number | null;
 }
 
 export interface PenaltySourceLine {
@@ -54,6 +57,7 @@ export interface PenaltySourceLine {
   date?: string | null;
   status?: string;
   appeal?: PenaltyAppealData | null;
+  deadlineAt?: string | null;
 }
 
 export interface PenaltySnapshot {
@@ -87,6 +91,12 @@ export interface FaultAppeal {
   resolutionNote: string;
   createdAt?: string;
   resolvedAt?: string;
+  deadlineAt?: string | null;
+  evidenceUrls?: string[];
+  category?: string | null;
+  pausedAt?: string | null;
+  resumedAt?: string | null;
+  resolutionAction?: string | null;
 }
 
 export interface FaultItem {
@@ -99,6 +109,10 @@ export interface FaultItem {
   status: 'activa' | 'anulada';
   createdAt?: string;
   annulledAt?: string;
+  effectiveAt?: string | null;
+  settlementId?: number | null;
+  payrollPeriodEnd?: string | null;
+  appealDeadlineAt?: string | null;
   createdByName: string;
   appeal: FaultAppeal | null;
 }
@@ -202,20 +216,26 @@ export const WeekLiquidation: React.FC<{
   canManage: boolean;
   penaltyAmount?: number;
   cutoffLabel?: string;
+  periodLabel?: string;
   settlement?: EmployeeSettlementSummary;
   commissions?: EmployeeCommissionsSummary;
   carryoverDebt?: { totalDebt: number; lastPeriodEnd: string | null };
-}> = ({ week, tone, hasSalary, canManage, penaltyAmount = 0, cutoffLabel, settlement, commissions }) => {
+}> = ({ week, tone, hasSalary, canManage, penaltyAmount = 0, cutoffLabel, periodLabel, settlement, commissions }) => {
   const penalty = Number((penaltyAmount || 0).toFixed(2));
   const projected = settlement ? settlement.netPayout : Number((week.net - penalty).toFixed(2));
   const accruedForNextWeek = settlement?.currentAccruedCommissions ?? (commissions?.earnedAmount || 0);
-  const payableThisWeek = settlement?.payableCommissions ?? settlement?.earnedCommissions ?? 0;
+  const payableThisWeek = settlement ? settlement.payableCommissions : (commissions?.earnedAmount || 0);
+  const automaticPenalties = settlement ? settlement.automaticPenalties : penalty;
+  const manualFaults = settlement ? settlement.manualFaults : week.deductions;
+  const adjustmentsNet = settlement?.adjustmentsNet ?? 0;
+  const nextCarryover = settlement?.nextCarryoverDebt ?? 0;
+  const periodText = periodLabel || week.label;
 
   return (
     <>
       <section className={`rounded-3xl px-5 py-5 sm:px-6 sm:py-6 ${tone.card}`} aria-labelledby="profile-week-heading">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <p id="profile-week-heading" className={`font-mono text-[10px] font-bold uppercase tracking-[0.14em] ${tone.muted}`}>Esta semana</p>
+          <p id="profile-week-heading" className={`font-mono text-[10px] font-bold uppercase tracking-[0.14em] ${tone.muted}`}>Liquidación semanal</p>
           {settlement?.baseSalaryProtected && (
             <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10.5px] font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
               <span aria-hidden="true" className="material-symbols-outlined text-[13px]">verified</span>
@@ -229,7 +249,7 @@ export const WeekLiquidation: React.FC<{
           {hasSalary || (settlement && settlement.netPayout > 0) ? formatUsd(projected) : 'Sin salario'}
         </p>
         <p className={`mt-2 text-xs ${tone.muted}`}>
-          {week.label}{' · '}{cutoffLabel || 'Corte lunes a domingo · hora de Honduras'}
+          {periodText}{' · '}{cutoffLabel || 'Corte sábado, 6:00 p. m. · hora de Honduras'}
         </p>
         <dl className="mt-5 grid grid-cols-2 gap-x-4 gap-y-3 border-t border-[var(--border-subtle)] pt-4 sm:flex sm:flex-wrap sm:gap-x-10">
           <div>
@@ -237,39 +257,74 @@ export const WeekLiquidation: React.FC<{
             <dd className={`mt-0.5 text-sm font-black tabular-nums ${tone.heading}`}>
               {formatUsd(settlement ? settlement.weeklySalary : week.gross)}
             </dd>
+            {settlement && settlement.weeklySalary > 0 && (
+              <span className="text-[10px] text-emerald-400">Protegido</span>
+            )}
           </div>
           <div>
-            <dt className={`text-[10px] font-bold uppercase tracking-wide text-emerald-500`}>Comisiones a pagar</dt>
+            <dt className="text-[10px] font-bold uppercase tracking-wide text-emerald-500">Comisiones pagables</dt>
             <dd className="mt-0.5 text-sm font-black tabular-nums text-emerald-400">
               {payableThisWeek > 0 ? `+${formatUsd(payableThisWeek)}` : formatUsd(0)}
             </dd>
-            <span className="text-[10px] text-[var(--text-secondary)]">Sem. previa</span>
+            <span className="text-[10px] text-[var(--text-secondary)]">Periodo anterior</span>
+          </div>
+          {settlement && (settlement.adjustmentsCredit > 0 || settlement.adjustmentsDebit > 0) && (
+            <div>
+              <dt className="text-[10px] font-bold uppercase tracking-wide text-sky-400">Ajustes del periodo</dt>
+              <dd className={`mt-0.5 text-sm font-black tabular-nums ${adjustmentsNet >= 0 ? 'text-sky-300' : tone.warningText}`}>
+                {adjustmentsNet >= 0 ? `+${formatUsd(adjustmentsNet)}` : `−${formatUsd(Math.abs(adjustmentsNet))}`}
+              </dd>
+              <span className="text-[10px] text-[var(--text-secondary)]">
+                Créditos {formatUsd(settlement.adjustmentsCredit)} · Débitos {formatUsd(settlement.adjustmentsDebit)}
+              </span>
+            </div>
+          )}
+          <div>
+            <dt className={`text-[10px] font-bold uppercase tracking-wide ${tone.muted}`}>Amonestaciones automáticas</dt>
+            <dd className={`mt-0.5 text-sm font-black tabular-nums ${automaticPenalties > 0 ? tone.warningText : tone.heading}`}>
+              {automaticPenalties > 0 ? `−${formatUsd(automaticPenalties)}` : formatUsd(0)}
+            </dd>
           </div>
           <div>
-            <dt className={`text-[10px] font-bold uppercase tracking-wide text-cyan-400`}>Acumulado próx. semana</dt>
+            <dt className={`text-[10px] font-bold uppercase tracking-wide ${tone.muted}`}>Faltas manuales</dt>
+            <dd className={`mt-0.5 text-sm font-black tabular-nums ${manualFaults > 0 ? tone.warningText : tone.heading}`}>
+              {manualFaults > 0 ? `−${formatUsd(manualFaults)}` : formatUsd(0)}
+            </dd>
+          </div>
+          {settlement && settlement.previousCarryoverDebt > 0 && (
+            <div>
+              <dt className={`text-[10px] font-bold uppercase tracking-wide ${tone.muted}`}>Arrastre anterior</dt>
+              <dd className={`mt-0.5 text-sm font-black tabular-nums ${tone.warningText}`}>−{formatUsd(settlement.previousCarryoverDebt)}</dd>
+            </div>
+          )}
+          {settlement && (
+            <div>
+              <dt className="text-[10px] font-bold uppercase tracking-wide text-rose-500">Deducido de comisión</dt>
+              <dd className={`mt-0.5 text-sm font-black tabular-nums ${settlement.appliedDeduction > 0 ? 'text-rose-400' : tone.heading}`}>
+                {settlement.appliedDeduction > 0 ? `−${formatUsd(settlement.appliedDeduction)}` : formatUsd(0)}
+              </dd>
+            </div>
+          )}
+          {settlement && (
+            <div>
+              <dt className="text-[10px] font-bold uppercase tracking-wide text-emerald-500">Comisiones netas</dt>
+              <dd className="mt-0.5 text-sm font-black tabular-nums text-emerald-400">{formatUsd(settlement.netCommissions)}</dd>
+            </div>
+          )}
+          {settlement && nextCarryover > 0 && (
+            <div>
+              <dt className={`text-[10px] font-bold uppercase tracking-wide ${tone.muted}`}>Próximo arrastre</dt>
+              <dd className={`mt-0.5 text-sm font-black tabular-nums ${tone.warningText}`}>{formatUsd(nextCarryover)}</dd>
+              <span className="text-[10px] text-[var(--text-secondary)]">Se cobra en el siguiente corte</span>
+            </div>
+          )}
+          <div>
+            <dt className="text-[10px] font-bold uppercase tracking-wide text-cyan-400">Acumulado próxima semana</dt>
             <dd className="mt-0.5 text-sm font-black tabular-nums text-cyan-300">
               {accruedForNextWeek > 0 ? `+${formatUsd(accruedForNextWeek)}` : formatUsd(0)}
             </dd>
             <span className="text-[10px] text-cyan-400/80">Se paga próx. semana</span>
           </div>
-          {settlement && settlement.appliedDeduction > 0 && (
-            <div>
-              <dt className={`text-[10px] font-bold uppercase tracking-wide text-rose-500`}>Deducido de comisión</dt>
-              <dd className="mt-0.5 text-sm font-black tabular-nums text-rose-400">−{formatUsd(settlement.appliedDeduction)}</dd>
-            </div>
-          )}
-          <div>
-            <dt className={`text-[10px] font-bold uppercase tracking-wide ${tone.muted}`}>Faltas</dt>
-            <dd className={`mt-0.5 text-sm font-black tabular-nums ${week.deductions > 0 ? tone.warningText : tone.heading}`}>
-              {week.deductions > 0 ? `−${formatUsd(week.deductions)}` : formatUsd(0)}
-            </dd>
-          </div>
-          {!settlement && penalty > 0 && (
-            <div>
-              <dt className={`text-[10px] font-bold uppercase tracking-wide ${tone.muted}`}>Amonestaciones</dt>
-              <dd className={`mt-0.5 text-sm font-black tabular-nums ${tone.warningText}`}>−{formatUsd(penalty)}</dd>
-            </div>
-          )}
           <div>
             <dt className={`text-[10px] font-bold uppercase tracking-wide ${tone.muted}`}>Puntos</dt>
             <dd className={`mt-0.5 text-sm font-black tabular-nums ${week.points > 0 ? tone.warningText : tone.heading}`}>
@@ -420,6 +475,50 @@ const formatPercent = (value: number) => `${Number(value || 0).toFixed(2)}%`;
 const shortDate = (value?: string | null) =>
   value ? new Date(value).toLocaleDateString('es-HN', { day: '2-digit', month: 'short' }) : '—';
 
+const dateTimeLabel = (value?: string | null) =>
+  value
+    ? new Date(value).toLocaleString('es-HN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+    : '—';
+
+const isHttpUrl = (value: string) => {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+};
+
+const parseEvidenceInput = (raw: string): string[] =>
+  raw.split(/\r?\n|,/).map((part) => part.trim()).filter(Boolean).slice(0, 5);
+
+const EvidenceLinks: React.FC<{ urls?: string[] }> = ({ urls }) => {
+  const safe = (urls || []).filter(isHttpUrl);
+  if (safe.length === 0) return null;
+  return (
+    <div className="mt-1 flex flex-wrap gap-1.5">
+      {safe.map((url, index) => (
+        <a
+          key={`${url}-${index}`}
+          href={url}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1 rounded-lg border border-sky-400/30 bg-sky-500/10 px-2 py-0.5 text-[10px] font-bold text-sky-300 hover:bg-sky-500/20"
+        >
+          <span aria-hidden="true" className="material-symbols-outlined text-[12px]">link</span>
+          Evidencia {index + 1}
+        </a>
+      ))}
+    </div>
+  );
+};
+
+const appealDeadlineOpen = (deadline?: string | null) => {
+  if (!deadline) return true;
+  const time = new Date(deadline).getTime();
+  return Number.isFinite(time) && time >= Date.now();
+};
+
 export const PenaltyCard: React.FC<{
   penalties: PenaltySnapshot;
   tone: Tone;
@@ -560,17 +659,27 @@ export const PenaltyCard: React.FC<{
             {penalties.details.map((line, index) => {
               const isAppealed = line.status === 'appealed' || line.appeal?.status === 'pending';
               const isRejected = line.appeal?.status === 'rejected';
+              const isApproved = line.appeal?.status === 'approved';
+              const isVoid = line.status === 'void';
+              const canAppeal = !line.appeal && !isAppealed && !isVoid && line.status !== 'rejected'
+                && appealDeadlineOpen(line.deadlineAt) && (isSelf || canManage);
               return (
                 <div key={`${line.orderId || 0}-${line.source}-${line.id || index}`} className="flex flex-wrap items-center justify-between gap-2 py-2 text-[11px]">
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <p className={`truncate font-semibold ${tone.heading}`}>
+                      <p className={`truncate font-semibold ${isApproved ? `${tone.muted} line-through` : tone.heading}`}>
                         {PENALTY_SOURCE_LABELS[line.source].label} · {line.orderCode || 'Llamada PBX'}
                       </p>
                       {isAppealed && (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-500/15 text-sky-300 border border-sky-400/30">
                           <span aria-hidden="true" className="material-symbols-outlined text-[11px]">balance</span>
-                          En revisión (pausada)
+                          En revisión · pausa cautelar
+                        </span>
+                      )}
+                      {isApproved && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-400/30">
+                          <span aria-hidden="true" className="material-symbols-outlined text-[11px]">verified</span>
+                          {line.appeal?.resolutionAction === 'credit_created' ? 'Aprobada · crédito generado' : 'Exonerado'}
                         </span>
                       )}
                       {isRejected && (
@@ -583,19 +692,41 @@ export const PenaltyCard: React.FC<{
                     <p className={`truncate text-[10.5px] ${tone.muted}`}>
                       {line.customerName || 'Cliente'} · {shortDate(line.date)} · {line.units} × {formatPercent(penalties.rate)}
                     </p>
-                    {line.appeal && (
-                      <p className="mt-0.5 text-[10px] text-sky-300/80 italic">
-                        Motivo: {PENALTY_APPEAL_CATEGORIES[line.appeal.category]?.label || line.appeal.category} — &ldquo;{line.appeal.reason}&rdquo;
-                        {line.appeal.resolutionNote ? ` (Nota administración: ${line.appeal.resolutionNote})` : ''}
+                    {!line.appeal && line.deadlineAt && (line.status === 'pending' || line.status === 'verified' || line.status === 'liquidated') && (
+                      <p className={`mt-0.5 text-[10px] ${appealDeadlineOpen(line.deadlineAt) ? tone.muted : tone.muted}`}>
+                        {appealDeadlineOpen(line.deadlineAt)
+                          ? `Apelar hasta ${dateTimeLabel(line.deadlineAt)}`
+                          : `Plazo de apelación vencido (${dateTimeLabel(line.deadlineAt)})`}
                       </p>
+                    )}
+                    {line.appeal && (
+                      <div className="mt-1 text-[10px] text-sky-300/90">
+                        <p className="italic">
+                          Motivo: {PENALTY_APPEAL_CATEGORIES[line.appeal.category]?.label || line.appeal.category} — &ldquo;{line.appeal.reason}&rdquo;
+                        </p>
+                        <EvidenceLinks urls={line.appeal.evidenceUrls} />
+                        {line.appeal.deadlineAt && isAppealed && (
+                          <p className="mt-0.5 text-sky-300/70">Enviada dentro del plazo · límite {dateTimeLabel(line.appeal.deadlineAt)}</p>
+                        )}
+                        {line.appeal.resolutionNote && (
+                          <p className="mt-0.5 text-slate-400">
+                            Nota administración: {line.appeal.resolutionNote}
+                            {line.appeal.reviewedByName ? ` · ${line.appeal.reviewedByName}` : ''}
+                          </p>
+                        )}
+                        {isApproved && line.appeal.resolutionAction === 'credit_created' && (
+                          <p className="mt-0.5 font-bold text-emerald-300">
+                            Crédito de {formatUsd(line.amount)} aplicado en el siguiente corte.
+                          </p>
+                        )}
+                      </div>
                     )}
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
-                    <p className={`font-bold tabular-nums ${isAppealed ? 'text-sky-300 line-through opacity-75' : tone.warningText}`}>
+                    <p className={`font-bold tabular-nums ${isApproved ? `${tone.muted} line-through` : isAppealed ? 'text-sky-300 line-through opacity-75' : tone.warningText}`}>
                       {formatPercent(line.percent)} · {formatUsd(line.amount)}
                     </p>
-                    {/* Botón Apelar si no está en pausa cautelar ni exonerada */}
-                    {line.status === 'pending' && !isAppealed && onAppealPenalty && (
+                    {canAppeal && onAppealPenalty && (
                       <button
                         type="button"
                         onClick={() => onAppealPenalty(line)}
@@ -605,7 +736,6 @@ export const PenaltyCard: React.FC<{
                         Apelar
                       </button>
                     )}
-                    {/* Botón Resolver para administradores */}
                     {canManage && isAppealed && onResolvePenaltyAppeal && (
                       <button
                         type="button"
@@ -1012,80 +1142,113 @@ export const FaultHistoryList: React.FC<{
         <p className={`text-[11.5px] ${tone.muted}`}>El historial de incumplimientos aparecerá aquí.</p>
       </div>
     )}
-    {faults.map((fault) => (
-      <div key={fault.id} className={`rounded-2xl p-3.5 ${tone.card} ${fault.status === 'anulada' ? 'opacity-70' : ''}`}>
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <p className={`text-sm font-bold ${tone.heading}`}>{fault.faultType}</p>
-              <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
-                fault.status === 'activa' ? tone.warningBox : tone.chip
-              }`}>
-                {fault.status === 'activa' ? 'Activa' : 'Anulada'}
-              </span>
+    {faults.map((fault) => {
+      const appealPending = fault.appeal?.status === 'pendiente';
+      const canAppeal = isSelf && fault.status === 'activa' && !fault.appeal && appealDeadlineOpen(fault.appealDeadlineAt);
+      const deadlineExpired = isSelf && fault.status === 'activa' && !fault.appeal
+        && Boolean(fault.appealDeadlineAt) && !appealDeadlineOpen(fault.appealDeadlineAt);
+      return (
+        <div key={fault.id} className={`rounded-2xl p-3.5 ${tone.card} ${fault.status === 'anulada' ? 'opacity-80' : ''}`}>
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <p className={`text-sm font-bold ${tone.heading}`}>{fault.faultType}</p>
+                <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
+                  fault.status === 'activa' ? tone.warningBox : tone.chip
+                }`}>
+                  {fault.status === 'activa' ? 'Activa' : 'Anulada'}
+                </span>
+                {appealPending && fault.status === 'activa' && (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-sky-400/30 bg-sky-500/15 px-2 py-0.5 text-[10px] font-bold text-sky-300">
+                    <span aria-hidden="true" className="material-symbols-outlined text-[11px]">pause_circle</span>
+                    Descuento en pausa
+                  </span>
+                )}
+              </div>
+              <p className={`mt-0.5 text-[11px] ${tone.muted}`}>
+                {formatFaultDate(fault.faultDate)}
+                {fault.createdByName ? ` · Registrada por ${fault.createdByName}` : ''}
+                {fault.settlementId ? ' · Descontada en corte cerrado' : ''}
+              </p>
             </div>
-            <p className={`mt-0.5 text-[11px] ${tone.muted}`}>
-              {formatFaultDate(fault.faultDate)}
-              {fault.createdByName ? ` · Registrada por ${fault.createdByName}` : ''}
-            </p>
+            <div className="text-right">
+              <p className={`text-sm font-black tabular-nums ${
+                fault.status === 'activa' && !appealPending ? tone.warningText : `${tone.muted} line-through`
+              }`}>
+                {fault.amount > 0 ? `−${formatUsd(fault.amount)}` : 'Sin monto'}
+              </p>
+              <p className={`text-[10.5px] ${tone.muted}`}>{fault.points} pts</p>
+              {fault.status === 'anulada' && <p className={`text-[10.5px] font-semibold ${tone.muted}`}>Sin descuento</p>}
+              {appealPending && fault.status === 'activa' && (
+                <p className="text-[10.5px] font-semibold text-sky-300">No se descuenta mientras se revisa</p>
+              )}
+            </div>
           </div>
-          <div className="text-right">
-            <p className={`text-sm font-black tabular-nums ${
-              fault.status === 'activa' ? tone.warningText : `${tone.muted} line-through`
+          {fault.notes && <p className={`mt-2 rounded-xl px-2.5 py-2 text-[11.5px] ${tone.subtle}`}>{fault.notes}</p>}
+          {!fault.appeal && fault.appealDeadlineAt && fault.status === 'activa' && (
+            <p className={`mt-2 text-[10.5px] ${tone.muted}`}>
+              {appealDeadlineOpen(fault.appealDeadlineAt)
+                ? `Puedes apelar hasta ${dateTimeLabel(fault.appealDeadlineAt)}`
+                : `Plazo de apelación vencido (${dateTimeLabel(fault.appealDeadlineAt)})`}
+            </p>
+          )}
+          {deadlineExpired && (
+            <p className={`mt-1 text-[10.5px] ${tone.muted}`}>El plazo de 5 días para apelar esta falta ya venció.</p>
+          )}
+          {fault.appeal && (
+            <div className={`mt-2 rounded-xl border px-2.5 py-2 text-[11.5px] ${
+              fault.appeal.status === 'pendiente'
+                ? tone.warningBox
+                : fault.appeal.status === 'aceptada'
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
+                  : tone.subtle
             }`}>
-              {fault.amount > 0 ? `−${formatUsd(fault.amount)}` : 'Sin monto'}
-            </p>
-            <p className={`text-[10.5px] ${tone.muted}`}>{fault.points} pts</p>
-            {fault.status === 'anulada' && <p className={`text-[10.5px] font-semibold ${tone.muted}`}>Sin descuento</p>}
+              <p className="font-bold">
+                Apelación {fault.appeal.status === 'pendiente' ? 'pendiente (pausa cautelar)' : fault.appeal.status === 'aceptada' ? 'aceptada' : 'rechazada'}
+              </p>
+              <p className="mt-0.5 whitespace-pre-line">{fault.appeal.message}</p>
+              <EvidenceLinks urls={fault.appeal.evidenceUrls} />
+              {fault.appeal.status === 'pendiente' && fault.appeal.deadlineAt && (
+                <p className="mt-1 text-[10.5px] opacity-80">Presentada dentro del plazo · límite {dateTimeLabel(fault.appeal.deadlineAt)}</p>
+              )}
+              {fault.appeal.resolutionNote && <p className="mt-1 opacity-80">Respuesta: {fault.appeal.resolutionNote}</p>}
+              {fault.appeal.status === 'aceptada' && fault.appeal.resolutionAction === 'credit_created' && (
+                <p className="mt-1 font-bold">Crédito de {formatUsd(fault.amount)} aplicado en el siguiente corte.</p>
+              )}
+            </div>
+          )}
+          <div className="mt-2 flex flex-wrap gap-2">
+            {canAppeal && (
+              <button
+                type="button"
+                onClick={() => onAppeal(fault)}
+                className={`rounded-lg px-2.5 py-1.5 text-[11px] font-bold ${tone.secondary}`}
+              >
+                Apelar falta
+              </button>
+            )}
+            {canManage && fault.status === 'activa' && (
+              <button
+                type="button"
+                onClick={() => onAnnul(fault)}
+                className={`rounded-lg px-2.5 py-1.5 text-[11px] font-bold ${tone.secondary}`}
+              >
+                Anular falta
+              </button>
+            )}
+            {canManage && fault.appeal?.status === 'pendiente' && (
+              <button
+                type="button"
+                onClick={() => onResolveAppeal(fault.appeal as FaultAppeal)}
+                className={`rounded-lg px-2.5 py-1.5 text-[11px] font-bold ${tone.primary}`}
+              >
+                Resolver apelación
+              </button>
+            )}
           </div>
         </div>
-        {fault.notes && <p className={`mt-2 rounded-xl px-2.5 py-2 text-[11.5px] ${tone.subtle}`}>{fault.notes}</p>}
-        {fault.appeal && (
-          <div className={`mt-2 rounded-xl border px-2.5 py-2 text-[11.5px] ${
-            fault.appeal.status === 'pendiente'
-              ? tone.warningBox
-              : fault.appeal.status === 'aceptada'
-                ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
-                : tone.subtle
-          }`}>
-            <p className="font-bold">
-              Apelación {fault.appeal.status === 'pendiente' ? 'pendiente' : fault.appeal.status === 'aceptada' ? 'aceptada' : 'rechazada'}
-            </p>
-            <p className="mt-0.5 whitespace-pre-line">{fault.appeal.message}</p>
-            {fault.appeal.resolutionNote && <p className="mt-1 opacity-80">Respuesta: {fault.appeal.resolutionNote}</p>}
-          </div>
-        )}
-        <div className="mt-2 flex flex-wrap gap-2">
-          {isSelf && fault.status === 'activa' && !fault.appeal && (
-            <button
-              type="button"
-              onClick={() => onAppeal(fault)}
-              className={`rounded-lg px-2.5 py-1.5 text-[11px] font-bold ${tone.secondary}`}
-            >
-              Apelar falta
-            </button>
-          )}
-          {canManage && fault.status === 'activa' && (
-            <button
-              type="button"
-              onClick={() => onAnnul(fault)}
-              className={`rounded-lg px-2.5 py-1.5 text-[11px] font-bold ${tone.secondary}`}
-            >
-              Anular falta
-            </button>
-          )}
-          {canManage && fault.appeal?.status === 'pendiente' && (
-            <button
-              type="button"
-              onClick={() => onResolveAppeal(fault.appeal as FaultAppeal)}
-              className={`rounded-lg px-2.5 py-1.5 text-[11px] font-bold ${tone.primary}`}
-            >
-              Resolver apelación
-            </button>
-          )}
-        </div>
-      </div>
-    ))}
+      );
+    })}
   </div>
 );
 
@@ -1511,6 +1674,7 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
       setFaultModalOpen(false);
       toast({ title: 'Falta registrada', message: 'El descuento ya aparece en la liquidación.', tone: 'success' });
       await load(true);
+      window.dispatchEvent(new Event('radar:data-changed'));
       return true;
     } catch (err) {
       if (isVaultError(err)) {
@@ -1544,25 +1708,33 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
         (wrapped as Error & { code?: string }).code = body.code;
         throw wrapped;
       }
-      toast({ title: 'Falta anulada', message: 'El descuento se retiró de la liquidación.', tone: 'success' });
+      toast({
+        title: 'Falta anulada',
+        message: body.creditCreated
+          ? 'La falta ya estaba en un corte cerrado; se generó un crédito para el siguiente corte.'
+          : 'El descuento se retiró de la liquidación.',
+        tone: 'success',
+      });
       await load(true);
+      window.dispatchEvent(new Event('radar:data-changed'));
     } catch (err) {
       reportError(err, () => { void annulFault(fault); });
     }
   }, [confirm, load, reportError, toast]);
 
-  const sendAppeal = useCallback(async (fault: FaultItem, message: string) => {
+  const sendAppeal = useCallback(async (fault: FaultItem, message: string, category: string, evidenceUrls: string[]) => {
     setSaving(true);
     try {
       const response = await apiFetch(`/faults/${fault.id}/appeal`, {
         method: 'POST',
-        body: JSON.stringify({ message }),
+        body: JSON.stringify({ message, category, evidenceUrls }),
       });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(body.message || 'No se pudo enviar la apelación.');
       setAppealFault(null);
-      toast({ title: 'Apelación enviada', message: 'La administración la revisará y te responderá aquí.', tone: 'success' });
+      toast({ title: 'Apelación enviada', message: 'El descuento queda en pausa cautelar mientras la administración revisa tu apelación.', tone: 'success' });
       await load(true);
+      window.dispatchEvent(new Event('radar:data-changed'));
     } catch (err) {
       reportError(err);
     } finally {
@@ -1586,10 +1758,15 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
       setResolveAppeal(null);
       toast({
         title: decision === 'aceptada' ? 'Apelación aceptada' : 'Apelación rechazada',
-        message: decision === 'aceptada' ? 'La falta quedó anulada y el descuento se retiró.' : 'La falta y su descuento se mantienen.',
+        message: decision === 'aceptada'
+          ? (body.resolutionAction === 'credit_created'
+            ? 'La falta ya estaba en un corte cerrado; se generó un crédito para el siguiente corte.'
+            : 'La falta quedó anulada y el descuento se retiró.')
+          : 'La falta y su descuento se mantienen.',
         tone: 'success',
       });
       await load(true);
+      window.dispatchEvent(new Event('radar:data-changed'));
     } catch (err) {
       reportError(err, () => { void resolve(appeal, decision, note); });
     } finally {
@@ -1614,6 +1791,7 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
         tone: 'success',
       });
       await load(true);
+      window.dispatchEvent(new Event('radar:data-changed'));
     } catch (err) {
       reportError(err);
     } finally {
@@ -1634,10 +1812,15 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
       setResolvePenaltyAppeal(null);
       toast({
         title: decision === 'approved' ? 'Cargo exonerado' : 'Apelación rechazada',
-        message: decision === 'approved' ? 'La amonestación fue cancelada ($0.00).' : 'El cargo continúa activo.',
+        message: decision === 'approved'
+          ? (body.resolutionAction === 'credit_created'
+            ? 'El cargo ya estaba en un corte cerrado; se generó un crédito para el siguiente corte.'
+            : 'La amonestación fue cancelada ($0.00).')
+          : 'El cargo continúa activo.',
         tone: 'success',
       });
       await load(true);
+      window.dispatchEvent(new Event('radar:data-changed'));
     } catch (err) {
       reportError(err);
     } finally {
@@ -2075,6 +2258,7 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
                   canManage={canManage}
                   penaltyAmount={data.penalties?.open.amount ?? 0}
                   cutoffLabel={data.penalties ? `Corte sábado, 6:00 p. m. · hora de Honduras` : undefined}
+                  periodLabel={data.penalties?.period?.label}
                   settlement={data.penalties?.settlement}
                   commissions={data.penalties?.commissions}
                   carryoverDebt={data.penalties?.carryoverDebt}
@@ -2195,7 +2379,7 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
           fault={appealFault}
           saving={saving}
           onClose={() => setAppealFault(null)}
-          onSubmit={(message) => { void sendAppeal(appealFault, message); }}
+          onSubmit={(message, category, evidenceUrls) => { void sendAppeal(appealFault, message, category, evidenceUrls); }}
         />
       )}
 
@@ -2573,16 +2757,33 @@ export const AppealDialog: React.FC<{
   fault: FaultItem;
   saving: boolean;
   onClose: () => void;
-  onSubmit: (message: string) => void;
+  onSubmit: (message: string, category: string, evidenceUrls: string[]) => void;
 }> = ({ tone, fault, saving, onClose, onSubmit }) => {
   const [message, setMessage] = useState('');
+  const [category, setCategory] = useState('other');
+  const [evidenceRaw, setEvidenceRaw] = useState('');
   const [error, setError] = useState<string | null>(null);
   return (
     <Dialog title="Apelar falta" subtitle={`${fault.faultType} · ${formatFaultDate(fault.faultDate)}`} onClose={onClose} tone={tone}>
       <div className="space-y-3">
-        <p className={`rounded-xl px-3 py-2 text-[11.5px] ${tone.subtle}`}>
-          Explica por qué esta falta no corresponde. La administración verá tu mensaje y decidirá si anula el descuento.
-        </p>
+        <div className={`rounded-xl px-3 py-2 text-[11.5px] ${tone.subtle}`}>
+          <p>Tienes hasta 5 días calendario desde que se registró la falta para apelar. Al enviar la apelación, el descuento queda en pausa cautelar y no se aplica mientras la administración la revisa.</p>
+          {fault.appealDeadlineAt && (
+            <p className={`mt-1 font-bold ${tone.heading}`}>Fecha límite: {dateTimeLabel(fault.appealDeadlineAt)}</p>
+          )}
+        </div>
+        <label className="block text-[11px] font-bold">
+          <span className={tone.muted}>Causa o motivo</span>
+          <select
+            value={category}
+            onChange={(event) => setCategory(event.target.value)}
+            className={`mt-1 w-full rounded-xl px-3 py-2 text-xs outline-none ${tone.input}`}
+          >
+            {Object.entries(PENALTY_APPEAL_CATEGORIES).map(([key, value]) => (
+              <option key={key} value={key}>{value.label}</option>
+            ))}
+          </select>
+        </label>
         <textarea
           value={message}
           rows={4}
@@ -2592,6 +2793,16 @@ export const AppealDialog: React.FC<{
           aria-label="Mensaje de apelación"
           className={`w-full rounded-xl px-3 py-2 text-xs outline-none ${tone.input}`}
         />
+        <label className="block text-[11px] font-bold">
+          <span className={tone.muted}>Evidencias (opcional, un enlace por línea, máximo 5)</span>
+          <textarea
+            value={evidenceRaw}
+            rows={2}
+            onChange={(event) => setEvidenceRaw(event.target.value)}
+            placeholder="https://..."
+            className={`mt-1 w-full rounded-xl px-3 py-2 text-xs outline-none ${tone.input}`}
+          />
+        </label>
         {error && <p className={`text-[11.5px] ${tone.warningText}`}>{error}</p>}
         <div className="flex justify-end gap-2">
           <button type="button" onClick={onClose} className={`rounded-xl px-3.5 py-2 text-xs font-bold ${tone.secondary}`}>Cancelar</button>
@@ -2600,8 +2811,13 @@ export const AppealDialog: React.FC<{
             disabled={saving}
             onClick={() => {
               if (message.trim().length < 10) { setError('Explica tu apelación con al menos 10 caracteres.'); return; }
+              const evidenceUrls = parseEvidenceInput(evidenceRaw);
+              if (evidenceUrls.some((url) => !isHttpUrl(url))) {
+                setError('Cada evidencia debe ser un enlace válido que empiece con http:// o https://');
+                return;
+              }
               setError(null);
-              onSubmit(message.trim());
+              onSubmit(message.trim(), category, evidenceUrls);
             }}
             className={`rounded-xl px-3.5 py-2 text-xs font-bold disabled:opacity-50 ${tone.primary}`}
           >
@@ -2621,30 +2837,36 @@ export const ResolveAppealDialog: React.FC<{
   onResolve: (decision: 'aceptada' | 'rechazada', note: string) => void;
 }> = ({ tone, appeal, saving, onClose, onResolve }) => {
   const [note, setNote] = useState('');
+  const [error, setError] = useState<string | null>(null);
   return (
-    <Dialog title="Resolver apelación" onClose={onClose} tone={tone}>
+    <Dialog title="Resolver apelación de falta" onClose={onClose} tone={tone}>
       <div className="space-y-3">
         <div className={`rounded-xl px-3 py-2 text-[11.5px] ${tone.subtle}`}>
           <p className={`text-[10px] font-bold uppercase tracking-wide ${tone.muted}`}>Mensaje del empleado</p>
           <p className="mt-1 whitespace-pre-line">{appeal.message}</p>
+          <EvidenceLinks urls={appeal.evidenceUrls} />
+          {appeal.deadlineAt && (
+            <p className={`mt-1 text-[10.5px] ${tone.muted}`}>Presentada dentro del plazo · límite {dateTimeLabel(appeal.deadlineAt)}</p>
+          )}
         </div>
         <label className="block text-[11px] font-bold">
-          <span className={tone.muted}>Respuesta (opcional)</span>
+          <span className={tone.muted}>Nota de resolución (obligatoria al aceptar)</span>
           <textarea
             value={note}
             rows={3}
             maxLength={500}
-            onChange={(event) => setNote(event.target.value)}
+            onChange={(event) => { setNote(event.target.value); setError(null); }}
             placeholder="Ej. Se verificó con fotos del patio y se anula el descuento."
             className={`mt-1 w-full rounded-xl px-3 py-2 text-xs outline-none ${tone.input}`}
           />
         </label>
+        {error && <p className={`text-[11.5px] ${tone.warningText}`}>{error}</p>}
         <div className="flex flex-wrap justify-end gap-2">
           <button type="button" onClick={onClose} className={`rounded-xl px-3.5 py-2 text-xs font-bold ${tone.secondary}`}>Cancelar</button>
           <button
             type="button"
             disabled={saving}
-            onClick={() => onResolve('rechazada', note)}
+            onClick={() => { setError(null); onResolve('rechazada', note.trim()); }}
             className={`rounded-xl px-3.5 py-2 text-xs font-bold disabled:opacity-50 ${tone.secondary}`}
           >
             Rechazar apelación
@@ -2652,7 +2874,11 @@ export const ResolveAppealDialog: React.FC<{
           <button
             type="button"
             disabled={saving}
-            onClick={() => onResolve('aceptada', note)}
+            onClick={() => {
+              if (note.trim().length < 3) { setError('Para aceptar la apelación escribe una nota de resolución de al menos 3 caracteres.'); return; }
+              setError(null);
+              onResolve('aceptada', note.trim());
+            }}
             className={`rounded-xl px-3.5 py-2 text-xs font-bold disabled:opacity-50 ${tone.primary}`}
           >
             Aceptar y anular falta
@@ -2672,6 +2898,7 @@ export const AppealPenaltyDialog: React.FC<{
 }> = ({ tone, penalty, saving, onClose, onSubmit }) => {
   const [category, setCategory] = useState<string>('technical_issue');
   const [reason, setReason] = useState('');
+  const [evidenceRaw, setEvidenceRaw] = useState('');
   const [error, setError] = useState<string | null>(null);
 
   const penaltyLabel = PENALTY_SOURCE_LABELS[penalty.source]?.label || 'Amonestación';
@@ -2690,8 +2917,11 @@ export const AppealPenaltyDialog: React.FC<{
             Pausa cautelar automática
           </p>
           <p className="mt-1 text-[11px] text-sky-200/90 leading-relaxed">
-            Al enviar tu apelación, este cargo entra inmediatamente en <strong>pausa cautelar</strong> y no se descontará en tu corte de nómina mientras es evaluado por la administración.
+            Al enviar tu apelación, este cargo entra inmediatamente en <strong>pausa cautelar</strong> y no se descontará en tu corte de nómina mientras es evaluado por la administración. Solo se permite una apelación por cargo dentro de los 5 días calendario desde su registro.
           </p>
+          {penalty.deadlineAt && (
+            <p className="mt-1 text-[11px] font-bold text-sky-100">Fecha límite: {dateTimeLabel(penalty.deadlineAt)}</p>
+          )}
         </div>
 
         <div>
@@ -2726,6 +2956,17 @@ export const AppealPenaltyDialog: React.FC<{
           </label>
         </div>
 
+        <label className="block text-[11px] font-bold">
+          <span className={tone.muted}>Evidencias (opcional, un enlace por línea, máximo 5)</span>
+          <textarea
+            value={evidenceRaw}
+            rows={2}
+            onChange={(e) => setEvidenceRaw(e.target.value)}
+            placeholder="https://..."
+            className={`mt-1.5 w-full rounded-xl px-3 py-2 text-xs outline-none ${tone.input}`}
+          />
+        </label>
+
         {error && <p className={`text-[11.5px] ${tone.warningText}`}>{error}</p>}
 
         <div className="flex justify-end gap-2 pt-1">
@@ -2740,8 +2981,13 @@ export const AppealPenaltyDialog: React.FC<{
                 setError('Por favor explica lo sucedido con al menos 5 caracteres.');
                 return;
               }
+              const evidenceUrls = parseEvidenceInput(evidenceRaw);
+              if (evidenceUrls.some((url) => !isHttpUrl(url))) {
+                setError('Cada evidencia debe ser un enlace válido que empiece con http:// o https://');
+                return;
+              }
               setError(null);
-              onSubmit(category, reason.trim());
+              onSubmit(category, reason.trim(), evidenceUrls);
             }}
             className={`rounded-xl px-4 py-2 text-xs font-bold disabled:opacity-50 ${tone.primary}`}
           >
@@ -2761,6 +3007,7 @@ export const ResolvePenaltyAppealDialog: React.FC<{
   onResolve: (decision: 'approved' | 'rejected', note?: string) => void;
 }> = ({ tone, penalty, saving, onClose, onResolve }) => {
   const [note, setNote] = useState('');
+  const [error, setError] = useState<string | null>(null);
   const appeal = penalty.appeal;
   const penaltyLabel = PENALTY_SOURCE_LABELS[penalty.source]?.label || 'Amonestación';
 
@@ -2782,26 +3029,30 @@ export const ResolvePenaltyAppealDialog: React.FC<{
           <div>
             <p className={`text-[10px] font-bold uppercase tracking-wide ${tone.muted}`}>Motivo del asesor</p>
             <p className="mt-0.5 whitespace-pre-line text-white/90">&ldquo;{appeal?.reason}&rdquo;</p>
+            <EvidenceLinks urls={appeal?.evidenceUrls} />
           </div>
-          <div className="flex items-center gap-4 text-[10px] text-slate-400 pt-1">
+          <div className="flex flex-wrap items-center gap-4 text-[10px] text-slate-400 pt-1">
             <span>Fecha apelación: {shortDate(appeal?.createdAt)}</span>
+            {appeal?.deadlineAt && <span>Límite: {dateTimeLabel(appeal.deadlineAt)}</span>}
             <span>Monto retenido: <strong>{formatUsd(penalty.amount)}</strong></span>
           </div>
         </div>
 
         <div>
           <label className="block text-[11px] font-bold">
-            <span className={tone.muted}>Nota o respuesta administrativa (opcional)</span>
+            <span className={tone.muted}>Nota o respuesta administrativa (obligatoria al aprobar)</span>
             <textarea
               value={note}
               rows={3}
               maxLength={255}
-              onChange={(e) => setNote(e.target.value)}
+              onChange={(e) => { setNote(e.target.value); setError(null); }}
               placeholder="Ej. Se constata corte general de energía / Se revisa audio de PBX y se valida justificación."
               className={`mt-1.5 w-full rounded-xl px-3 py-2 text-xs outline-none ${tone.input}`}
             />
           </label>
         </div>
+
+        {error && <p className={`text-[11.5px] ${tone.warningText}`}>{error}</p>}
 
         <div className="flex flex-wrap justify-end gap-2 pt-1">
           <button type="button" onClick={onClose} className={`rounded-xl px-3.5 py-2 text-xs font-bold ${tone.secondary}`}>
@@ -2810,7 +3061,7 @@ export const ResolvePenaltyAppealDialog: React.FC<{
           <button
             type="button"
             disabled={saving}
-            onClick={() => onResolve('rejected', note)}
+            onClick={() => { setError(null); onResolve('rejected', note.trim()); }}
             className="rounded-xl px-3.5 py-2 text-xs font-bold text-rose-300 hover:bg-rose-500/20 border border-rose-500/30 disabled:opacity-50"
           >
             Rechazar (Reactivar cargo)
@@ -2818,7 +3069,14 @@ export const ResolvePenaltyAppealDialog: React.FC<{
           <button
             type="button"
             disabled={saving}
-            onClick={() => onResolve('approved', note)}
+            onClick={() => {
+              if (note.trim().length < 3) {
+                setError('Para aprobar debes escribir una nota de resolución de al menos 3 caracteres.');
+                return;
+              }
+              setError(null);
+              onResolve('approved', note.trim());
+            }}
             className={`rounded-xl px-4 py-2 text-xs font-bold disabled:opacity-50 ${tone.primary}`}
           >
             Aprobar y exonerar cargo ($0.00)
@@ -2835,9 +3093,10 @@ export const PenaltyAppealsBatchModal: React.FC<{
   onSuccess: () => void;
 }> = ({ tone, onClose, onSuccess }) => {
   const [appeals, setAppeals] = useState<any[]>([]);
+  const [notes, setNotes] = useState<Record<number, string>>({});
+  const [errors, setErrors] = useState<Record<number, string>>({});
   const [loading, setLoading] = useState(true);
   const [processingId, setProcessingId] = useState<number | null>(null);
-  const [batchBusy, setBatchBusy] = useState(false);
   const { toast } = useFeedback();
 
   const loadAppeals = useCallback(async () => {
@@ -2858,47 +3117,37 @@ export const PenaltyAppealsBatchModal: React.FC<{
   }, [loadAppeals]);
 
   const handleResolve = async (appealId: number, decision: 'approved' | 'rejected') => {
+    const note = (notes[appealId] || '').trim();
+    if (decision === 'approved' && note.length < 3) {
+      setErrors((prev) => ({ ...prev, [appealId]: 'Para aprobar escribe una nota de resolución de al menos 3 caracteres.' }));
+      return;
+    }
+    setErrors((prev) => ({ ...prev, [appealId]: '' }));
     setProcessingId(appealId);
     try {
       const res = await apiFetch(`/penalties/appeals/${appealId}/resolve`, {
         method: 'POST',
-        body: JSON.stringify({ decision }),
+        body: JSON.stringify({ decision, note: note || undefined }),
       });
-      if (!res.ok) throw new Error('Error al resolver');
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.message || 'No se pudo resolver la apelación.');
       toast({
         title: decision === 'approved' ? 'Cargo exonerado' : 'Apelación rechazada',
-        message: decision === 'approved' ? 'El cargo fue cancelado ($0.00).' : 'El cargo continúa activo.',
+        message: decision === 'approved'
+          ? (body.resolutionAction === 'credit_created'
+            ? 'El cargo ya estaba en un corte cerrado; se generó un crédito para el siguiente corte.'
+            : 'El cargo fue exonerado y ya no se descuenta.')
+          : 'El cargo continúa activo para el corte.',
         tone: 'success',
       });
       await loadAppeals();
+      window.dispatchEvent(new Event('radar:data-changed'));
       onSuccess();
-    } catch {
-      toast({ title: 'Error', message: 'No se pudo resolver la apelación', tone: 'error' });
+    } catch (err) {
+      setErrors((prev) => ({ ...prev, [appealId]: err instanceof Error ? err.message : 'No se pudo resolver la apelación.' }));
+      toast({ title: 'Error', message: err instanceof Error ? err.message : 'No se pudo resolver la apelación', tone: 'error' });
     } finally {
       setProcessingId(null);
-    }
-  };
-
-  const handleResolveAll = async (decision: 'approved' | 'rejected') => {
-    if (appeals.length === 0) return;
-    setBatchBusy(true);
-    try {
-      const res = await apiFetch('/penalties/appeals/resolve-all', {
-        method: 'POST',
-        body: JSON.stringify({ decision }),
-      });
-      if (!res.ok) throw new Error('Error al resolver');
-      toast({
-        title: 'Apelaciones resueltas',
-        message: `Se ${decision === 'approved' ? 'aprobaron y exoneraron' : 'rechazaron'} todas las apelaciones pendientes.`,
-        tone: 'success',
-      });
-      await loadAppeals();
-      onSuccess();
-    } catch {
-      toast({ title: 'Error', message: 'No se pudieron procesar las apelaciones', tone: 'error' });
-    } finally {
-      setBatchBusy(false);
     }
   };
 
@@ -2910,21 +3159,9 @@ export const PenaltyAppealsBatchModal: React.FC<{
       tone={tone}
     >
       <div className="space-y-4 max-h-[70vh] flex flex-col">
-        {appeals.length > 1 && (
-          <div className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-sky-500/10 border border-sky-500/20 text-xs">
-            <span className="text-sky-200">
-              ¿Deseas exonerar todos los <strong>{appeals.length}</strong> cargos apelados pendientes en un solo clic?
-            </span>
-            <button
-              type="button"
-              disabled={batchBusy}
-              onClick={() => { void handleResolveAll('approved'); }}
-              className={`shrink-0 px-3 py-1.5 rounded-xl text-xs font-bold disabled:opacity-50 cursor-pointer ${tone.primary}`}
-            >
-              {batchBusy ? 'Procesando…' : 'Aprobar todas ($0.00)'}
-            </button>
-          </div>
-        )}
+        <p className={`rounded-xl px-3 py-2 text-[11px] ${tone.subtle}`}>
+          Cada apelación se resuelve individualmente con su nota de auditoría. Al aprobar, escribe la razón de la exoneración; si el cargo ya pasó por un corte cerrado se generará un crédito automático en el siguiente corte.
+        </p>
 
         <div className="flex-1 overflow-y-auto space-y-2.5 custom-scrollbar pr-1">
           {loading ? (
@@ -2938,52 +3175,82 @@ export const PenaltyAppealsBatchModal: React.FC<{
               No hay apelaciones pendientes de revisión.
             </div>
           ) : (
-            appeals.map((a) => (
-              <div key={a.id} className="p-3.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] space-y-2 text-xs">
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <span className="font-bold text-white text-sm">{a.userName}</span>
-                    <span className="ml-2 text-[10px] text-slate-400 uppercase font-mono">{a.userRole}</span>
-                    <p className="text-[11px] text-slate-300 mt-0.5">
-                      {PENALTY_SOURCE_LABELS[a.penalty?.source as keyof typeof PENALTY_SOURCE_LABELS]?.label || a.penalty?.source} · {a.penalty?.orderCode || 'Llamada PBX'}
-                    </p>
+            appeals.map((a) => {
+              const source = a.penalty?.source || a.source;
+              const amount = Number(a.penalty?.amount ?? a.amount ?? 0);
+              const orderCode = a.penalty?.orderCode || a.orderCode;
+              const note = notes[a.id] || '';
+              const appealError = errors[a.id];
+              const busy = processingId === a.id;
+              return (
+                <div key={a.id} className="p-3.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] space-y-2 text-xs">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <span className="font-bold text-[var(--text-heading)] text-sm">{a.userName}</span>
+                      <span className="ml-2 text-[10px] text-slate-400 uppercase font-mono">{a.userRole}</span>
+                      <p className="text-[11px] text-slate-300 mt-0.5">
+                        {PENALTY_SOURCE_LABELS[source as keyof typeof PENALTY_SOURCE_LABELS]?.label || source} · {orderCode || 'Llamada PBX'}
+                      </p>
+                      <p className="text-[10px] text-slate-400">
+                        Apelación {shortDate(a.createdAt)}
+                        {a.deadlineAt ? ` · límite ${dateTimeLabel(a.deadlineAt)}` : ''}
+                      </p>
+                    </div>
+                    <div className="text-right">
+                      <span className="font-mono font-bold text-amber-400">{formatUsd(amount)}</span>
+                      {a.penalty?.status && <span className="block text-[10px] text-slate-400 uppercase">{a.penalty.status}</span>}
+                    </div>
                   </div>
-                  <div className="text-right">
-                    <span className="font-mono font-bold text-amber-400">{formatUsd(a.penalty?.amount || 0)}</span>
-                    <span className="block text-[10px] text-slate-400">{shortDate(a.createdAt)}</span>
-                  </div>
-                </div>
 
-                <div className="p-2.5 rounded-xl bg-slate-900/60 border border-slate-800 text-[11px] space-y-1">
-                  <div className="flex items-center gap-1.5 font-bold text-sky-300">
-                    <span className="material-symbols-outlined text-[14px]">
-                      {PENALTY_APPEAL_CATEGORIES[a.category]?.icon || 'help_outline'}
-                    </span>
-                    <span>{PENALTY_APPEAL_CATEGORIES[a.category]?.label || a.category}</span>
+                  <div className="p-2.5 rounded-xl bg-slate-900/60 border border-slate-800 text-[11px] space-y-1">
+                    <div className="flex items-center gap-1.5 font-bold text-sky-300">
+                      <span className="material-symbols-outlined text-[14px]">
+                        {PENALTY_APPEAL_CATEGORIES[a.category]?.icon || 'help_outline'}
+                      </span>
+                      <span>{PENALTY_APPEAL_CATEGORIES[a.category]?.label || a.category}</span>
+                    </div>
+                    <p className="text-slate-200 whitespace-pre-line">&ldquo;{a.reason}&rdquo;</p>
+                    <EvidenceLinks urls={a.evidenceUrls} />
                   </div>
-                  <p className="text-slate-200 whitespace-pre-line">&ldquo;{a.reason}&rdquo;</p>
-                </div>
 
-                <div className="flex justify-end gap-2 pt-1">
-                  <button
-                    type="button"
-                    disabled={processingId === a.id || batchBusy}
-                    onClick={() => { void handleResolve(a.id, 'rejected'); }}
-                    className="px-2.5 py-1 rounded-xl text-[11px] font-bold text-rose-300 hover:bg-rose-500/20 border border-rose-500/30 transition disabled:opacity-50 cursor-pointer"
-                  >
-                    Rechazar
-                  </button>
-                  <button
-                    type="button"
-                    disabled={processingId === a.id || batchBusy}
-                    onClick={() => { void handleResolve(a.id, 'approved'); }}
-                    className={`px-3 py-1 rounded-xl text-[11px] font-bold transition disabled:opacity-50 cursor-pointer ${tone.primary}`}
-                  >
-                    Aprobar ($0.00)
-                  </button>
+                  <label className="block text-[11px] font-bold">
+                    <span className={tone.muted}>Nota de resolución (obligatoria al aprobar)</span>
+                    <textarea
+                      value={note}
+                      rows={2}
+                      maxLength={255}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setNotes((prev) => ({ ...prev, [a.id]: value }));
+                        if (errors[a.id]) setErrors((prev) => ({ ...prev, [a.id]: '' }));
+                      }}
+                      placeholder="Ej. Se verifica evidencia y se exonera el cargo."
+                      className={`mt-1 w-full rounded-xl px-3 py-2 text-xs outline-none ${tone.input}`}
+                    />
+                  </label>
+                  {appealError && <p className={`text-[11px] ${tone.warningText}`}>{appealError}</p>}
+
+                  <div className="flex justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => { void handleResolve(a.id, 'rejected'); }}
+                      className="px-2.5 py-1 rounded-xl text-[11px] font-bold text-rose-300 hover:bg-rose-500/20 border border-rose-500/30 transition disabled:opacity-50 cursor-pointer"
+                    >
+                      Rechazar
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => { void handleResolve(a.id, 'approved'); }}
+                      className={`px-3 py-1 rounded-xl text-[11px] font-bold transition disabled:opacity-50 cursor-pointer ${tone.primary}`}
+                    >
+                      Aprobar y exonerar
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
 

@@ -17,6 +17,7 @@ import {
   downloadPdfBytes,
 } from '../utils/weeklyRelationPdf';
 import { orderSaleTotal, ordersForMovements } from '../utils/orderAnalytics';
+import { buildPayrollSettlement, type PayrollMode, type PayrollSettlementBreakdown } from '../utils/payroll';
 import { PbxCallAnalyticsPanel } from './PbxCallAnalyticsPanel';
 import {
   DOWNPAYMENT_COMMISSION_AMOUNT,
@@ -43,6 +44,7 @@ export interface OfficeEmployee {
 }
 
 export interface OfficeEmployeeWithCommissions extends OfficeEmployee {
+  userId?: number;
   isAdvisor: boolean;
   // Semana vencida (W-1) -> Lo que se PAGA en la nómina de esta semana:
   payableSalesCount: number;
@@ -52,8 +54,27 @@ export interface OfficeEmployeeWithCommissions extends OfficeEmployee {
   currentSalesCount: number;
   currentDeliveryCount: number;
   currentAccruedCommissions: number;
-  // Total a pagar en la nómina semanal: Base + Comisiones semana previa
+  finalized: boolean;
+  supervisorPaidDeliveryCommissions: number;
+  settlement: PayrollSettlementBreakdown;
+  // Total a pagar en la nómina semanal: Base + Comisiones netas (fórmula única)
   totalPayout: number;
+}
+
+export interface PayrollPreviewRow {
+  userId: number;
+  name: string;
+  role: string;
+  periodStart: string;
+  periodEnd: string;
+  mode: PayrollMode;
+  finalized: boolean;
+  settlement: PayrollSettlementBreakdown;
+  payableSalesCount: number;
+  payableDeliveryCount: number;
+  currentSalesCount: number;
+  currentDeliveryCount: number;
+  supervisorPaidDeliveryCommissions: number;
 }
 
 export interface RecurringExpense {
@@ -434,6 +455,37 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
   const [weekOffset, setWeekOffset] = useState(0);
   const currentWeekRange = getFinanceWeekRange(new Date(), weekOffset);
 
+  // Nómina oficial / adelanto desde el motor único del backend
+  const [payrollMode, setPayrollMode] = useState<PayrollMode>('advance');
+  const [payrollPreview, setPayrollPreview] = useState<{
+    mode: PayrollMode;
+    period: { start: string; end: string; label: string };
+    rows: PayrollPreviewRow[];
+  } | null>(null);
+  const [payrollPreviewLoading, setPayrollPreviewLoading] = useState(true);
+  const [payrollPreviewError, setPayrollPreviewError] = useState<string | null>(null);
+  const [payrollReloadToken, setPayrollReloadToken] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    setPayrollPreviewLoading(true);
+    setPayrollPreviewError(null);
+    const anchor = getFinanceWeekRange(new Date(), weekOffset).start.toISOString();
+    apiFetch(`/finance/payroll-preview?mode=${payrollMode}&at=${encodeURIComponent(anchor)}`)
+      .then(async (response) => {
+        const body = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(body.message || 'No se pudo cargar la liquidación de nómina.');
+        if (!cancelled) setPayrollPreview(body);
+      })
+      .catch((err) => {
+        if (!cancelled) setPayrollPreviewError(err instanceof Error ? err.message : 'No se pudo cargar la liquidación de nómina.');
+      })
+      .finally(() => {
+        if (!cancelled) setPayrollPreviewLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [weekOffset, payrollMode, payrollReloadToken]);
+
   const weekRangeLabel = useMemo(() => {
     const { start, end } = currentWeekRange;
     const startStr = start.toLocaleDateString('es-ES', { timeZone: FINANCE_TIME_ZONE, day: '2-digit', month: 'short' });
@@ -528,25 +580,76 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
   // 4.1 ADVISOR COMMISSIONS (WEEK-LAGGED PAYROLL & MON-SAT WORKING WEEK)
   // =========================================================================
 
-  // Employees enriched with week-lagged payable commissions (from W-1) and current accrued commissions (from W)
-  // Advance payroll mode is enabled: Sunday invoice requests advance funds for next Saturday,
-  // including the accumulated commissions of the Monday-Saturday week that just closed.
+  // Employees enriched with the backend payroll engine (official/advance)
   const employeesWithCommissions: OfficeEmployeeWithCommissions[] = useMemo(() => {
-    return employees.map((emp) => {
-      const breakdown = calculateAdvisorWeeklyBreakdown(emp, orders, income.movements, currentWeekRange, { advancePayrollMode: true });
+    const rows = payrollPreview?.rows || [];
+    const byId = new Map<number, PayrollPreviewRow>(rows.map((row) => [row.userId, row] as const));
+    const byName = new Map<string, PayrollPreviewRow>(rows.map((row) => [row.name.trim().toLowerCase(), row] as const));
+    const matchedUserIds = new Set<number>();
+    const matchedNames = new Set<string>();
+
+    const mapped = employees.map((emp) => {
+      const numericId = emp.id.startsWith('user-') ? Number(emp.id.slice(5)) : NaN;
+      const preview = (Number.isFinite(numericId) ? byId.get(numericId) : undefined)
+        || byName.get(emp.name.trim().toLowerCase());
+      if (preview) {
+        matchedUserIds.add(preview.userId);
+        matchedNames.add(preview.name.trim().toLowerCase());
+      }
+      const breakdown = calculateAdvisorWeeklyBreakdown(emp, orders, income.movements, currentWeekRange, {
+        advancePayrollMode: payrollMode === 'advance',
+      });
+      const settlement = preview
+        ? preview.settlement
+        : buildPayrollSettlement({
+            mode: payrollMode,
+            weeklySalary: emp.weeklySalary,
+            payableCommissions: breakdown.payableCommissionsTotal,
+            currentAccruedCommissions: breakdown.currentAccruedCommissionsTotal,
+            supervisorPaidDeliveryCommissions: payrollMode === 'advance' ? breakdown.currentDeliveryCommission : 0,
+          });
       return {
         ...emp,
+        userId: preview?.userId,
         isAdvisor: breakdown.isAdvisor,
-        payableSalesCount: breakdown.payableSalesCount,
-        payableDeliveryCount: breakdown.payableDeliveryCount,
-        payableCommissions: breakdown.payableCommissionsTotal,
-        currentSalesCount: breakdown.currentSalesCount,
-        currentDeliveryCount: breakdown.currentDeliveryCount,
-        currentAccruedCommissions: breakdown.currentAccruedCommissionsTotal,
-        totalPayout: breakdown.totalPayout,
+        payableSalesCount: preview ? preview.payableSalesCount : breakdown.payableSalesCount,
+        payableDeliveryCount: preview ? preview.payableDeliveryCount : breakdown.payableDeliveryCount,
+        payableCommissions: settlement.payableCommissions,
+        currentSalesCount: preview ? preview.currentSalesCount : breakdown.currentSalesCount,
+        currentDeliveryCount: preview ? preview.currentDeliveryCount : breakdown.currentDeliveryCount,
+        currentAccruedCommissions: settlement.currentAccruedCommissions,
+        finalized: preview?.finalized ?? false,
+        supervisorPaidDeliveryCommissions: preview
+          ? preview.supervisorPaidDeliveryCommissions
+          : settlement.supervisorPaidDeliveryCommissions,
+        settlement,
+        totalPayout: settlement.netPayout,
       };
     });
-  }, [employees, orders, income.movements, currentWeekRange]);
+
+    const extras = rows
+      .filter((row) => !matchedUserIds.has(row.userId) && !matchedNames.has(row.name.trim().toLowerCase()))
+      .map((row) => ({
+        id: `user-${row.userId}`,
+        userId: row.userId,
+        name: row.name,
+        weeklySalary: row.settlement.weeklySalary,
+        role: row.role,
+        isAdvisor: isAdvisorRole(row.role),
+        payableSalesCount: row.payableSalesCount,
+        payableDeliveryCount: row.payableDeliveryCount,
+        payableCommissions: row.settlement.payableCommissions,
+        currentSalesCount: row.currentSalesCount,
+        currentDeliveryCount: row.currentDeliveryCount,
+        currentAccruedCommissions: row.settlement.currentAccruedCommissions,
+        finalized: row.finalized,
+        supervisorPaidDeliveryCommissions: row.supervisorPaidDeliveryCommissions,
+        settlement: row.settlement,
+        totalPayout: row.settlement.netPayout,
+      }));
+
+    return [...mapped, ...extras];
+  }, [employees, orders, income.movements, currentWeekRange, payrollMode, payrollPreview]);
 
   // Sorted employees (highest total weekly payout to lowest)
   const sortedEmployees = useMemo(() => {
@@ -555,20 +658,20 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
     );
   }, [employeesWithCommissions]);
 
-  // Total Weekly Payroll Sum (Base salaries + Week-lagged payable advisor commissions)
-  const totalPayrollFixed = useMemo(() => {
-    return sumMoney(employeesWithCommissions.map((e) => e.totalPayout));
-  }, [employeesWithCommissions]);
-
-  // Total Payable Commissions from previous week paid in this payroll
-  const totalPayableCommissions = useMemo(() => {
-    return sumMoney(employeesWithCommissions.map((e) => e.payableCommissions));
-  }, [employeesWithCommissions]);
-
-  // Total Advisor Commissions accrued during the current week (to be paid next week)
-  const totalCurrentAccruedCommissions = useMemo(() => {
-    return sumMoney(employeesWithCommissions.map((e) => e.currentAccruedCommissions));
-  }, [employeesWithCommissions]);
+  // Totales desde la fórmula única de nómina
+  const totalPayrollFixed = useMemo(() => sumMoney(employeesWithCommissions.map((e) => e.totalPayout)), [employeesWithCommissions]);
+  const totalBaseSalaries = useMemo(() => sumMoney(employeesWithCommissions.map((e) => e.settlement.weeklySalary)), [employeesWithCommissions]);
+  const totalPayableCommissions = useMemo(() => sumMoney(employeesWithCommissions.map((e) => e.settlement.payableCommissions)), [employeesWithCommissions]);
+  const totalCurrentAccruedCommissions = useMemo(() => sumMoney(employeesWithCommissions.map((e) => e.settlement.currentAccruedCommissions)), [employeesWithCommissions]);
+  const totalAutomaticPenalties = useMemo(() => sumMoney(employeesWithCommissions.map((e) => e.settlement.automaticPenalties)), [employeesWithCommissions]);
+  const totalManualFaults = useMemo(() => sumMoney(employeesWithCommissions.map((e) => e.settlement.manualFaults)), [employeesWithCommissions]);
+  const totalAdjustmentsNet = useMemo(() => sumMoney(employeesWithCommissions.map((e) => e.settlement.adjustmentsNet)), [employeesWithCommissions]);
+  const totalAppliedDeductions = useMemo(() => sumMoney(employeesWithCommissions.map((e) => e.settlement.appliedDeduction)), [employeesWithCommissions]);
+  const totalNextCarryover = useMemo(() => sumMoney(employeesWithCommissions.map((e) => e.settlement.nextCarryoverDebt)), [employeesWithCommissions]);
+  const totalSupervisorPaidDeliveries = useMemo(() => sumMoney(employeesWithCommissions.map((e) => e.supervisorPaidDeliveryCommissions)), [employeesWithCommissions]);
+  const totalDeductionsPeriod = useMemo(() => sumMoney(employeesWithCommissions.map((e) => (
+    e.settlement.automaticPenalties + e.settlement.manualFaults + e.settlement.previousCarryoverDebt + Math.max(0, -e.settlement.adjustmentsNet)
+  ))), [employeesWithCommissions]);
 
   // Orders that generated commissions for the currently inspected advisor
   const advisorCommissionOrders = useMemo(() => {
@@ -840,14 +943,38 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
         showToast('PDF de ventas descargado.');
       } else if (activeTab === 'payroll') {
         const bytes = await generateWeeklyPayrollPdf({
-          employees: sortedEmployees.filter((emp) => emp.totalPayout > 0),
-          totalBaseSalaries: sumMoney(employeesWithCommissions.map((e) => e.weeklySalary)),
+          employees: sortedEmployees
+            .filter((emp) => emp.totalPayout > 0 || emp.settlement.appliedDeduction > 0 || emp.settlement.nextCarryoverDebt > 0)
+            .map((emp) => ({
+              name: emp.name,
+              role: emp.role,
+              weeklySalary: emp.weeklySalary,
+              payableSalesCount: emp.payableSalesCount,
+              payableDeliveryCount: emp.payableDeliveryCount,
+              payableCommissions: emp.settlement.payableCommissions,
+              totalPayout: emp.totalPayout,
+              isAdvisor: emp.isAdvisor,
+              settlement: emp.settlement,
+              supervisorPaidDeliveryCommissions: emp.supervisorPaidDeliveryCommissions,
+            })),
+          totalBaseSalaries,
           totalCommissions: totalPayableCommissions,
           totalPayroll: totalPayrollFixed,
-          weekLabel: `${weekRangeLabel} · Nómina semanal y comisiones acumuladas`,
+          weekLabel: `${weekRangeLabel} · ${payrollMode === 'official' ? 'Nómina oficial del corte' : 'Adelanto de nómina'} y comisiones`,
+          periodLabel: payrollPreview?.period?.label,
+          payrollMode,
           recurringExpenses: dueRecurringExpensesThisWeek,
           managerCommission: managerCommission,
           totalGrandBill: totalOfficialPayout,
+          totalSupervisorPaidDeliveries: totalSupervisorPaidDeliveries,
+          totals: {
+            automaticPenalties: totalAutomaticPenalties,
+            manualFaults: totalManualFaults,
+            adjustmentsNet: totalAdjustmentsNet,
+            previousCarryover: sumMoney(employeesWithCommissions.map((e) => e.settlement.previousCarryoverDebt)),
+            appliedDeductions: totalAppliedDeductions,
+            netCommissions: sumMoney(employeesWithCommissions.map((e) => e.settlement.netCommissions)),
+          },
           adHocExpenses: weeklyOtherExpenses.map((exp) => ({
             description: exp.description,
             amount: exp.amount,
@@ -1970,8 +2097,7 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
       {activeTab === 'payroll' && (
         <div className="space-y-6">
           {/* Executive KPI Cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            {/* Total Nómina a Pagar */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4">
             <div className="bg-[#0f172a] border border-[#38bdf8]/30 rounded-2xl p-5 shadow-lg relative overflow-hidden">
               <div className="flex items-center justify-between">
                 <span className="text-[10px] uppercase font-bold text-[#94a3b8] tracking-wider block">
@@ -1986,12 +2112,11 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
                   $ {totalPayrollFixed.toFixed(2)}
                 </span>
                 <span className="text-xs text-[#94a3b8] mt-1 block">
-                  {employeesWithCommissions.filter((e) => e.totalPayout > 0).length} empleados con pago activo
+                  {employeesWithCommissions.filter((e) => e.totalPayout > 0).length} empleados · base protegida
                 </span>
               </div>
             </div>
 
-            {/* Sueldos Base Fijos */}
             <div className="bg-[#0f172a] border border-[#334155] rounded-2xl p-5 shadow-lg relative overflow-hidden">
               <div className="flex items-center justify-between">
                 <span className="text-[10px] uppercase font-bold text-[#94a3b8] tracking-wider block">
@@ -2003,19 +2128,18 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
               </div>
               <div className="mt-3">
                 <span className="font-mono text-2xl sm:text-3xl font-black text-[#cbd5e1] block">
-                  $ {sumMoney(employeesWithCommissions.map((e) => e.weeklySalary)).toFixed(2)}
+                  $ {totalBaseSalaries.toFixed(2)}
                 </span>
                 <span className="text-xs text-[#94a3b8] mt-1 block">
-                  Nómina semanal base
+                  Nunca se descuenta por amonestaciones
                 </span>
               </div>
             </div>
 
-            {/* Comisiones Acumuladas */}
             <div className="bg-[#0f172a] border border-emerald-500/30 rounded-2xl p-5 shadow-lg relative overflow-hidden">
               <div className="flex items-center justify-between">
                 <span className="text-[10px] uppercase font-bold text-emerald-400 tracking-wider block">
-                  Comisiones de Ventas ($5)
+                  Comisiones Pagables
                 </span>
                 <span className="p-2 rounded-xl bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
                   <span aria-hidden="true" className="material-symbols-outlined text-[20px]">trending_up</span>
@@ -2026,12 +2150,30 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
                   +$ {totalPayableCommissions.toFixed(2)}
                 </span>
                 <span className="text-xs text-emerald-300/80 mt-1 block">
-                  {employeesWithCommissions.reduce((sum, e) => sum + (e.payableSalesCount || 0), 0)} ventas facturadas a administración
+                  Ajustes del periodo: {totalAdjustmentsNet >= 0 ? '+' : '−'}${Math.abs(totalAdjustmentsNet).toFixed(2)}
                 </span>
               </div>
             </div>
 
-            {/* Total Bill Jefe */}
+            <div className="bg-[#0f172a] border border-rose-500/30 rounded-2xl p-5 shadow-lg relative overflow-hidden">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] uppercase font-bold text-rose-300 tracking-wider block">
+                  Deducciones del Periodo
+                </span>
+                <span className="p-2 rounded-xl bg-rose-500/15 text-rose-300 border border-rose-500/30">
+                  <span aria-hidden="true" className="material-symbols-outlined text-[20px]">gavel</span>
+                </span>
+              </div>
+              <div className="mt-3">
+                <span className="font-mono text-2xl sm:text-3xl font-black text-rose-300 block">
+                  $ {totalDeductionsPeriod.toFixed(2)}
+                </span>
+                <span className="text-xs text-[#94a3b8] mt-1 block">
+                  Aplicado a comisiones: ${totalAppliedDeductions.toFixed(2)} · Arrastre próximo: ${totalNextCarryover.toFixed(2)}
+                </span>
+              </div>
+            </div>
+
             <div className="bg-[#0f172a] border border-[#f59e0b]/35 rounded-2xl p-5 shadow-lg relative overflow-hidden">
               <div className="flex items-center justify-between">
                 <span className="text-[10px] uppercase font-bold text-[#fbbf24] tracking-wider block">
@@ -2055,18 +2197,68 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
 
           {/* Table Card */}
           <div className="bg-[#0f172a] border border-[#1e293b] rounded-2xl overflow-hidden shadow-xl">
-            <div className="p-4 sm:p-5 bg-[#111827] border-b border-[#1e293b] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
+            <div className="p-4 sm:p-5 bg-[#111827] border-b border-[#1e293b] flex flex-col lg:flex-row lg:items-start justify-between gap-3">
+              <div className="min-w-0">
                 <h3 className="font-bold text-sm sm:text-base text-white flex items-center gap-2">
                   <span aria-hidden="true" className="material-symbols-outlined text-[#38bdf8] text-lg">badge</span>
                   <span>Liquidación Semanal de Nómina y Comisiones</span>
                 </h3>
-                <p className="text-xs text-[#94a3b8] mt-0.5">
-                  Sueldos base adelantados y comisiones acumuladas de ventas ($5 c/u). Las comisiones de entregas las paga el supervisor y no se cobran a administración.
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <div role="tablist" aria-label="Modo de liquidación de nómina" className="inline-flex rounded-xl border border-[#334155] bg-[#0b1329] p-0.5">
+                    {(['advance', 'official'] as const).map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        role="tab"
+                        aria-selected={payrollMode === mode}
+                        onClick={() => setPayrollMode(mode)}
+                        className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                          payrollMode === mode
+                            ? 'bg-[#38bdf8]/20 text-[#38bdf8] border border-[#38bdf8]/35'
+                            : 'text-[#94a3b8] border border-transparent hover:text-white'
+                        }`}
+                      >
+                        {mode === 'advance' ? 'Adelanto' : 'Oficial'}
+                      </button>
+                    ))}
+                  </div>
+                  {payrollPreview?.period?.label && (
+                    <span className="px-2.5 py-1 rounded-full bg-[#1e293b] border border-[#334155] text-[10px] font-bold text-slate-300">
+                      {payrollPreview.period.label}
+                    </span>
+                  )}
+                  {payrollPreviewLoading && (
+                    <span className="inline-flex items-center gap-1 text-[10px] text-[#94a3b8]">
+                      <span aria-hidden="true" className="material-symbols-outlined text-[13px] animate-spin">sync</span>
+                      Actualizando…
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-[#94a3b8] mt-2 max-w-3xl">
+                  {payrollMode === 'official'
+                    ? 'Nómina oficial del corte: salario base protegido, comisiones pagables del periodo anterior, amonestaciones automáticas, faltas manuales, ajustes y arrastre. Si el corte ya fue cerrado, se muestra la liquidación guardada.'
+                    : 'Proyección de adelanto: incluye comisiones de venta ($5) de la semana en curso o de la anterior si aún no hay ventas, con las mismas deducciones y arrastre del motor oficial. Las entregas ($2) las paga el supervisor y se muestran aparte.'}
                 </p>
+                {totalSupervisorPaidDeliveries > 0 && (
+                  <p className="text-[11px] text-cyan-300 mt-1">
+                    Entregas ($2) pagadas por supervisor, no incluidas en el total administrado: ${totalSupervisorPaidDeliveries.toFixed(2)} ({employeesWithCommissions.reduce((sum, e) => sum + (e.supervisorPaidDeliveryCommissions > 0 ? 1 : 0), 0)} empleado(s) con entrega)
+                  </p>
+                )}
+                {payrollPreviewError && (
+                  <div role="alert" className="mt-2 flex flex-wrap items-center gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+                    <span>{payrollPreviewError} Se muestran los últimos datos disponibles o una proyección local.</span>
+                    <button
+                      type="button"
+                      onClick={() => setPayrollReloadToken((value) => value + 1)}
+                      className="px-2 py-1 rounded-lg border border-amber-400/35 text-amber-100 font-bold hover:bg-amber-500/20"
+                    >
+                      Reintentar
+                    </button>
+                  </div>
+                )}
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <button
                   type="button"
                   onClick={() => {
@@ -2101,7 +2293,7 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
                 <button
                   type="button"
                   onClick={handleExportPdf}
-                  disabled={isGeneratingPdf}
+                  disabled={isGeneratingPdf || payrollPreviewLoading}
                   className="bg-[#38bdf8]/15 hover:bg-[#38bdf8]/25 text-[#38bdf8] border border-[#38bdf8]/35 font-bold text-xs py-2 px-3.5 rounded-xl transition-all cursor-pointer flex items-center gap-1.5 shadow-sm disabled:opacity-50"
                   title="Descargar PDF de liquidación de nómina"
                 >
@@ -2114,7 +2306,7 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
             </div>
 
             <div className="table-responsive-wrapper custom-scrollbar">
-              <table className="w-full text-left text-xs min-w-[780px]">
+              <table className="w-full text-left text-xs min-w-[1320px]">
                 <thead className="bg-[#0b1329] text-[#94a3b8] uppercase text-[10px] tracking-wider border-b border-[#1e293b]">
                   <tr>
                     <th className="py-3.5 px-4">EMPLEADO</th>
@@ -2122,21 +2314,32 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
                     <th className="py-3.5 px-4 text-right">SUELDO BASE</th>
                     <th className="py-3.5 px-4 text-center">VENTAS ($5)</th>
                     <th className="py-3.5 px-4 text-right">COMISIONES</th>
+                    <th className="py-3.5 px-4 text-right">AMONEST.</th>
+                    <th className="py-3.5 px-4 text-right">FALTAS</th>
+                    <th className="py-3.5 px-4 text-right">AJUSTES</th>
+                    <th className="py-3.5 px-4 text-right">ARRASTRE ANT.</th>
+                    <th className="py-3.5 px-4 text-right">APLICADO</th>
+                    <th className="py-3.5 px-4 text-right">COM. NETAS</th>
                     <th className="py-3.5 px-4 text-right font-black">TOTAL A PAGAR</th>
                     <th className="py-3.5 px-4 text-center">ACCIONES</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#1e293b] text-[#cbd5e1]">
-                  {sortedEmployees.filter((emp) => emp.totalPayout > 0).map((emp) => {
-                    const hasComms = emp.payableCommissions > 0;
+                  {sortedEmployees.filter((emp) => emp.totalPayout > 0 || emp.settlement.grossDeduction > 0).map((emp) => {
+                    const st = emp.settlement;
                     return (
-                      <tr key={emp.id} className="hover:bg-[#1e293b]/40 transition-colors">
+                      <tr key={emp.id} className="hover:bg-[#1e293b]/40 transition-colors align-top">
                         <td className="py-3.5 px-4">
                           <div className="flex items-center gap-2.5">
                             <div className="w-7 h-7 rounded-full bg-[#1e293b] border border-[#334155] flex items-center justify-center font-bold text-xs text-[#38bdf8]">
                               {emp.name.charAt(0).toUpperCase()}
                             </div>
-                            <span className="font-bold text-white text-xs">{emp.name}</span>
+                            <div>
+                              <span className="font-bold text-white text-xs">{emp.name}</span>
+                              {emp.finalized && (
+                                <span className="block text-[9.5px] font-bold uppercase text-emerald-400">Corte cerrado</span>
+                              )}
+                            </div>
                           </div>
                         </td>
                         <td className="py-3.5 px-4">
@@ -2145,34 +2348,94 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
                           </span>
                         </td>
                         <td className="py-3.5 px-4 text-right font-mono text-slate-200">
-                          $ {emp.weeklySalary.toFixed(2)}
+                          $ {st.weeklySalary.toFixed(2)}
                         </td>
                         <td className="py-3.5 px-4 text-center font-mono">
-                          {emp.isAdvisor ? (
-                            emp.payableSalesCount > 0 ? (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/25 font-bold">
-                                {emp.payableSalesCount} ({`$${(emp.payableSalesCount * 5).toFixed(0)}`})
-                              </span>
-                            ) : (
-                              <span className="text-slate-500">0</span>
-                            )
+                          {emp.payableSalesCount > 0 ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/25 font-bold">
+                              {emp.payableSalesCount} ({`$${(emp.payableSalesCount * 5).toFixed(0)}`})
+                            </span>
                           ) : (
-                            <span className="text-slate-600">—</span>
+                            <span className="text-slate-500">0</span>
                           )}
                         </td>
                         <td className="py-3.5 px-4 text-right font-mono font-bold">
-                          {hasComms ? (
-                            <span className="text-emerald-400">+$ {emp.payableCommissions.toFixed(2)}</span>
+                          {st.payableCommissions > 0 ? (
+                            <span className="text-emerald-400">+$ {st.payableCommissions.toFixed(2)}</span>
+                          ) : (
+                            <span className="text-slate-500">$ 0.00</span>
+                          )}
+                          {emp.currentAccruedCommissions > 0 && (
+                            <span className="block text-[10px] font-normal text-cyan-300/80">
+                              Acumula próx.: +${emp.currentAccruedCommissions.toFixed(2)}
+                            </span>
+                          )}
+                          {emp.supervisorPaidDeliveryCommissions > 0 && (
+                            <span className="block text-[10px] font-normal text-cyan-300/80">
+                              Entrega supervisor: +${emp.supervisorPaidDeliveryCommissions.toFixed(2)}
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono">
+                          {st.automaticPenalties > 0 ? (
+                            <span className="text-rose-300">−$ {st.automaticPenalties.toFixed(2)}</span>
+                          ) : (
+                            <span className="text-slate-500">$ 0.00</span>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono">
+                          {st.manualFaults > 0 ? (
+                            <span className="text-rose-300">−$ {st.manualFaults.toFixed(2)}</span>
+                          ) : (
+                            <span className="text-slate-500">$ 0.00</span>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono">
+                          {Math.abs(st.adjustmentsNet) > 0.004 ? (
+                            <span className={st.adjustmentsNet > 0 ? 'text-sky-300' : 'text-rose-300'}>
+                              {st.adjustmentsNet > 0 ? '+$ ' : '−$ '}{Math.abs(st.adjustmentsNet).toFixed(2)}
+                            </span>
+                          ) : (
+                            <span className="text-slate-500">$ 0.00</span>
+                          )}
+                          {(st.adjustmentsCredit > 0 || st.adjustmentsDebit > 0) && (
+                            <span className="block text-[10px] font-normal text-[#94a3b8]">
+                              C {st.adjustmentsCredit.toFixed(2)} · D {st.adjustmentsDebit.toFixed(2)}
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono">
+                          {st.previousCarryoverDebt > 0 ? (
+                            <span className="text-amber-300">−$ {st.previousCarryoverDebt.toFixed(2)}</span>
+                          ) : (
+                            <span className="text-slate-500">$ 0.00</span>
+                          )}
+                          {st.nextCarryoverDebt > 0 && (
+                            <span className="block text-[10px] font-normal text-amber-300/80">
+                              Próx.: ${st.nextCarryoverDebt.toFixed(2)}
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono">
+                          {st.appliedDeduction > 0 ? (
+                            <span className="text-rose-300">−$ {st.appliedDeduction.toFixed(2)}</span>
+                          ) : (
+                            <span className="text-slate-500">$ 0.00</span>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono">
+                          {st.netCommissions > 0 ? (
+                            <span className="text-emerald-400">+$ {st.netCommissions.toFixed(2)}</span>
                           ) : (
                             <span className="text-slate-500">$ 0.00</span>
                           )}
                         </td>
                         <td className="py-3.5 px-4 text-right font-mono font-black text-sm text-white">
-                          $ {emp.totalPayout.toFixed(2)}
+                          $ {st.netPayout.toFixed(2)}
                         </td>
                         <td className="py-3.5 px-4 text-center">
                           <div className="flex items-center justify-center gap-1">
-                            {emp.isAdvisor && emp.payableSalesCount > 0 && (
+                            {emp.isAdvisor && (emp.payableSalesCount > 0 || emp.payableDeliveryCount > 0) && (
                               <button
                                 type="button"
                                 onClick={() => setSelectedAdvisorDetails(emp)}
@@ -2203,16 +2466,34 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
                 <tfoot className="bg-[#0b1329] border-t-2 border-[#1e293b]">
                   <tr className="font-bold text-white">
                     <td colSpan={2} className="py-3.5 px-4 text-xs font-black uppercase tracking-wider text-slate-300">
-                      TOTAL NÓMINA DE LA SEMANA
+                      TOTALES DEL PERIODO ({payrollMode === 'official' ? 'OFICIAL' : 'ADELANTO'})
                     </td>
                     <td className="py-3.5 px-4 text-right font-mono text-xs text-slate-300">
-                      $ {sumMoney(employeesWithCommissions.map((e) => e.weeklySalary)).toFixed(2)}
+                      $ {totalBaseSalaries.toFixed(2)}
                     </td>
                     <td className="py-3.5 px-4 text-center font-mono text-xs text-slate-400">
-                      {employeesWithCommissions.reduce((sum, e) => sum + (e.payableSalesCount || 0), 0)} ventas ($5 c/u)
+                      {employeesWithCommissions.reduce((sum, e) => sum + (e.payableSalesCount || 0), 0)} ventas
                     </td>
                     <td className="py-3.5 px-4 text-right font-mono text-xs text-emerald-400">
                       +$ {totalPayableCommissions.toFixed(2)}
+                    </td>
+                    <td className="py-3.5 px-4 text-right font-mono text-xs text-rose-300">
+                      −$ {totalAutomaticPenalties.toFixed(2)}
+                    </td>
+                    <td className="py-3.5 px-4 text-right font-mono text-xs text-rose-300">
+                      −$ {totalManualFaults.toFixed(2)}
+                    </td>
+                    <td className="py-3.5 px-4 text-right font-mono text-xs text-sky-300">
+                      {totalAdjustmentsNet >= 0 ? '+$ ' : '−$ '}{Math.abs(totalAdjustmentsNet).toFixed(2)}
+                    </td>
+                    <td className="py-3.5 px-4 text-right font-mono text-xs text-amber-300">
+                      −$ {sumMoney(employeesWithCommissions.map((e) => e.settlement.previousCarryoverDebt)).toFixed(2)}
+                    </td>
+                    <td className="py-3.5 px-4 text-right font-mono text-xs text-rose-300">
+                      −$ {totalAppliedDeductions.toFixed(2)}
+                    </td>
+                    <td className="py-3.5 px-4 text-right font-mono text-xs text-emerald-400">
+                      +$ {sumMoney(employeesWithCommissions.map((e) => e.settlement.netCommissions)).toFixed(2)}
                     </td>
                     <td className="py-3.5 px-4 text-right font-mono text-base font-black text-white">
                       $ {totalPayrollFixed.toFixed(2)}
@@ -3281,7 +3562,7 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
                     Órdenes Comisionables: {selectedAdvisorDetails.name}
                   </h3>
                   <p className="text-xs text-[#94a3b8] mt-0.5">
-                    Comisiones ganadas en la semana: <strong className="text-emerald-400 font-mono">${selectedAdvisorDetails.payableCommissions.toFixed(2)}</strong> (Base: ${selectedAdvisorDetails.weeklySalary.toFixed(2)})
+                    Comisiones pagables: <strong className="text-emerald-400 font-mono">${selectedAdvisorDetails.settlement.payableCommissions.toFixed(2)}</strong> · Base protegida: ${selectedAdvisorDetails.weeklySalary.toFixed(2)} · Modo: {payrollMode === 'official' ? 'Oficial' : 'Adelanto'}
                   </p>
                 </div>
               </div>
@@ -3361,14 +3642,37 @@ const WeeklyRelationContent: React.FC<WeeklyRelationViewProps> = ({
               </div>
             </div>
 
-            <div className="p-4 bg-[#111827] border-t border-[#1e293b] flex items-center justify-between">
-              <div className="text-xs text-slate-400">
-                Total a transferir: <strong className="text-white font-mono text-sm">${selectedAdvisorDetails.totalPayout.toFixed(2)}</strong> (Base ${selectedAdvisorDetails.weeklySalary.toFixed(2)} + Comisiones ${selectedAdvisorDetails.payableCommissions.toFixed(2)})
+            <div className="p-4 bg-[#111827] border-t border-[#1e293b] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="text-xs text-slate-400 space-y-1">
+                <div>
+                  Total a transferir: <strong className="text-white font-mono text-sm">${selectedAdvisorDetails.settlement.netPayout.toFixed(2)}</strong>
+                </div>
+                <div className="text-[11px] flex flex-wrap gap-x-2 gap-y-0.5">
+                  <span>Base ${selectedAdvisorDetails.settlement.weeklySalary.toFixed(2)}</span>
+                  <span>+ Com. pagables ${selectedAdvisorDetails.settlement.payableCommissions.toFixed(2)}</span>
+                  {Math.abs(selectedAdvisorDetails.settlement.adjustmentsNet) > 0.004 && (
+                    <span className={selectedAdvisorDetails.settlement.adjustmentsNet > 0 ? 'text-sky-300' : 'text-rose-300'}>
+                      {selectedAdvisorDetails.settlement.adjustmentsNet > 0 ? '+' : '−'} ajustes ${Math.abs(selectedAdvisorDetails.settlement.adjustmentsNet).toFixed(2)}
+                    </span>
+                  )}
+                  {selectedAdvisorDetails.settlement.appliedDeduction > 0.004 && (
+                    <span className="text-rose-300">− aplicado ${selectedAdvisorDetails.settlement.appliedDeduction.toFixed(2)}</span>
+                  )}
+                  {selectedAdvisorDetails.settlement.netCommissions > 0.004 && (
+                    <span className="text-emerald-400">= comisiones netas ${selectedAdvisorDetails.settlement.netCommissions.toFixed(2)}</span>
+                  )}
+                  {selectedAdvisorDetails.settlement.nextCarryoverDebt > 0.004 && (
+                    <span className="text-amber-300">arrastre próximo ${selectedAdvisorDetails.settlement.nextCarryoverDebt.toFixed(2)}</span>
+                  )}
+                  {selectedAdvisorDetails.supervisorPaidDeliveryCommissions > 0.004 && (
+                    <span className="text-cyan-300">entregas supervisor ${selectedAdvisorDetails.supervisorPaidDeliveryCommissions.toFixed(2)}</span>
+                  )}
+                </div>
               </div>
               <button
                 type="button"
                 onClick={() => setSelectedAdvisorDetails(null)}
-                className="px-4 py-2 rounded-xl bg-[#1e293b] hover:bg-[#334155] text-white font-bold text-xs transition-colors cursor-pointer"
+                className="px-4 py-2 rounded-xl bg-[#1e293b] hover:bg-[#334155] text-white font-bold text-xs transition-colors cursor-pointer shrink-0"
               >
                 Cerrar
               </button>

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   addDaysIso,
+  buildPayrollSettlement,
   formatLempiras,
   formatUsd,
   isoDateInTimeZone,
@@ -81,5 +82,111 @@ describe('weekly payroll summary', () => {
     expect(formatUsd(0)).toBe('$ 0.00');
     expect(formatUsd(-1.5)).toBe('-$ 1.50');
     expect(formatUsd(Number.NaN)).toBe('$ 0.00');
+  });
+});
+
+
+describe('liquidación única de nómina', () => {
+  it('reproduce el ejemplo numérico del plan con ajuste de cancelación', () => {
+    const settlement = buildPayrollSettlement({
+      mode: 'official',
+      weeklySalary: 120,
+      payableCommissions: 22,
+      currentAccruedCommissions: 15,
+      automaticPenalties: 5,
+      manualFaults: 3,
+      priorCarryover: 2,
+      adjustments: [
+        { adjustmentType: 'cancellation_10d', direction: 'debit', amount: 5, status: 'pending' },
+      ],
+    });
+    expect(settlement).toMatchObject({
+      adjustmentsDebit: 5,
+      adjustmentsNet: -5,
+      netPayableCommissions: 17,
+      totalPenalties: 8,
+      grossDeduction: 10,
+      appliedDeduction: 10,
+      netCommissions: 7,
+      nextCarryoverDebt: 0,
+      netPayout: 127,
+      baseSalaryProtected: true,
+    });
+  });
+
+  it('protege el salario base y arrastra el excedente cuando no alcanzan las comisiones', () => {
+    const settlement = buildPayrollSettlement({
+      weeklySalary: 120,
+      payableCommissions: 10,
+      automaticPenalties: 5,
+      manualFaults: 3,
+      priorCarryover: 10,
+    });
+    expect(settlement.appliedDeduction).toBe(10);
+    expect(settlement.netCommissions).toBe(0);
+    expect(settlement.nextCarryoverDebt).toBe(8);
+    expect(settlement.netPayout).toBe(120);
+
+    const noCommissions = buildPayrollSettlement({
+      weeklySalary: 75,
+      payableCommissions: 0,
+      automaticPenalties: 12,
+      manualFaults: 3,
+    });
+    expect(noCommissions.appliedDeduction).toBe(0);
+    expect(noCommissions.netCommissions).toBe(0);
+    expect(noCommissions.nextCarryoverDebt).toBe(15);
+    expect(noCommissions.netPayout).toBe(75);
+  });
+
+  it('suma créditos, débitos, ignora ajustes anulados y excluye débitos sin comisiones al arrastre', () => {
+    const settlement = buildPayrollSettlement({
+      weeklySalary: 100,
+      payableCommissions: 5,
+      adjustments: [
+        { adjustmentType: 'fault_appeal_credit', direction: 'credit', amount: 4, status: 'pending' },
+        { adjustmentType: 'cancellation_10d', direction: 'debit', amount: 5, status: 'pending' },
+        { adjustmentType: 'old_debit', direction: 'debit', amount: 99, status: 'void' },
+      ],
+    });
+    expect(settlement).toMatchObject({
+      adjustmentsCredit: 4,
+      adjustmentsDebit: 5,
+      adjustmentsNet: -1,
+      netPayableCommissions: 4,
+      netCommissions: 4,
+      netPayout: 104,
+      nextCarryoverDebt: 0,
+    });
+
+    const debitOnly = buildPayrollSettlement({
+      weeklySalary: 100,
+      payableCommissions: 2,
+      adjustments: [{ adjustmentType: 'cancellation_10d', direction: 'debit', amount: 7 }],
+    });
+    expect(debitOnly.netPayableCommissions).toBe(0);
+    expect(debitOnly.nextCarryoverDebt).toBe(5);
+    expect(debitOnly.netPayout).toBe(100);
+  });
+
+  it('mantiene separadas las comisiones de entrega pagadas por el supervisor en modo adelanto', () => {
+    const settlement = buildPayrollSettlement({
+      mode: 'advance',
+      weeklySalary: 120,
+      payableCommissions: 15,
+      currentAccruedCommissions: 17,
+      pendingYardCommissions: 5,
+      automaticPenalties: 2,
+      supervisorPaidDeliveryCommissions: 4,
+    });
+    expect(settlement).toMatchObject({
+      mode: 'advance',
+      payableCommissions: 15,
+      netCommissions: 13,
+      netPayout: 133,
+      supervisorPaidDeliveryCommissions: 4,
+      currentAccruedCommissions: 17,
+      pendingYardCommissions: 5,
+    });
   });
 });

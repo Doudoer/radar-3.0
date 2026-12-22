@@ -225,7 +225,7 @@ describe('Employee Commissions & Salary Protection', () => {
       expect(executed.some(e => e.sql.includes('INSERT INTO employee_commissions'))).toBe(true);
     });
 
-    it('recordDeliveryCommission strictly rejects and deletes commission if order was created in a previous week', async () => {
+    it('recordDeliveryCommission rejects and voids unpaid commission if order was created in a previous week', async () => {
       const executed: any[] = [];
       const deliveryDate = new Date('2026-11-25T15:00:00Z');
       const previousWeekSaleDate = new Date('2026-11-13T10:00:00Z');
@@ -249,7 +249,11 @@ describe('Employee Commissions & Salary Protection', () => {
       });
 
       expect(ok).toBe(false);
-      expect(executed.some(e => e.sql.includes("DELETE FROM employee_commissions WHERE order_id = ? AND type = 'delivered_closed'"))).toBe(true);
+      const voidCall = executed.find(e => e.sql.includes("UPDATE employee_commissions") && e.sql.includes("voided_availability"));
+      expect(voidCall).toBeTruthy();
+      expect(voidCall.sql).toContain("notes = 'delivery_outside_period'");
+      expect(voidCall.sql).toContain("status IN ('pending_yard_check', 'earned')");
+      expect(executed.some(e => e.sql.includes("DELETE FROM employee_commissions"))).toBe(false);
     });
 
     it('releaseOrVoidYardCommissions releases after 12h or voids if canceled by yard', async () => {

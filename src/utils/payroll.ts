@@ -97,6 +97,121 @@ export function summarizeWeek(
   };
 }
 
+export type PayrollMode = 'official' | 'advance';
+
+export interface PayrollAdjustmentInput {
+  adjustmentType?: string;
+  direction: 'debit' | 'credit';
+  amount: number;
+  status?: string;
+}
+
+export interface PayrollSettlementInput {
+  mode?: PayrollMode;
+  weeklySalary?: number | null;
+  payableCommissions?: number | null;
+  currentAccruedCommissions?: number | null;
+  pendingYardCommissions?: number | null;
+  automaticPenalties?: number | null;
+  manualFaults?: number | null;
+  priorCarryover?: number | null;
+  adjustments?: PayrollAdjustmentInput[];
+  supervisorPaidDeliveryCommissions?: number | null;
+}
+
+export interface PayrollSettlementBreakdown {
+  mode: PayrollMode;
+  weeklySalary: number;
+  earnedCommissions: number;
+  grossPayableCommissions: number;
+  payableCommissions: number;
+  adjustmentsCredit: number;
+  adjustmentsDebit: number;
+  adjustmentsNet: number;
+  netPayableCommissions: number;
+  currentAccruedCommissions: number;
+  pendingYardCommissions: number;
+  automaticPenalties: number;
+  manualFaults: number;
+  totalPenalties: number;
+  previousCarryoverDebt: number;
+  grossDeduction: number;
+  appliedDeduction: number;
+  netCommissions: number;
+  nextCarryoverDebt: number;
+  netPayout: number;
+  supervisorPaidDeliveryCommissions: number;
+  baseSalaryProtected: boolean;
+}
+
+const nonNegativeMoney = (value: number | null | undefined): number =>
+  Math.max(0, roundMoney(Number(value || 0)));
+
+/**
+ * Fórmula única de nómina (oficial y adelanto):
+ * 1. comisiones disponibles = max(0, comisiones pagables + créditos - débitos)
+ * 2. deducciones totales = automáticas + faltas manuales + arrastre anterior (+ déficit de ajustes)
+ * 3. aplicado = min(comisiones disponibles, deducciones totales)
+ * 4. comisiones netas = comisiones disponibles - aplicado
+ * 5. arrastre siguiente = deducciones totales - aplicado
+ * 6. pago neto = salario base + comisiones netas (el salario base nunca se descuenta)
+ */
+export function buildPayrollSettlement(input: PayrollSettlementInput = {}): PayrollSettlementBreakdown {
+  const mode: PayrollMode = input.mode === 'advance' ? 'advance' : 'official';
+  const baseSalary = nonNegativeMoney(input.weeklySalary);
+  const payableCommissions = nonNegativeMoney(input.payableCommissions);
+  const currentAccrued = nonNegativeMoney(input.currentAccruedCommissions);
+  const pendingYard = nonNegativeMoney(input.pendingYardCommissions);
+  const automaticPenalties = nonNegativeMoney(input.automaticPenalties);
+  const manualFaults = nonNegativeMoney(input.manualFaults);
+  const previousCarryover = nonNegativeMoney(input.priorCarryover);
+  const supervisorPaidDelivery = nonNegativeMoney(input.supervisorPaidDeliveryCommissions);
+
+  const activeAdjustments = (input.adjustments || []).filter((adjustment) => adjustment.status !== 'void');
+  const adjustmentsCredit = roundMoney(activeAdjustments
+    .filter((adjustment) => adjustment.direction === 'credit')
+    .reduce((total, adjustment) => total + nonNegativeMoney(adjustment.amount), 0));
+  const adjustmentsDebit = roundMoney(activeAdjustments
+    .filter((adjustment) => adjustment.direction === 'debit')
+    .reduce((total, adjustment) => total + nonNegativeMoney(adjustment.amount), 0));
+  const adjustmentsNet = roundMoney(adjustmentsCredit - adjustmentsDebit);
+
+  const rawNetPayable = roundMoney(payableCommissions + adjustmentsNet);
+  const netPayableCommissions = Math.max(0, rawNetPayable);
+  const adjustmentDeficit = roundMoney(Math.max(0, -rawNetPayable));
+
+  const totalDeductions = roundMoney(automaticPenalties + manualFaults + previousCarryover + adjustmentDeficit);
+  const appliedDeduction = roundMoney(Math.min(netPayableCommissions, totalDeductions));
+  const netCommissions = roundMoney(netPayableCommissions - appliedDeduction);
+  const nextCarryoverDebt = roundMoney(totalDeductions - appliedDeduction);
+  const netPayout = roundMoney(baseSalary + netCommissions);
+
+  return {
+    mode,
+    weeklySalary: baseSalary,
+    earnedCommissions: payableCommissions,
+    grossPayableCommissions: payableCommissions,
+    payableCommissions,
+    adjustmentsCredit,
+    adjustmentsDebit,
+    adjustmentsNet,
+    netPayableCommissions,
+    currentAccruedCommissions: currentAccrued,
+    pendingYardCommissions: pendingYard,
+    automaticPenalties,
+    manualFaults,
+    totalPenalties: roundMoney(automaticPenalties + manualFaults),
+    previousCarryoverDebt: previousCarryover,
+    grossDeduction: totalDeductions,
+    appliedDeduction,
+    netCommissions,
+    nextCarryoverDebt,
+    netPayout,
+    supervisorPaidDeliveryCommissions: supervisorPaidDelivery,
+    baseSalaryProtected: true,
+  };
+}
+
 export function formatLempiras(amount: number): string {
   const value = Number.isFinite(amount) ? roundMoney(amount) : 0;
   const formatted = new Intl.NumberFormat('en-US', {

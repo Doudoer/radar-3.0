@@ -172,6 +172,76 @@ describe('sincronización de penalizaciones', () => {
     );
   });
 
+
+  it('factura solo el delta incremental, congela salario y no regenera obligaciones anuladas', async () => {
+    const existing = [
+      { id: 300, order_id: 901, reference_key: 'post_3', units: 0, period_end: '2026-11-15 00:00:00', status: 'void', weekly_salary: 100, weekly_salary_snapshot: 100, accrued_units_total: 0, billed_units_total: 0 },
+      { id: 301, order_id: 901, reference_key: 'post_7', units: 20, period_end: '2026-11-15 00:00:00', status: 'liquidated', weekly_salary: 100, weekly_salary_snapshot: 100, accrued_units_total: 20, billed_units_total: 20 },
+    ];
+    const pool = createPool((sql, params) => {
+      if (sql.includes('FROM order_penalties') && sql.includes('weekly_salary_snapshot')) return existing;
+      if (sql.includes('pbx_call_logs')) return [];
+      if (sql.includes('pbx_extension')) return [];
+      return queryFor(handlers, sql);
+    });
+
+    await syncPenalties(pool.pool, NOW);
+
+    const inserts = pool.execute.mock.calls
+      .map(call => call[1] as unknown[])
+      .filter(args => Array.isArray(args) && args.length === 12);
+    expect(inserts.some(args => args[0] === 901 && args[3] === 'post_3')).toBe(false);
+    const post7 = inserts.find(args => args[3] === 'post_7');
+    expect(post7?.slice(4, 9)).toEqual([4, 0.8333, 3.33, 100, 3.33]);
+
+    const ledger = pool.execute.mock.calls.find(call =>
+      String(call[0]).includes('SET weekly_salary_snapshot = COALESCE(weekly_salary_snapshot, ?)')
+      && Array.isArray(call[1]) && call[1][4] === 'post_7');
+    expect(ledger?.[1]).toEqual([
+      100, 24, 24, 901, 'post_7', '2026-11-22 00:00:00',
+    ]);
+  });
+
+  it('solo penaliza llamadas missed a quienes timbraron y aplica rechazo una vez por asesor', async () => {
+    const pbxHandlers: Array<[RegExp, Record<string, unknown>[]]> = [
+      [/FROM pbx_call_logs/, [
+        { id: 55, caller_number: '99998888', caller_name: null, direction: 'inbound', destination: '201', queue_name: null, answered_by_ext: null, rejected_by_exts: null, status: 'missed', started_at: '2026-11-20T17:00:00Z' },
+        { id: 56, caller_number: '99998889', caller_name: null, direction: 'inbound', destination: null, queue_name: null, answered_by_ext: null, rejected_by_exts: null, status: 'missed', started_at: '2026-11-20T17:10:00Z' },
+        { id: 57, caller_number: '99998890', caller_name: null, direction: 'inbound', destination: null, queue_name: null, answered_by_ext: null, rejected_by_exts: '201,501', status: 'missed', started_at: '2026-11-20T17:20:00Z' },
+        { id: 58, caller_number: '99998891', caller_name: null, direction: 'inbound', destination: '202', queue_name: null, answered_by_ext: null, rejected_by_exts: '202,202', status: 'ended', started_at: '2026-11-20T17:30:00Z' },
+        { id: 59, caller_number: '99998892', caller_name: null, direction: 'inbound', destination: '201', queue_name: null, answered_by_ext: null, rejected_by_exts: null, status: 'missed', started_at: '2026-11-20T01:00:00Z' },
+      ]],
+      [/pbx_extension/, [
+        { id: 7, name: 'Ana', pbx_extension: '201', pbx_extensions: null, role: 'asesor' },
+        { id: 8, name: 'Beto', pbx_extension: '202', pbx_extensions: null, role: 'asesor' },
+        { id: 9, name: 'Carla', pbx_extension: '501', pbx_extensions: null, role: 'admin' },
+      ]],
+      [/FROM users WHERE deleted_at IS NULL/, [
+        { id: 7, name: 'Ana', weekly_salary: 120 },
+        { id: 8, name: 'Beto', weekly_salary: 75 },
+      ]],
+      [/FROM app_settings/, SETTINGS_ON],
+      [/FROM followup_evidence/, []],
+      [/./, []],
+    ];
+    const pool = createPool(sql => queryFor(pbxHandlers, sql));
+
+    await syncPenalties(pool.pool, NOW);
+
+    const inserts = pool.execute.mock.calls
+      .map(call => call[1] as unknown[])
+      .filter(args => Array.isArray(args) && args.length === 12);
+    const keys = inserts.map(args => args[3]);
+    expect(keys).toEqual(expect.arrayContaining([
+      'call_miss-55-7',
+      'call_rej-58-202',
+    ]));
+    expect(keys).not.toContain('call_miss-55-8');
+    expect(keys).not.toContain('call_miss-57-9');
+    expect(keys.filter(key => key === 'call_rej-58-202')).toHaveLength(1);
+    expect(keys.some(key => String(key).includes('56') || String(key).includes('59'))).toBe(false);
+  });
+
   it('limita la sincronización automática por intervalo', async () => {
     const pool = createPool(sql => queryFor(handlers, sql));
     await syncPenaltiesThrottled(pool.pool, NOW, 60_000);

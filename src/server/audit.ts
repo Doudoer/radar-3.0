@@ -1,4 +1,4 @@
-import { Pool, RowDataPacket } from 'mysql2/promise';
+import { Pool, PoolConnection, RowDataPacket } from 'mysql2/promise';
 
 export type AuditAction =
   | 'LOGIN_SUCCESS'
@@ -77,7 +77,7 @@ export const ensureAuditTable = async (pool: Pool): Promise<void> => {
 };
 
 export const recordAuditLog = async (
-  pool: Pool,
+  pool: Pool | PoolConnection,
   input: CreateAuditLogInput
 ): Promise<void> => {
   try {

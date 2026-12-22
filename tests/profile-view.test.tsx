@@ -67,7 +67,7 @@ describe('weekly liquidation', () => {
         canManage
       />
     );
-    expect(html).toContain('Esta semana');
+    expect(html).toContain('Liquidación semanal');
     expect(html).toContain('9 – 15 nov 2026');
     expect(html).toContain('$ 3,275.00');
     expect(html).toContain('−$ 225.00');
@@ -236,7 +236,10 @@ describe('fault and appeal dialogs', () => {
     );
     expect(html).toContain('Apelar falta');
     expect(html).toContain('Retardo');
-    expect(html).toContain('Explica por qué esta falta no corresponde');
+    expect(html).toContain('Describe lo que pasó con el mayor detalle posible.');
+    expect(html).toContain('Causa o motivo');
+    expect(html).toContain('Evidencias (opcional, un enlace por línea, máximo 5)');
+    expect(html).toContain('pausa cautelar');
     expect(html).toContain('Enviar apelación');
     expect(html).toContain('maxLength="500"');
   });
@@ -271,7 +274,7 @@ describe('fault and appeal dialogs', () => {
     );
     expect(html).toContain('Resolver apelación');
     expect(html).toContain('Avisé con anticipación.');
-    expect(html).toContain('Respuesta (opcional)');
+    expect(html).toContain('Nota de resolución (obligatoria al aceptar)');
     expect(html).toContain('Rechazar apelación');
     expect(html).toContain('Aceptar y anular falta');
   });

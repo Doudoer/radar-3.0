@@ -2,10 +2,98 @@ import type { Order } from '../types';
 import type { FinanceMovement } from './finance';
 import { isInFinancePeriod } from './finance';
 import { parseOrderDate } from './orderAnalytics';
+import {
+  buildPayrollSettlement,
+  type PayrollAdjustmentInput,
+  type PayrollMode,
+  type PayrollSettlementBreakdown,
+} from './payroll';
 
 export const DOWNPAYMENT_COMMISSION_AMOUNT = 5.0;
 export const DELIVERY_CLOSED_COMMISSION_AMOUNT = 2.0;
 export const YARD_VERIFICATION_HOURS = 12;
+
+export const CANCELLATION_DISCOUNT_AMOUNT = 5.0;
+export const CANCELLATION_WINDOW_DAYS = 10;
+export const CANCELLATION_ANCHOR_DEFAULT: CancellationAnchor = 'sale';
+
+export type CancellationAnchor = 'sale' | 'downpayment_verified' | 'scheduled_delivery';
+
+export interface CancellationRuleConfig {
+  enabled: boolean;
+  windowDays: number;
+  discountAmount: number;
+  anchor: CancellationAnchor;
+  effectiveFrom: string | null;
+}
+
+export const DEFAULT_CANCELLATION_RULE: CancellationRuleConfig = {
+  enabled: true,
+  windowDays: CANCELLATION_WINDOW_DAYS,
+  discountAmount: CANCELLATION_DISCOUNT_AMOUNT,
+  anchor: CANCELLATION_ANCHOR_DEFAULT,
+  effectiveFrom: null,
+};
+
+const HONDURAS_OFFSET_MS = -6 * 60 * 60 * 1000;
+
+const calendarDayNumber = (value: Date): number => {
+  const shifted = new Date(value.getTime() + HONDURAS_OFFSET_MS);
+  return Math.floor(Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate()) / 86_400_000);
+};
+
+const parseDateOrNull = (value?: string | Date | null): Date | null => {
+  if (!value) return null;
+  const parsed = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+};
+
+export interface CancellationEvaluationInput {
+  cancelledAt: Date | string;
+  anchorAt?: Date | string | null;
+  deliveredAt?: Date | string | null;
+  isYardSale?: boolean;
+  config?: Partial<CancellationRuleConfig>;
+}
+
+export interface CancellationEvaluation {
+  applies: boolean;
+  amount: number;
+  daysSinceAnchor: number | null;
+  reason: 'applies' | 'disabled' | 'yard_excluded' | 'already_delivered' | 'missing_anchor' | 'before_effective_from' | 'outside_window';
+}
+
+/**
+ * Regla D1/D8: si una orden se cancela antes de la entrega dentro de los 10 días
+ * calendario desde la venta (o verificación de abono, configurable), se descuenta $5.
+ * Es prospectiva: solo aplica a cancelaciones desde `effectiveFrom` si está configurado.
+ */
+export function evaluateCancellationDiscount(input: CancellationEvaluationInput): CancellationEvaluation {
+  const config: CancellationRuleConfig = { ...DEFAULT_CANCELLATION_RULE, ...(input.config || {}) };
+  const cancelled = parseDateOrNull(input.cancelledAt);
+  const base = {
+    applies: false,
+    amount: 0,
+    daysSinceAnchor: null as number | null,
+  };
+  if (!config.enabled) return { ...base, reason: 'disabled' };
+  if (input.isYardSale) return { ...base, reason: 'yard_excluded' };
+  if (parseDateOrNull(input.deliveredAt)) return { ...base, reason: 'already_delivered' };
+  if (!cancelled) return { ...base, reason: 'missing_anchor' };
+  const effectiveFrom = parseDateOrNull(config.effectiveFrom);
+  if (effectiveFrom && cancelled.getTime() < effectiveFrom.getTime()) {
+    return { ...base, reason: 'before_effective_from' };
+  }
+  const anchor = parseDateOrNull(input.anchorAt);
+  if (!anchor) return { ...base, reason: 'missing_anchor' };
+  const daysSinceAnchor = calendarDayNumber(cancelled) - calendarDayNumber(anchor);
+  if (daysSinceAnchor < 0 || daysSinceAnchor > Math.max(0, Math.floor(config.windowDays))) {
+    return { ...base, daysSinceAnchor, reason: 'outside_window' };
+  }
+  const amount = Math.max(0, Math.round((Number(config.discountAmount) || 0) * 100) / 100);
+  if (amount <= 0) return { ...base, daysSinceAnchor, reason: 'disabled' };
+  return { applies: true, amount, daysSinceAnchor, reason: 'applies' };
+}
 
 /**
  * Fecha oficial de inicio del programa de comisiones (Semana del lunes 23 de noviembre de 2026).
@@ -306,30 +394,20 @@ export interface EmployeeCommissionsSummary {
   items: EmployeeCommissionItem[];
 }
 
-export interface EmployeeSettlementSummary {
-  weeklySalary: number; // Salario base (intocable)
-  earnedCommissions: number; // Comisiones pagables esta semana (alias retro-compatible de payableCommissions)
-  payableCommissions: number; // Comisiones pagables esta semana (de la semana previa W-1 a semana vencida)
-  currentAccruedCommissions: number; // Comisiones acumuladas esta semana W (a pagar la próxima semana W+1)
-  pendingYardCommissions: number; // Comisiones en ventana de 12h de yarda
-  totalPenalties: number; // Penalizaciones activas de la semana
-  previousCarryoverDebt: number; // Deuda diferida de semanas anteriores
-  grossDeduction: number; // Total a descontar (penalizaciones + arrastre)
-  appliedDeduction: number; // Descuento efectivamente aplicado a las comisiones pagables
-  netCommissions: number; // Comisiones netas a pagar esta semana
-  nextCarryoverDebt: number; // Déficit no cubierto que se acumula para el siguiente sábado
-  netPayout: number; // Pago total neto: Sueldo Base + Comisiones Netas pagables
-  baseSalaryProtected: boolean;
+export type EmployeeSettlementSummary = PayrollSettlementBreakdown;
+
+export interface SettleEmployeeOptions {
+  mode?: PayrollMode;
+  manualFaults?: number;
+  adjustments?: PayrollAdjustmentInput[];
+  pendingYardCommissions?: number;
+  supervisorPaidDeliveryCommissions?: number;
 }
 
 /**
- * Realiza la liquidación semanal del empleado garantizando que el salario base sea 100% intocable.
- * Las comisiones se pagan a semana vencida:
- * - payableCommissions: Comisiones ganadas en la semana previa (W-1).
- * - currentAccruedCommissions: Comisiones ganadas en la semana actual (W), acumuladas para pagarse en W+1.
- * Las penalizaciones se descuentan única y exclusivamente de las comisiones pagables.
- * Si las penalizaciones superan a las comisiones disponibles al sábado 6:00 PM, el déficit no
- * se cobra del salario base y se acumula (carry-over) para el próximo corte.
+ * Liquidación semanal con salario base 100% protegido.
+ * Delega en buildPayrollSettlement para que nómina oficial, adelanto y perfil
+ * compartan exactamente la misma fórmula de comisiones, amonestaciones y arrastre.
  */
 export function settleEmployeeCompensation(
   weeklySalary: number | null | undefined,
@@ -337,35 +415,21 @@ export function settleEmployeeCompensation(
   penaltiesAmount: number | null | undefined,
   previousCarryover = 0,
   currentAccruedCommissions = 0,
+  options: SettleEmployeeOptions = {},
 ): EmployeeSettlementSummary {
-  const baseSalary = Math.max(0, roundMoney(Number(weeklySalary || 0)));
-  const payable = Math.max(0, roundMoney(Number(payableCommissions || 0)));
-  const currentAccrued = Math.max(0, roundMoney(Number(currentAccruedCommissions || 0)));
-  const currentPenalties = Math.max(0, roundMoney(Number(penaltiesAmount || 0)));
-  const prevDebt = Math.max(0, roundMoney(Number(previousCarryover || 0)));
-  const totalDeductions = roundMoney(currentPenalties + prevDebt);
-
-  // REGLA FUNDAMENTAL: Las deducciones solo se absorben hasta el tope de comisiones pagables.
-  const appliedDeduction = roundMoney(Math.min(payable, totalDeductions));
-  const netCommissions = roundMoney(payable - appliedDeduction);
-  const nextCarryoverDebt = roundMoney(totalDeductions - appliedDeduction);
-
-  // El salario base NUNCA es tocado por penalizaciones:
-  const netPayout = roundMoney(baseSalary + netCommissions);
-
-  return {
-    weeklySalary: baseSalary,
-    earnedCommissions: payable,
-    payableCommissions: payable,
-    currentAccruedCommissions: currentAccrued,
-    pendingYardCommissions: 0,
-    totalPenalties: currentPenalties,
-    previousCarryoverDebt: prevDebt,
-    grossDeduction: totalDeductions,
-    appliedDeduction,
-    netCommissions,
-    nextCarryoverDebt,
-    netPayout,
-    baseSalaryProtected: true,
-  };
+  return buildPayrollSettlement({
+    mode: options.mode,
+    weeklySalary,
+    payableCommissions,
+    currentAccruedCommissions,
+    pendingYardCommissions: options.pendingYardCommissions,
+    automaticPenalties: penaltiesAmount,
+    manualFaults: options.manualFaults,
+    priorCarryover: previousCarryover,
+    adjustments: options.adjustments,
+    supervisorPaidDeliveryCommissions: options.supervisorPaidDeliveryCommissions,
+  });
 }
+
+export { buildPayrollSettlement };
+export type { PayrollAdjustmentInput, PayrollMode, PayrollSettlementBreakdown };
