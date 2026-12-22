@@ -1,4 +1,6 @@
+import zlib from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Pool } from 'mysql2/promise';
 
 const mocks = vi.hoisted(() => ({
   query: vi.fn(),
@@ -24,8 +26,8 @@ vi.mock('node:fs', () => ({
 }));
 
 import {
-  acquireBackupLock, createDatabaseBackup, isBackupLocked, releaseBackupLock,
-  restoreDatabaseBackup, saveBackupSnapshot,
+  acquireBackupLock, buildR2DatabaseBackupKey, createDatabaseBackup, isBackupLocked, releaseBackupLock,
+  restoreDatabaseBackup, saveBackupSnapshot, uploadDatabaseBackupToR2,
   ensureBackupFileOnDisk, listBackups,
 } from '../src/server/backup';
 import { WasenderClient } from '../src/integrations/wasender/client';
@@ -157,6 +159,126 @@ describe('Actual backup exporter', () => {
     await expect(saveBackupSnapshot({ tag: 'pre_restore' })).rejects.toThrow('ya se encuentra');
     expect(mocks.getConnection).not.toHaveBeenCalled();
     expect(isBackupLocked()).toBe(true);
+  });
+});
+
+describe('Cloudflare R2 database backups', () => {
+  const r2Config = {
+    enabled: true,
+    endpoint: 'https://2f6e57190fcc2d34a6452b29dc2d08.r2.cloudflarestorage.com',
+    bucket: 'archivos-rsy',
+    accessKeyId: 'r2_test_access_key_001',
+    secretAccessKey: 'r2_test_secret_value_not_real',
+    prefix: '',
+    source: 'db' as const,
+  };
+
+  it('builds safe db-backups keys with optional prefix', () => {
+    expect(buildR2DatabaseBackupKey('backup_2026-12-22.sql')).toBe('db-backups/backup_2026-12-22.sql.gz');
+    expect(buildR2DatabaseBackupKey('backup_2026-12-22.sql.gz', '/prod/2026/')).toBe('prod/2026/db-backups/backup_2026-12-22.sql.gz');
+    expect(buildR2DatabaseBackupKey('../outside.sql', '..')).toBe('db-backups/outside.sql.gz');
+    expect(() => buildR2DatabaseBackupKey('not-a-backup.txt')).toThrow('Nombre de respaldo inválido');
+  });
+
+  it('uploads the compressed snapshot to R2 under db-backups and never exposes credentials', async () => {
+    mocks.getConnection.mockResolvedValue(makeConnection());
+    mocks.writeFile.mockResolvedValue(undefined);
+    mocks.link.mockResolvedValue(undefined);
+    mocks.readdir.mockResolvedValue([]);
+    mocks.query.mockImplementation(async (sql: string) => {
+      if (sql.includes('FROM app_settings')) {
+        return [[
+          { setting_key: 'r2.enabled', setting_value: '1' },
+          { setting_key: 'r2.endpoint', setting_value: r2Config.endpoint },
+          { setting_key: 'r2.bucket', setting_value: r2Config.bucket },
+          { setting_key: 'r2.access_key_id', setting_value: r2Config.accessKeyId },
+          { setting_key: 'r2.secret_access_key', setting_value: r2Config.secretAccessKey },
+          { setting_key: 'r2.prefix', setting_value: 'produccion' },
+        ], []];
+      }
+      return [[], []];
+    });
+
+    const uploads: Array<{ url: string; authorization: string; contentType: string; body: Buffer }> = [];
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const headers = (init?.headers || {}) as Record<string, string>;
+      uploads.push({
+        url: String(input),
+        authorization: headers.Authorization || '',
+        contentType: headers['Content-Type'] || '',
+        body: Buffer.from(init?.body as Uint8Array),
+      });
+      return new Response(null, { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await saveBackupSnapshot({ tag: 'cron_daily' });
+    expect(result.r2Upload).toEqual({
+      status: 'uploaded',
+      bucket: 'archivos-rsy',
+      key: expect.stringMatching(/^produccion\/db-backups\/backup_.*_cron_daily\.sql\.gz$/),
+      sizeBytes: expect.any(Number),
+    });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(uploads[0].url).toBe(
+      `https://2f6e57190fcc2d34a6452b29dc2d08.r2.cloudflarestorage.com/archivos-rsy/${result.r2Upload.key}`,
+    );
+    expect(uploads[0].contentType).toBe('application/gzip');
+    expect(uploads[0].authorization).toContain('AWS4-HMAC-SHA256');
+    expect(zlib.gunzipSync(uploads[0].body).toString('utf8')).toContain('CREATE TABLE `orders`');
+    expect(JSON.stringify(result)).not.toContain(r2Config.secretAccessKey);
+    expect(JSON.stringify(result)).not.toContain(r2Config.accessKeyId);
+  });
+
+  it('returns skipped without network calls when R2 is disabled or incomplete', async () => {
+    const fetchMock = vi.fn();
+    const disabled = await uploadDatabaseBackupToR2({} as Pool, 'backup_x.sql', Buffer.from('gz'), {
+      configOverride: { ...r2Config, enabled: false },
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+    expect(disabled).toEqual({ status: 'skipped', reason: 'disabled' });
+
+    const incomplete = await uploadDatabaseBackupToR2({} as Pool, 'backup_x.sql', Buffer.from('gz'), {
+      configOverride: { ...r2Config, endpoint: '' },
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+    expect(incomplete).toEqual({ status: 'skipped', reason: 'incomplete' });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('retries transient R2 errors and returns failed status without throwing after exhausting attempts', async () => {
+    let calls = 0;
+    const flakyFetch = vi.fn(async () => {
+      calls += 1;
+      return calls === 1
+        ? new Response('temporary', { status: 503 })
+        : new Response(null, { status: 200 });
+    });
+    const recovered = await uploadDatabaseBackupToR2({} as Pool, 'backup_transient.sql', Buffer.from('gz'), {
+      configOverride: r2Config,
+      fetchImpl: flakyFetch as unknown as typeof fetch,
+      maxAttempts: 3,
+      retryDelayMs: 0,
+    });
+    expect(recovered.status).toBe('uploaded');
+    expect(flakyFetch).toHaveBeenCalledTimes(2);
+
+    const failingFetch = vi.fn(async () => new Response('denied by test', { status: 403 }));
+    const failed = await uploadDatabaseBackupToR2({} as Pool, 'backup_failed.sql', Buffer.from('gz'), {
+      configOverride: r2Config,
+      fetchImpl: failingFetch as unknown as typeof fetch,
+      maxAttempts: 3,
+      retryDelayMs: 0,
+    });
+    expect(failingFetch).toHaveBeenCalledTimes(3);
+    expect(failed).toMatchObject({
+      status: 'failed',
+      bucket: 'archivos-rsy',
+      key: 'db-backups/backup_failed.sql.gz',
+    });
+    expect(failed.error).toContain('HTTP 403');
+    expect(JSON.stringify(failed)).not.toContain(r2Config.secretAccessKey);
+    expect(JSON.stringify(failed)).not.toContain(r2Config.accessKeyId);
   });
 });
 

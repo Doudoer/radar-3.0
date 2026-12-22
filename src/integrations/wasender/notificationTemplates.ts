@@ -181,15 +181,38 @@ _"${data.callNotes || 'Registro de llamada sin observaciones adicionales'}"_
 👨‍💼 *Atendió:* ${attendant}`;
 }
 
+export interface RespaldoAutomaticoOffsiteStatus {
+  status: 'uploaded' | 'skipped' | 'failed';
+  bucket?: string;
+  key?: string;
+  error?: string;
+}
+
 export interface RespaldoAutomaticoTemplateData {
   downloadUrl: string;
+  offsiteCopy?: RespaldoAutomaticoOffsiteStatus;
 }
 
 export function formatRespaldoAutomaticoMessage(data: RespaldoAutomaticoTemplateData): string {
+  const offsiteLines: string[] = [];
+  if (data.offsiteCopy?.status === 'uploaded') {
+    const target = data.offsiteCopy.bucket && data.offsiteCopy.key
+      ? `${data.offsiteCopy.bucket}/${data.offsiteCopy.key}`
+      : data.offsiteCopy.key || 'Cloudflare R2';
+    offsiteLines.push(`*Copia externa en Cloudflare R2:* ${target}`);
+  } else if (data.offsiteCopy?.status === 'failed') {
+    offsiteLines.push(
+      `*Copia externa en Cloudflare R2:* no se pudo completar (${data.offsiteCopy.error || 'error de conexión'}). La copia local quedó disponible.`,
+    );
+  } else if (data.offsiteCopy?.status === 'skipped') {
+    offsiteLines.push('*Copia externa en Cloudflare R2:* omitida porque R2 no está activo o le faltan credenciales.');
+  }
+  const offsiteBlock = offsiteLines.length ? `\n${offsiteLines.join('\n')}\n` : '';
+
   return `*Respaldo Automático Diario*
 
 Se ha generado exitosamente la copia de seguridad de la base de datos.
-
+${offsiteBlock}
 Puedes descargar el archivo desde el siguiente enlace seguro (el enlace expira pronto y tiene un nombre encriptado):
 ${data.downloadUrl}
 

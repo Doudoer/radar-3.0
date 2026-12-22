@@ -198,6 +198,24 @@ describe('Wasender WhatsApp Notification Routing Rules', () => {
     expect(respaldo).toContain('*Respaldo Automático Diario*');
     expect(respaldo).toContain('https://radar-rsy.store/api/uploads/backups/backup_sample.sql.gz');
 
+    const respaldoConR2 = formatRespaldoAutomaticoMessage({
+      downloadUrl: 'https://radar-rsy.store/api/uploads/backups/backup_sample.sql.gz',
+      offsiteCopy: {
+        status: 'uploaded',
+        bucket: 'archivos-rsy',
+        key: 'db-backups/backup_sample.sql.gz',
+      },
+    });
+    expect(respaldoConR2).toContain('Cloudflare R2');
+    expect(respaldoConR2).toContain('archivos-rsy/db-backups/backup_sample.sql.gz');
+
+    const respaldoConFalloR2 = formatRespaldoAutomaticoMessage({
+      downloadUrl: 'https://radar-rsy.store/api/uploads/backups/backup_sample.sql.gz',
+      offsiteCopy: { status: 'failed', error: 'HTTP 503' },
+    });
+    expect(respaldoConFalloR2).toContain('no se pudo completar');
+    expect(respaldoConFalloR2).toContain('La copia local quedó disponible.');
+
     const lista = formatListaReclamosMessage({
       dateFormatted: '12/09/2026',
       claims: [

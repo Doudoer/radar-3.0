@@ -1808,6 +1808,7 @@ const server = createServer(async (request, response) => {
       const backupDownloadUrl = `${appBaseUrl}/api/uploads/backups/${result.filename}`;
       const backupMsg = formatRespaldoAutomaticoMessage({
         downloadUrl: backupDownloadUrl,
+        offsiteCopy: result.r2Upload,
       });
 
       void dispatchSystemNotification(pool, wasender, 'RESPALDO_AUTOMATICO', backupMsg).catch((err) => {
@@ -1820,7 +1821,12 @@ const server = createServer(async (request, response) => {
         action: 'BACKUP_CREATED',
         resourceType: 'system_backup',
         resourceId: result.filename,
-        details: { filename: result.filename, sizeBytes: result.sizeBytes, tag: payload.tag || 'manual' },
+        details: {
+          filename: result.filename,
+          sizeBytes: result.sizeBytes,
+          tag: payload.tag || 'manual',
+          r2Upload: result.r2Upload,
+        },
         ipAddress: request.socket.remoteAddress || 'unknown',
         userAgent: request.headers['user-agent'] || null,
       });
@@ -1830,6 +1836,7 @@ const server = createServer(async (request, response) => {
         message: 'Respaldo automático generado con éxito',
         filename: result.filename,
         sizeBytes: result.sizeBytes,
+        r2Upload: result.r2Upload,
       });
     }
 

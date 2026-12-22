@@ -4,6 +4,7 @@ import { runScheduledJob } from './scheduledJobs';
 import zlib from 'node:zlib';
 import { RowDataPacket, Pool } from 'mysql2/promise';
 import { pool } from './config';
+import { isR2Ready, putR2Object, readR2Settings, type R2StorageConfig } from './r2Storage';
 
 const escapeIdentifier = (value: string) => `\`${value.replace(/`/g, '``')}\``;
 
@@ -132,6 +133,93 @@ export const createDatabaseBackup = async (): Promise<string> => {
   }
 };
 
+export type BackupR2UploadStatus = 'uploaded' | 'skipped' | 'failed';
+
+export interface BackupR2UploadResult {
+  status: BackupR2UploadStatus;
+  bucket?: string;
+  key?: string;
+  sizeBytes?: number;
+  reason?: 'disabled' | 'incomplete';
+  error?: string;
+}
+
+export const buildR2DatabaseBackupKey = (filename: string, prefix?: string | null): string => {
+  const baseName = path.basename(String(filename || '').trim());
+  const normalizedName = /\.gz$/i.test(baseName) ? baseName : `${baseName}.gz`;
+  if (!/^[a-zA-Z0-9_.-]+\.sql\.gz$/i.test(normalizedName)) {
+    throw new Error('Nombre de respaldo inválido para Cloudflare R2');
+  }
+  const cleanPrefix = String(prefix || '')
+    .trim()
+    .replace(/^\/+|\/+$/g, '')
+    .split('/')
+    .map((segment) => segment.trim().replace(/[^a-zA-Z0-9._-]/g, '_'))
+    .filter((segment) => segment && segment !== '.' && segment !== '..')
+    .join('/');
+  return [cleanPrefix, 'db-backups', normalizedName].filter(Boolean).join('/');
+};
+
+const sanitizeR2UploadError = (error: unknown): string => {
+  const message = error instanceof Error ? error.message : String(error ?? 'Error desconocido');
+  return message.replace(/\s+/g, ' ').trim().slice(0, 240) || 'Error subiendo la copia a Cloudflare R2';
+};
+
+export const uploadDatabaseBackupToR2 = async (
+  poolInstance: Pool,
+  filename: string,
+  gzippedBuffer: Buffer,
+  options: {
+    configOverride?: R2StorageConfig;
+    fetchImpl?: typeof fetch;
+    maxAttempts?: number;
+    retryDelayMs?: number;
+  } = {},
+): Promise<BackupR2UploadResult> => {
+  let config = options.configOverride;
+  if (!config) {
+    try {
+      config = await readR2Settings(poolInstance);
+    } catch (error) {
+      return { status: 'failed', error: `No se pudo leer la configuración de Cloudflare R2: ${sanitizeR2UploadError(error)}` };
+    }
+  }
+  if (!isR2Ready(config)) {
+    return { status: 'skipped', reason: config.enabled ? 'incomplete' : 'disabled' };
+  }
+
+  let key: string;
+  try {
+    key = buildR2DatabaseBackupKey(filename, config.prefix);
+  } catch (error) {
+    return { status: 'failed', bucket: config.bucket, error: sanitizeR2UploadError(error) };
+  }
+
+  const attempts = Math.max(1, Math.min(5, Math.floor(options.maxAttempts ?? 3)));
+  const retryDelayMs = Math.max(0, options.retryDelayMs ?? 2000);
+  const fetchImpl = options.fetchImpl ?? fetch;
+  let lastError = '';
+
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      await putR2Object(config, key, gzippedBuffer, 'application/gzip', fetchImpl);
+      return {
+        status: 'uploaded',
+        bucket: config.bucket,
+        key,
+        sizeBytes: gzippedBuffer.length,
+      };
+    } catch (error) {
+      lastError = sanitizeR2UploadError(error);
+      if (attempt < attempts && retryDelayMs > 0) {
+        await new Promise<void>((resolve) => setTimeout(resolve, retryDelayMs));
+      }
+    }
+  }
+
+  return { status: 'failed', bucket: config.bucket, key, error: lastError };
+};
+
 let isBackupOperationInProgress = false;
 
 export const acquireBackupLock = (): boolean => {
@@ -228,7 +316,19 @@ export const saveBackupSnapshot = async (options: { tag?: string; customFilename
       // Ignore rotation error
     }
 
-    return { filename, path: primaryPath, sizeBytes };
+    let r2Upload: BackupR2UploadResult;
+    try {
+      r2Upload = await uploadDatabaseBackupToR2(pool, filename, gzippedBuffer);
+    } catch (error) {
+      r2Upload = { status: 'failed', error: sanitizeR2UploadError(error) };
+    }
+    if (r2Upload.status === 'uploaded') {
+      console.log(`[Backup] Copia externa subida a Cloudflare R2: ${r2Upload.bucket}/${r2Upload.key} (${r2Upload.sizeBytes} bytes)`);
+    } else if (r2Upload.status === 'failed') {
+      console.warn(`[Backup] No se pudo subir la copia externa a Cloudflare R2: ${r2Upload.error}`);
+    }
+
+    return { filename, path: primaryPath, sizeBytes, r2Upload };
   } finally {
     releaseBackupLock();
   }
@@ -810,6 +910,13 @@ export const startDailyBackupScheduler = (
         console.log(`[Daily Backup Scheduler] ⏰ Ejecutando respaldo automático diario (03:00 AM Eastern Time)...`);
         const result = await saveBackupSnapshot({ tag: 'cron_daily' });
         console.log(`[Daily Backup Scheduler] ✅ Respaldo generado: ${result.filename} (${result.sizeBytes} bytes)`);
+        if (result.r2Upload.status === 'uploaded') {
+          console.log(`[Daily Backup Scheduler] Copia externa en Cloudflare R2: ${result.r2Upload.bucket}/${result.r2Upload.key}`);
+        } else if (result.r2Upload.status === 'skipped') {
+          console.log('[Daily Backup Scheduler] Copia externa en Cloudflare R2 omitida: R2 no está activo o le faltan credenciales.');
+        } else {
+          console.warn(`[Daily Backup Scheduler] Copia externa en Cloudflare R2 falló: ${result.r2Upload.error}`);
+        }
 
         const appBaseUrl = (process.env.APP_URL || 'http://127.0.0.1:3000').replace(/\/+$/, '');
 
@@ -818,7 +925,10 @@ export const startDailyBackupScheduler = (
         try {
           const { formatRespaldoAutomaticoMessage } = await import('../integrations/wasender/notificationTemplates');
           const { dispatchSystemNotification } = await import('../integrations/wasender/notificationService');
-          const backupMsg = formatRespaldoAutomaticoMessage({ downloadUrl: backupDownloadUrl });
+          const backupMsg = formatRespaldoAutomaticoMessage({
+            downloadUrl: backupDownloadUrl,
+            offsiteCopy: result.r2Upload,
+          });
           const delivery = await dispatchSystemNotification(poolInstance, wasenderInstance, 'RESPALDO_AUTOMATICO', backupMsg);
           console.log(`[Daily Backup Scheduler] Notificación: ${delivery.dispatchedCount} entregas; ${delivery.skippedReason || 'procesada'}`);
         } catch (notifErr) {

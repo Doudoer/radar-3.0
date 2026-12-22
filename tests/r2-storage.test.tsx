@@ -174,6 +174,8 @@ describe('Cloudflare R2 Storage (archivos-rsy)', () => {
     const html = renderToStaticMarkup(<CloudflareR2SettingsCard />);
     expect(html).toContain('Almacenamiento en la Nube · Cloudflare R2');
     expect(html).toContain('archivos-rsy/ORD-2026-0092/comprobante.jpg');
+    expect(html).toContain('archivos-rsy/db-backups/');
+    expect(html).toContain('DB diaria');
     expect(html).toContain('Probar conexión R2');
     expect(html).toContain('Guardar y activar R2');
     expect(html).toContain('Paso 1: Sincronizar a R2');

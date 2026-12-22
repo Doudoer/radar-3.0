@@ -329,6 +329,9 @@ export const CloudflareR2SettingsCard: React.FC = () => {
   const previewPath = cleanPrefix
     ? `${cleanBucket}/${cleanPrefix}/ORD-2026-0092/comprobante.jpg`
     : `${cleanBucket}/ORD-2026-0092/comprobante.jpg`;
+  const backupPath = cleanPrefix
+    ? `${cleanBucket}/${cleanPrefix}/db-backups/`
+    : `${cleanBucket}/db-backups/`;
 
   const isRunning = job?.status === 'running';
   const progressPct = job && job.totalCount > 0
@@ -436,6 +439,8 @@ export const CloudflareR2SettingsCard: React.FC = () => {
             <strong>Subida automática a R2 ACTIVA:</strong> toda imagen nueva se guarda al instante en{' '}
             <span className="font-mono text-emerald-300">{cleanBucket}/&lt;ORD-...&gt;/</span> (y Yard en{' '}
             <span className="font-mono text-emerald-300">/yard/</span>) con auto-sincronización de respaldo cada 2 min.
+            {' '}El respaldo diario de la base de datos (.sql.gz) también se copia a{' '}
+            <span className="font-mono text-emerald-300">{backupPath}</span>.
           </span>
         </div>
       )}
@@ -487,6 +492,9 @@ export const CloudflareR2SettingsCard: React.FC = () => {
           </p>
           <p className="mt-0.5 text-[10px] font-mono text-amber-300/90 break-all">
             Yard: {cleanPrefix ? `${cleanBucket}/${cleanPrefix}/ORD-2026-0092/yard/motor.jpg` : `${cleanBucket}/ORD-2026-0092/yard/motor.jpg`}
+          </p>
+          <p className="mt-0.5 text-[10px] font-mono text-cyan-300/90 break-all">
+            DB diaria: {backupPath}
           </p>
         </div>
       </div>

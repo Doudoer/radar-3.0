@@ -19,13 +19,23 @@ const main = async () => {
     console.log(`📁 Archivo: ${result.filename}`);
     console.log(`💾 Tamaño: ${sizeMb} MB (${result.sizeBytes} bytes)`);
     console.log(`📍 Ruta: ${result.path}`);
+    if (result.r2Upload.status === 'uploaded') {
+      console.log(`☁️ Copia externa en Cloudflare R2: ${result.r2Upload.bucket}/${result.r2Upload.key}`);
+    } else if (result.r2Upload.status === 'failed') {
+      console.warn(`⚠️ No se pudo copiar a Cloudflare R2: ${result.r2Upload.error}`);
+    } else {
+      console.log('☁️ Copia externa en Cloudflare R2 omitida (R2 no está activo o le faltan credenciales).');
+    }
 
     // Dispatch WhatsApp Notification to Super Admin
     const appUrl = (process.env.APP_URL && !process.env.APP_URL.includes('radar-rsy.site') && !process.env.APP_URL.includes('localhost'))
       ? process.env.APP_URL.replace(/\/+$/, '')
       : 'https://radar-rsy.store';
     const downloadUrl = `${appUrl}/api/uploads/backups/${result.filename}`;
-    const notificationMessage = formatRespaldoAutomaticoMessage({ downloadUrl });
+    const notificationMessage = formatRespaldoAutomaticoMessage({
+      downloadUrl,
+      offsiteCopy: result.r2Upload,
+    });
 
     try {
       await dispatchSystemNotification(pool, wasender, 'RESPALDO_AUTOMATICO', notificationMessage);

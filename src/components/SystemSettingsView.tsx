@@ -1004,8 +1004,24 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
         }
         throw new Error(data.message || 'No se pudo generar el punto de respaldo');
       }
-      setBackupMessage({ type: 'success', text: `Punto de respaldo "${data.filename}" generado exitosamente.` });
+      const r2Upload = data.r2Upload as {
+        status?: 'uploaded' | 'skipped' | 'failed';
+        bucket?: string;
+        key?: string;
+        error?: string;
+      } | undefined;
+      let successText = `Punto de respaldo "${data.filename}" generado exitosamente.`;
+      let messageType: 'success' | 'error' = 'success';
+      if (r2Upload?.status === 'uploaded') {
+        successText = `Punto de respaldo "${data.filename}" generado y copiado a Cloudflare R2 (${r2Upload.bucket || 'R2'}/${r2Upload.key || 'db-backups'}).`;
+      } else if (r2Upload?.status === 'failed') {
+        messageType = 'error';
+        successText = `Punto de respaldo "${data.filename}" generado localmente, pero no se pudo copiar a Cloudflare R2: ${r2Upload.error || 'error de conexión'}.`;
+      } else if (r2Upload?.status === 'skipped') {
+        successText = `Punto de respaldo "${data.filename}" generado en el servidor. La copia a Cloudflare R2 se omitió porque R2 no está activo o le faltan credenciales.`;
+      }
       await fetchBackups();
+      setBackupMessage({ type: messageType, text: successText });
     } catch (error) {
       setBackupMessage({ type: 'error', text: error instanceof Error ? error.message : 'Error al generar respaldo' });
     } finally {
@@ -2366,7 +2382,7 @@ MAINTENANCE_SECRET=&lt;SECRETO&gt; HOST=172.18.0.1 PORT=9898 python3 scripts/vps
                 </h2>
               </div>
               <p className="mt-1 text-xs text-slate-400">
-                Módulo exclusivo para <strong>Super Administradores</strong>. Permite crear puntos de restauración, descargar copias SQL y aplicar rollbacks instantáneos ante pérdidas de datos.
+                Módulo exclusivo para <strong>Super Administradores</strong>. Permite crear puntos de restauración, descargar copias SQL y aplicar rollbacks instantáneos ante pérdidas de datos. El respaldo automático diario (03:00, hora del este) se guarda en el servidor y también se copia a Cloudflare R2 en la carpeta <code className="text-cyan-300">db-backups/</code> cuando R2 está activo.
               </p>
             </div>
 
