@@ -611,7 +611,8 @@ function writeHistoricoSheet_(sheet, data) {
     ]);
     const range = sheet.getRange(row, 1, weekRows.length, 7);
     range.setValues(weekRows);
-    range.setNumberFormat('#,##0.00');
+    sheet.getRange(row, 2, weekRows.length, 2).setNumberFormat('yyyy-mm-dd');
+    sheet.getRange(row, 4, weekRows.length, 3).setNumberFormat('#,##0.00');
     sheet.getRange(row, 7, weekRows.length, 1).setNumberFormat('0');
     row += weekRows.length;
   }
@@ -756,7 +757,8 @@ function writeEmployeeHistory_(sheet, employee) {
   if (rows.length > 0) {
     const range = sheet.getRange(HISTORY_START_ROW, 1, rows.length, headers.length);
     range.setValues(rows);
-    range.setNumberFormat('#,##0.00');
+    sheet.getRange(HISTORY_START_ROW, 2, rows.length, 2).setNumberFormat('yyyy-mm-dd');
+    sheet.getRange(HISTORY_START_ROW, 4, rows.length, 8).setNumberFormat('#,##0.00');
     range.setBackground(COLORS.white);
   }
 }
