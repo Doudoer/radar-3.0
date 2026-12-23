@@ -15,7 +15,7 @@ import {
   type FaultItem,
   type PenaltySnapshot,
 } from '../src/components/UserProfileView';
-import type { WeekPayroll } from '../src/utils/payroll';
+import { buildPayrollSettlement, type WeekPayroll } from '../src/utils/payroll';
 import type { WorkflowTask } from '../src/utils/orderWorkflow';
 
 const week = (overrides: Partial<WeekPayroll> = {}): WeekPayroll => ({
@@ -74,6 +74,30 @@ describe('weekly liquidation', () => {
     expect(html).toContain('15 pts');
     expect(html).not.toContain('Semanas anteriores');
     expect(html).not.toContain('En curso');
+  });
+
+  it('shows the final USDT payout after exchange fee, advances and pending credits', () => {
+    const settlement = buildPayrollSettlement({
+      weeklySalary: 120,
+      payableCommissions: 30,
+      advances: 10,
+    });
+    const html = renderToStaticMarkup(
+      <WeekLiquidation
+        week={week({ net: 150 })}
+        tone={TONES.office}
+        hasSalary
+        canManage
+        settlement={settlement}
+      />
+    );
+    expect(html).toContain('$ 132.50');
+    expect(html).toContain('Total ganado antes de comisión: $ 150.00');
+    expect(html).toContain('Comisión de cambio (5%)');
+    expect(html).toContain('−$ 7.50');
+    expect(html).toContain('Adelantos / pagos');
+    expect(html).toContain('−$ 10.00');
+    expect(html).toContain('Pago final USDT');
   });
 
   it('shows a single projected net after subtracting penalties, not two competing totals', () => {

@@ -11,7 +11,15 @@ import {
 } from '../utils/penalties';
 import { ACK_NOTIFICATION_CUTOFF, POST_DELIVERY_FOLLOWUP_CUTOFF } from '../utils/orderWorkflow';
 import { isYardEmployee, settleEmployeeCompensation, type EmployeeCommissionsSummary, type EmployeeSettlementSummary } from '../utils/commissions';
-import type { PayrollAdjustmentInput } from '../utils/payroll';
+import {
+  DEFAULT_EXCHANGE_FEE_RATE,
+  roundMoney,
+  type PayrollAdjustmentInput,
+} from '../utils/payroll';
+import {
+  consumeManualEntriesForSettlement,
+  loadPendingManualEntries,
+} from './payrollManualEntries';
 import {
   COMMISSIONS_EFFECTIVE_DATE,
   getUserCommissionsSummary,
@@ -1115,6 +1123,7 @@ export const getUserPenaltySnapshot = async (pool: Pool, userId: number, now = n
     // Se omite el re-sync masivo porque syncPenaltiesThrottled ya sincronizó antes de pedir el snapshot.
     commissions = await getUserCommissionsSummary(pool, userId, currentPeriodRange, now, { skipSync: true });
     carryoverDebt = await getUserCarryoverDebt(pool, userId);
+    const pendingManual = await loadPendingManualEntries(pool, userId, periodEndDate);
 
     // Previous week commissions (Week W-1, payable in this week's settlement):
     // Las comisiones solo aplican a partir del 23 de noviembre de 2026.
@@ -1144,6 +1153,8 @@ export const getUserPenaltySnapshot = async (pool: Pool, userId: number, now = n
           status: adjustment.status,
         })),
         pendingYardCommissions: commissions.pendingYardAmount,
+        advances: pendingManual.advancesAvailable,
+        pendingCredits: pendingManual.pendingCreditsAvailable,
       },
     );
   } catch {
@@ -1202,6 +1213,7 @@ export interface PayrollFinalizationResult {
   finalized: number;
   skippedExisting: number;
   totalNetPayout: number;
+  totalFinalPayout: number;
 }
 
 export const finalizePayPeriod = async (
@@ -1228,6 +1240,7 @@ export const finalizePayPeriod = async (
   let finalized = 0;
   let skippedExisting = 0;
   let totalNetPayout = 0;
+  let totalFinalPayout = 0;
 
   for (const userRow of Array.isArray(userList) ? userList : []) {
     const userId = Number(userRow.id);
@@ -1328,6 +1341,8 @@ export const finalizePayPeriod = async (
         { skipSync: true },
       );
 
+      const pendingManual = await loadPendingManualEntries(connection, userId, periodEnd, { lock: true });
+
       const settlement = settleEmployeeCompensation(
         salary,
         payableCommissions.earnedAmount,
@@ -1344,6 +1359,8 @@ export const finalizePayPeriod = async (
             status: adjustment.status,
           })),
           pendingYardCommissions: currentCommissions.pendingYardAmount,
+          advances: pendingManual.advancesAvailable,
+          pendingCredits: pendingManual.pendingCreditsAvailable,
         },
       );
 
@@ -1372,8 +1389,11 @@ export const finalizePayPeriod = async (
             automatic_penalties, manual_faults, previous_carryover,
             adjustments_credit, adjustments_debit, adjustments_net,
             total_deductions, applied_deduction, net_commissions, next_carryover, net_payout,
-            status, breakdown, closed_by, closed_at)
-         VALUES (?, ?, ?, ?, 'official', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'finalized', ?, ?, ?)`,
+            status, breakdown, closed_by, closed_at,
+            exchange_fee_rate, exchange_fee, net_after_exchange,
+            advances_applied, pending_credit_applied, final_payout)
+         VALUES (?, ?, ?, ?, 'official', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'finalized', ?, ?, ?,
+                 ?, ?, ?, ?, ?, ?)`,
         [
           userId,
           periodStartSql,
@@ -1397,9 +1417,23 @@ export const finalizePayPeriod = async (
           JSON.stringify(breakdown),
           options.closedBy ?? null,
           periodEndSql,
+          settlement.exchangeFeeRate,
+          settlement.exchangeFee,
+          settlement.netAfterExchange,
+          settlement.advancesApplied,
+          settlement.pendingCreditsApplied,
+          settlement.finalPayout,
         ],
       );
       const settlementId = Number(insertResult.insertId);
+
+      await consumeManualEntriesForSettlement(
+        connection,
+        pendingManual.entries,
+        settlement,
+        settlementId,
+        periodEndSql,
+      );
 
       if (adjustmentIds.length > 0) {
         await connection.query(
@@ -1456,6 +1490,7 @@ export const finalizePayPeriod = async (
       await connection.commit();
       finalized += 1;
       totalNetPayout = Math.round((totalNetPayout + settlement.netPayout) * 100) / 100;
+      totalFinalPayout = Math.round((totalFinalPayout + settlement.finalPayout) * 100) / 100;
     } catch (err) {
       try { await connection.rollback(); } catch { /* ignore */ }
       console.warn('[Payroll] No se pudo cerrar la nómina del usuario', userId, err);
@@ -1470,6 +1505,7 @@ export const finalizePayPeriod = async (
     finalized,
     skippedExisting,
     totalNetPayout,
+    totalFinalPayout,
   };
 };
 
@@ -1578,6 +1614,40 @@ export interface PayrollPreviewRow {
   supervisorPaidDeliveryCommissions: number;
 }
 
+export const normalizeStoredSettlement = (
+  parsed: Record<string, unknown>,
+  fallbackNetPayout?: unknown,
+): EmployeeSettlementSummary => {
+  const netPayout = roundMoney(Number(parsed.netPayout ?? fallbackNetPayout ?? 0));
+  const rawRate = Number(parsed.exchangeFeeRate ?? DEFAULT_EXCHANGE_FEE_RATE);
+  const exchangeFeeRate = Number.isFinite(rawRate)
+    ? Math.min(1, Math.max(0, rawRate))
+    : DEFAULT_EXCHANGE_FEE_RATE;
+  if (typeof parsed.exchangeFee === 'number'
+    && typeof parsed.netAfterExchange === 'number'
+    && typeof parsed.finalPayout === 'number') {
+    return { ...(parsed as unknown as EmployeeSettlementSummary), netPayout };
+  }
+  const exchangeFee = roundMoney(netPayout * exchangeFeeRate);
+  const netAfterExchange = roundMoney(netPayout - exchangeFee);
+  const advancesAvailable = roundMoney(Number(parsed.advancesAvailable ?? parsed.advancesApplied ?? 0));
+  const advancesApplied = roundMoney(Number(parsed.advancesApplied ?? 0));
+  const pendingCreditsAvailable = roundMoney(Number(parsed.pendingCreditsAvailable ?? parsed.pendingCreditsApplied ?? 0));
+  return {
+    ...(parsed as unknown as EmployeeSettlementSummary),
+    netPayout,
+    exchangeFeeRate,
+    exchangeFee,
+    netAfterExchange,
+    advancesAvailable,
+    advancesApplied,
+    advancesRemaining: roundMoney(Math.max(0, advancesAvailable - advancesApplied)),
+    pendingCreditsAvailable,
+    pendingCreditsApplied: roundMoney(Number(parsed.pendingCreditsApplied ?? pendingCreditsAvailable)),
+    finalPayout: roundMoney(netAfterExchange + pendingCreditsAvailable - advancesApplied),
+  };
+};
+
 export const getPayrollPreview = async (
   pool: Pool,
   mode: 'official' | 'advance',
@@ -1658,7 +1728,7 @@ export const getPayrollPreview = async (
               periodEnd: period.end,
               mode,
               finalized: true,
-              settlement: parsed as EmployeeSettlementSummary,
+              settlement: normalizeStoredSettlement(parsed, stored[0].net_payout),
               payableSalesCount: storedPrevSales,
               payableDeliveryCount: storedPrevDeliveries,
               currentSalesCount: storedCurrSales,
@@ -1737,6 +1807,9 @@ export const getPayrollPreview = async (
     );
     const adjustments = await listUserPendingAdjustments(pool, userId, periodEnd);
     const carryover = await getUserCarryoverDebt(pool, userId).catch(() => ({ totalDebt: 0, lastPeriodEnd: null }));
+    const pendingManual = mode === 'official'
+      ? await loadPendingManualEntries(pool, userId, periodEnd)
+      : { entries: [], advancesAvailable: 0, pendingCreditsAvailable: 0 };
 
     const settlement = settleEmployeeCompensation(
       salary,
@@ -1755,6 +1828,8 @@ export const getPayrollPreview = async (
         })),
         pendingYardCommissions: current.pendingYardAmount,
         supervisorPaidDeliveryCommissions: mode === 'advance' ? currentDelivery : 0,
+        advances: pendingManual.advancesAvailable,
+        pendingCredits: pendingManual.pendingCreditsAvailable,
       },
     );
 

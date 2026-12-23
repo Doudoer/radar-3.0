@@ -187,6 +187,56 @@ describe('liquidación única de nómina', () => {
       supervisorPaidDeliveryCommissions: 4,
       currentAccruedCommissions: 17,
       pendingYardCommissions: 5,
+      exchangeFee: 6.65,
+      netAfterExchange: 126.35,
+      finalPayout: 126.35,
     });
+  });
+
+  it('aplica 5% al total y luego resta adelantos netos en USDT', () => {
+    const settlement = buildPayrollSettlement({
+      weeklySalary: 120,
+      payableCommissions: 30,
+      advances: 10,
+    });
+    expect(settlement).toMatchObject({
+      netPayout: 150,
+      exchangeFeeRate: 0.05,
+      exchangeFee: 7.5,
+      netAfterExchange: 142.5,
+      advancesAvailable: 10,
+      advancesApplied: 10,
+      advancesRemaining: 0,
+      finalPayout: 132.5,
+    });
+  });
+
+  it('suma pendientes atrasados, limita adversos al disponible y arrastra el excedente', () => {
+    const settlement = buildPayrollSettlement({
+      weeklySalary: 100,
+      payableCommissions: 0,
+      pendingCredits: 20,
+      advances: 130,
+    });
+    expect(settlement).toMatchObject({
+      netPayout: 100,
+      exchangeFee: 5,
+      netAfterExchange: 95,
+      pendingCreditsAvailable: 20,
+      pendingCreditsApplied: 20,
+      advancesAvailable: 130,
+      advancesApplied: 115,
+      advancesRemaining: 15,
+      finalPayout: 0,
+    });
+
+    const round = buildPayrollSettlement({
+      weeklySalary: 100,
+      payableCommissions: 0,
+      pendingCredits: 20,
+      advances: 80,
+    });
+    expect(round.finalPayout).toBe(35);
+    expect(round.advancesRemaining).toBe(0);
   });
 });

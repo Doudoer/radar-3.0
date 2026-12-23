@@ -5,6 +5,7 @@ import { useTheme } from '../hooks/useTheme';
 import { WasenderNotificationsManager } from './WasenderNotificationsManager';
 import { VaultUnlockModal } from './VaultUnlockModal';
 import { CloudflareR2SettingsCard } from './CloudflareR2SettingsCard';
+import { GoogleSheetsSyncCard } from './GoogleSheetsSyncCard';
 
 interface BackupItem {
   filename: string;
@@ -1812,6 +1813,7 @@ node scripts/issabel-ami-bridge.mjs`}
       {/* SUPER ADMIN: Automatic Storage Maintenance & File Retention */}
       {activeTab === 'maintenance' && isSuperAdmin && (
         <div className="space-y-6">
+          <GoogleSheetsSyncCard />
           <CloudflareR2SettingsCard />
 
           <div className="relative overflow-hidden rounded-3xl border border-cyan-500/25 bg-[#070c18]/90 p-5 shadow-[0_10px_30px_rgba(0,0,0,0.6)] backdrop-blur-2xl md:p-6 space-y-5">

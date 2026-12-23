@@ -223,6 +223,12 @@ export const WeekLiquidation: React.FC<{
 }> = ({ week, tone, hasSalary, canManage, penaltyAmount = 0, cutoffLabel, periodLabel, settlement, commissions }) => {
   const penalty = Number((penaltyAmount || 0).toFixed(2));
   const projected = settlement ? settlement.netPayout : Number((week.net - penalty).toFixed(2));
+  const exchangeFee = settlement?.exchangeFee ?? 0;
+  const exchangeFeeRate = settlement?.exchangeFeeRate ?? 0.05;
+  const advancesApplied = settlement?.advancesApplied ?? 0;
+  const advancesRemaining = settlement?.advancesRemaining ?? 0;
+  const pendingCreditsApplied = settlement?.pendingCreditsApplied ?? 0;
+  const payout = settlement ? (settlement.finalPayout ?? settlement.netPayout) : projected;
   const accruedForNextWeek = settlement?.currentAccruedCommissions ?? (commissions?.earnedAmount || 0);
   const payableThisWeek = settlement ? settlement.payableCommissions : (commissions?.earnedAmount || 0);
   const automaticPenalties = settlement ? settlement.automaticPenalties : penalty;
@@ -244,10 +250,15 @@ export const WeekLiquidation: React.FC<{
           )}
         </div>
         <p className={`mt-2 text-[38px] font-black leading-none tabular-nums sm:text-[44px] ${
-          !hasSalary && (!settlement || settlement.netPayout <= 0) ? tone.muted : projected < 0 ? tone.warningText : tone.heading
+          !hasSalary && (!settlement || settlement.netPayout <= 0) ? tone.muted : payout < 0 ? tone.warningText : tone.heading
         }`}>
-          {hasSalary || (settlement && settlement.netPayout > 0) ? formatUsd(projected) : 'Sin salario'}
+          {hasSalary || (settlement && settlement.netPayout > 0) ? formatUsd(payout) : 'Sin salario'}
         </p>
+        {settlement && (
+          <p className={`mt-1.5 text-[11px] ${tone.muted}`}>
+            Pago final en USDT tras comisión de cambio{advancesApplied > 0 ? ' y adelantos/pagos' : ''}. Total ganado antes de comisión: {formatUsd(projected)}.
+          </p>
+        )}
         <p className={`mt-2 text-xs ${tone.muted}`}>
           {periodText}{' · '}{cutoffLabel || 'Corte sábado, 6:00 p. m. · hora de Honduras'}
         </p>
@@ -310,6 +321,39 @@ export const WeekLiquidation: React.FC<{
               <dt className="text-[10px] font-bold uppercase tracking-wide text-emerald-500">Comisiones netas</dt>
               <dd className="mt-0.5 text-sm font-black tabular-nums text-emerald-400">{formatUsd(settlement.netCommissions)}</dd>
             </div>
+          )}
+          {settlement && (
+            <>
+              <div>
+                <dt className={`text-[10px] font-bold uppercase tracking-wide ${tone.muted}`}>Total antes de comisión</dt>
+                <dd className={`mt-0.5 text-sm font-black tabular-nums ${tone.heading}`}>{formatUsd(settlement.netPayout)}</dd>
+              </div>
+              <div>
+                <dt className={`text-[10px] font-bold uppercase tracking-wide ${tone.muted}`}>Comisión de cambio ({Math.round(exchangeFeeRate * 10000) / 100}%)</dt>
+                <dd className={`mt-0.5 text-sm font-black tabular-nums ${exchangeFee > 0 ? tone.warningText : tone.heading}`}>
+                  {exchangeFee > 0 ? `−${formatUsd(exchangeFee)}` : formatUsd(0)}
+                </dd>
+              </div>
+              <div>
+                <dt className={`text-[10px] font-bold uppercase tracking-wide ${tone.muted}`}>Adelantos / pagos</dt>
+                <dd className={`mt-0.5 text-sm font-black tabular-nums ${advancesApplied > 0 ? tone.warningText : tone.heading}`}>
+                  {advancesApplied > 0 ? `−${formatUsd(advancesApplied)}` : formatUsd(0)}
+                </dd>
+                {advancesRemaining > 0 && (
+                  <span className={`text-[10px] ${tone.warningText}`}>Quedan {formatUsd(advancesRemaining)} para el próximo corte</span>
+                )}
+              </div>
+              {pendingCreditsApplied > 0 && (
+                <div>
+                  <dt className="text-[10px] font-bold uppercase tracking-wide text-sky-400">Pendiente atrasado</dt>
+                  <dd className="mt-0.5 text-sm font-black tabular-nums text-sky-300">+{formatUsd(pendingCreditsApplied)}</dd>
+                </div>
+              )}
+              <div>
+                <dt className="text-[10px] font-bold uppercase tracking-wide text-emerald-500">Pago final USDT</dt>
+                <dd className="mt-0.5 text-sm font-black tabular-nums text-emerald-400">{formatUsd(payout)}</dd>
+              </div>
+            </>
           )}
           {settlement && nextCarryover > 0 && (
             <div>

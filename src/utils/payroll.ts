@@ -98,6 +98,7 @@ export function summarizeWeek(
 }
 
 export type PayrollMode = 'official' | 'advance';
+export const DEFAULT_EXCHANGE_FEE_RATE = 0.05;
 
 export interface PayrollAdjustmentInput {
   adjustmentType?: string;
@@ -117,6 +118,9 @@ export interface PayrollSettlementInput {
   priorCarryover?: number | null;
   adjustments?: PayrollAdjustmentInput[];
   supervisorPaidDeliveryCommissions?: number | null;
+  exchangeFeeRate?: number | null;
+  advances?: number | null;
+  pendingCredits?: number | null;
 }
 
 export interface PayrollSettlementBreakdown {
@@ -142,6 +146,15 @@ export interface PayrollSettlementBreakdown {
   netPayout: number;
   supervisorPaidDeliveryCommissions: number;
   baseSalaryProtected: boolean;
+  exchangeFeeRate: number;
+  exchangeFee: number;
+  netAfterExchange: number;
+  advancesAvailable: number;
+  advancesApplied: number;
+  advancesRemaining: number;
+  pendingCreditsAvailable: number;
+  pendingCreditsApplied: number;
+  finalPayout: number;
 }
 
 const nonNegativeMoney = (value: number | null | undefined): number =>
@@ -155,6 +168,8 @@ const nonNegativeMoney = (value: number | null | undefined): number =>
  * 4. comisiones netas = comisiones disponibles - aplicado
  * 5. arrastre siguiente = deducciones totales - aplicado
  * 6. pago neto = salario base + comisiones netas (el salario base nunca se descuenta)
+ * 7. comisión de cambio = % sobre el pago neto total; la asume el empleado
+ * 8. adelantos/pagos (netos USDT) se restan después de la comisión; pendientes atrasados se suman netos
  */
 export function buildPayrollSettlement(input: PayrollSettlementInput = {}): PayrollSettlementBreakdown {
   const mode: PayrollMode = input.mode === 'advance' ? 'advance' : 'official';
@@ -185,6 +200,19 @@ export function buildPayrollSettlement(input: PayrollSettlementInput = {}): Payr
   const netCommissions = roundMoney(netPayableCommissions - appliedDeduction);
   const nextCarryoverDebt = roundMoney(totalDeductions - appliedDeduction);
   const netPayout = roundMoney(baseSalary + netCommissions);
+  const rawFeeRate = input.exchangeFeeRate === undefined || input.exchangeFeeRate === null
+    ? DEFAULT_EXCHANGE_FEE_RATE
+    : Number(input.exchangeFeeRate);
+  const exchangeFeeRate = Number.isFinite(rawFeeRate) ? Math.min(1, Math.max(0, rawFeeRate)) : DEFAULT_EXCHANGE_FEE_RATE;
+  const exchangeFee = roundMoney(netPayout * exchangeFeeRate);
+  const netAfterExchange = roundMoney(netPayout - exchangeFee);
+  const pendingCreditsAvailable = nonNegativeMoney(input.pendingCredits);
+  const advancesAvailable = nonNegativeMoney(input.advances);
+  const availableForPrepayments = roundMoney(netAfterExchange + pendingCreditsAvailable);
+  const advancesApplied = roundMoney(Math.min(availableForPrepayments, advancesAvailable));
+  const advancesRemaining = roundMoney(advancesAvailable - advancesApplied);
+  const pendingCreditsApplied = pendingCreditsAvailable;
+  const finalPayout = roundMoney(availableForPrepayments - advancesApplied);
 
   return {
     mode,
@@ -209,6 +237,15 @@ export function buildPayrollSettlement(input: PayrollSettlementInput = {}): Payr
     netPayout,
     supervisorPaidDeliveryCommissions: supervisorPaidDelivery,
     baseSalaryProtected: true,
+    exchangeFeeRate,
+    exchangeFee,
+    netAfterExchange,
+    advancesAvailable,
+    advancesApplied,
+    advancesRemaining,
+    pendingCreditsAvailable,
+    pendingCreditsApplied,
+    finalPayout,
   };
 }
 

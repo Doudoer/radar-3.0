@@ -402,6 +402,9 @@ export interface SettleEmployeeOptions {
   adjustments?: PayrollAdjustmentInput[];
   pendingYardCommissions?: number;
   supervisorPaidDeliveryCommissions?: number;
+  exchangeFeeRate?: number;
+  advances?: number;
+  pendingCredits?: number;
 }
 
 /**
@@ -428,6 +431,9 @@ export function settleEmployeeCompensation(
     priorCarryover: previousCarryover,
     adjustments: options.adjustments,
     supervisorPaidDeliveryCommissions: options.supervisorPaidDeliveryCommissions,
+    exchangeFeeRate: options.exchangeFeeRate,
+    advances: options.advances,
+    pendingCredits: options.pendingCredits,
   });
 }
 

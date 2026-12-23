@@ -105,6 +105,7 @@ import { enrichActiveIncomingCalls } from './src/server/pbxActiveContext';
 import { ensureOfficialBusinessHolidays, handleDeliveryScheduleRequest } from './src/server/deliverySchedule';
 import { startDeliveryReminderScheduler } from './src/server/deliveryReminderScheduler';
 import { getUserPenaltySnapshot, readPenaltySettings, syncPenaltiesThrottled, writePenaltySettings, cleanExemptCallPenalties, startPayrollScheduler, runPayrollSchedulerTick } from './src/server/penalties';
+import { getGoogleSheetsPublicStatus, handleGoogleSheetsSyncRequest, saveGoogleSheetsSettings } from './src/server/googleSheetsSync';
 import { recordDownpaymentCommission, recordDeliveryCommission, syncCommissionsSinceDate, COMMISSIONS_EFFECTIVE_DATE, applyOrderCancellation, readCancellationRule, saveCancellationRule, syncCancellationAdjustments, createPayrollCreditAdjustment } from './src/server/commissions';
 import { autoApplyPendingMigrations } from './src/server/autoMigrate';
 import {
@@ -449,14 +450,14 @@ const server = createServer(async (request, response) => {
         }
         return sendJson(response, 429, { message: 'Demasiadas peticiones. Espera antes de volver a intentar.' });
       }
-      if (!requestOriginAllowed(request)) {
+      if (!requestOriginAllowed(request) && pathname !== '/api/integrations/google-sheets/sync') {
         if (rateLimit(`origin-alert:${ipAddress}`, 1, 60_000) === 0) {
           void recordAuditLog(pool, { action: 'SECURITY_ALERT_TRIGGERED', resourceType: 'http', details: { reason: 'ORIGIN_REJECTED' }, ipAddress });
         }
         return sendJson(response, 403, { code: 'ORIGIN_REJECTED', message: 'Origen no autorizado' });
       }
       if (request.method === 'OPTIONS') return response.writeHead(204).end();
-      if (isUnsafeMethod(request.method) && pathname !== '/api/pbx/events' && pathname !== '/api/pbx/heartbeat' && pathname !== '/api/pbx/monitor-auth' && pathname !== '/api/pbx/monitor-logout' && pathname !== '/api/inventory/portal-auth' && pathname !== '/api/inventory/portal-user-auth' && pathname !== '/api/inventory/portal-logout' && !(request.method === 'PATCH' && isPrinterAgentCompletePath(pathname)) && !validCsrfToken(request)) {
+      if (isUnsafeMethod(request.method) && pathname !== '/api/pbx/events' && pathname !== '/api/pbx/heartbeat' && pathname !== '/api/pbx/monitor-auth' && pathname !== '/api/pbx/monitor-logout' && pathname !== '/api/inventory/portal-auth' && pathname !== '/api/inventory/portal-user-auth' && pathname !== '/api/inventory/portal-logout' && pathname !== '/api/integrations/google-sheets/sync' && !(request.method === 'PATCH' && isPrinterAgentCompletePath(pathname)) && !validCsrfToken(request)) {
         if (rateLimit(`csrf-alert:${ipAddress}`, 1, 60_000) === 0) {
           void recordAuditLog(pool, { action: 'SECURITY_ALERT_TRIGGERED', resourceType: 'http', details: { reason: 'CSRF_REJECTED' }, ipAddress });
         }
@@ -1103,6 +1104,8 @@ const server = createServer(async (request, response) => {
         user: { id: Number(user.id), name: String(user.name || ''), email: String(user.email || ''), role },
       });
     }
+
+    if (await handleGoogleSheetsSyncRequest(pool, request, response, pathname)) return;
 
     const PBX_MONITOR_READ_PATHS = new Set([
       '/api/pbx/calls/active',
@@ -7313,6 +7316,47 @@ const server = createServer(async (request, response) => {
       if (!requireRole(response, authenticatedClaims, 'admin')) return;
       const job = pauseR2Job();
       return sendJson(response, 200, { ok: true, job });
+    }
+
+    // ==========================================
+    // GOOGLE SHEETS PAYROLL SYNC CONFIGURATION (ADMIN)
+    // ==========================================
+    if (request.method === 'GET' && pathname === '/api/integrations/google-sheets') {
+      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      const status = await getGoogleSheetsPublicStatus(pool);
+      return sendJson(response, 200, status);
+    }
+
+    if (request.method === 'PUT' && pathname === '/api/integrations/google-sheets') {
+      if (!requireRole(response, authenticatedClaims, 'admin')) return;
+      const body = await readBody(request);
+      const parsed = z.object({
+        enabled: z.boolean().optional(),
+        spreadsheetId: z.string().max(400).optional(),
+        rotateToken: z.boolean().optional(),
+      }).parse(body);
+      const { config, generatedToken } = await saveGoogleSheetsSettings(
+        pool,
+        parsed,
+        authenticatedClaims?.sub ? Number(authenticatedClaims.sub) : null,
+      );
+      await recordAuditLog(pool, {
+        userId: authenticatedClaims?.sub ? Number(authenticatedClaims.sub) : null,
+        action: 'GOOGLE_SHEETS_SETTINGS_UPDATED',
+        resourceType: 'system',
+        details: {
+          enabled: config.enabled,
+          spreadsheetId: config.spreadsheetId,
+          tokenRotated: Boolean(generatedToken),
+        },
+        ipAddress,
+      }).catch(() => {});
+      const status = await getGoogleSheetsPublicStatus(pool);
+      return sendJson(response, 200, {
+        ok: true,
+        status,
+        ...(generatedToken ? { token: generatedToken } : {}),
+      });
     }
 
     if (request.method === 'GET' && pathname === '/api/storage/uploads-backup.zip') {
