@@ -185,6 +185,27 @@ describe('cierre oficial de nómina', () => {
     expect(conn.connection.release).toHaveBeenCalledTimes(1);
   });
 
+  it('ignora amonestaciones automáticas y arrastre para puestos no asesores', async () => {
+    const periodEnd = new Date('2026-11-29T00:00:00.000Z');
+    const conn = connFactory({
+      penalties: [{ amount: '5.00' }],
+      faults: [{ id: 30, amount: '2.00' }],
+      carryovers: [{ carryover_amount: '7.00', covered_amount: '0.00' }],
+    });
+    const { pool } = makePool({
+      users: [{ id: 1, name: 'Douglas Villalobos', role: 'admin', weekly_salary: 150 }],
+      commissions: [[], []],
+      connections: [conn.connection],
+    });
+
+    await finalizePayPeriod(pool, periodEnd);
+
+    const insert = conn.executed.find((call) => call.sql.includes('INSERT INTO payroll_settlements'));
+    expect(insert?.params.slice(4, 19)).toEqual([150, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 2, 150]);
+    const breakdown = JSON.parse(String(insert?.params[19]));
+    expect(breakdown.automaticPenaltyCount).toBe(0);
+  });
+
   it('omite usuarios con cierre existente sin escribir otra liquidación', async () => {
     const periodEnd = new Date('2026-11-29T00:00:00.000Z');
     const conn = connFactory({ existingRows: [{ id: 88 }] });
@@ -275,6 +296,28 @@ describe('vista previa de nómina', () => {
       currentDeliveryCount: 0,
       settlement: { netPayout: 131, netCommissions: 11 },
     });
+  });
+
+  it('deja en cero amonestaciones automáticas y arrastre para un gerente en la vista previa', async () => {
+    const { pool, queried } = makePool({
+      users: [{ id: 1, name: 'Douglas Villalobos', role: 'admin', weekly_salary: 150 }],
+      commissions: [[], []],
+      stored: [],
+      settings: [
+        { setting_key: 'penalties.enabled', setting_value: '0' },
+        { setting_key: 'penalties.accrual_since', setting_value: '2026-11-01 00:00:00' },
+      ],
+      connections: [],
+    });
+    const preview = await getPayrollPreview(pool, 'official', anchor, anchor);
+
+    expect(preview.rows[0].settlement).toMatchObject({
+      automaticPenalties: 0,
+      previousCarryoverDebt: 0,
+      netPayout: 150,
+    });
+    expect(queried.some((call) => call.sql.includes('FROM order_penalties'))).toBe(false);
+    expect(queried.some((call) => call.sql.includes('FROM employee_penalty_carryover'))).toBe(false);
   });
 
   it('en modo adelanto excluye la entrega y la muestra como pagada por supervisor', async () => {

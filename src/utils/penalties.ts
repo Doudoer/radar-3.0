@@ -4,6 +4,18 @@ const PAYROLL_OFFSET_MINUTES = -360;
 
 export const PENALTY_PERCENT_PER_UNIT = 0.8333;
 
+export const isPenaltyEligibleRole = (role?: string | null): boolean => {
+  if (!role) return false;
+  const normalized = role.toLowerCase().trim();
+  if (!normalized) return false;
+  if (normalized === 'vendedor_yarda' || normalized === 'personal de yarda') return false;
+  if (['admin', 'gerente', 'super_admin', 'dispatcher', 'rct', 'marketing'].includes(normalized)) return false;
+  return normalized === 'operator'
+    || normalized.includes('asesor')
+    || normalized.includes('ventas')
+    || normalized.includes('vendedor');
+};
+
 export const POST_DELIVERY_ALERT_DAYS = [3, 7, 14] as const;
 
 export interface PenaltyPause {

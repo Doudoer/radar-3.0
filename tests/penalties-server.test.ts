@@ -81,9 +81,9 @@ describe('sincronización de penalizaciones', () => {
       { order_id: 908, task: 'post_3', status: 'pending', created_at: 'not-a-date', reviewed_at: null },
     ]],
     [/FROM users WHERE deleted_at IS NULL/, [
-      { id: 7, name: 'Ana', weekly_salary: 120 },
-      { id: 8, name: 'Beto', weekly_salary: 75 },
-      { id: 9, name: 'Carla', weekly_salary: null },
+      { id: 7, name: 'Ana', role: 'operator', weekly_salary: 120 },
+      { id: 8, name: 'Beto', role: 'asesor', weekly_salary: 75 },
+      { id: 9, name: 'Carla', role: 'operator', weekly_salary: null },
     ]],
     [/delivered_at > \?/, [
       { order_id: 901, order_code: 'ORD-901', user_id: 7, delivered_at: '2026-11-01T16:00:00Z', first_name: 'Ana', last_name: null },
@@ -173,6 +173,35 @@ describe('sincronización de penalizaciones', () => {
   });
 
 
+  it('excluye puestos no asesores y anula sus amonestaciones y arrastre existentes', async () => {
+    const pool = createPool(sql => {
+      if (sql.includes('FROM app_settings')) return SETTINGS_ON;
+      if (sql.includes('SELECT id, role FROM users')) return [{ id: 10, role: 'admin' }];
+      if (sql.includes('SELECT id, name, role, weekly_salary FROM users')) {
+        return [{ id: 10, name: 'Douglas Villalobos', role: 'admin', weekly_salary: 150 }];
+      }
+      if (sql.includes('delivered_at > ?')) {
+        return [{ order_id: 990, order_code: 'ORD-990', user_id: 10, delivered_at: '2026-11-01T16:00:00Z', first_name: 'Cliente' }];
+      }
+      return [];
+    });
+
+    await syncPenalties(pool.pool, NOW);
+
+    const inserts = pool.execute.mock.calls
+      .map(call => call[1] as unknown[])
+      .filter(args => Array.isArray(args) && args.length === 12);
+    expect(inserts).toEqual([]);
+    expect(pool.execute).toHaveBeenCalledWith(
+      expect.stringContaining('notes = COALESCE(notes, ?)'),
+      ['Anulada: el puesto no genera amonestaciones automáticas', 10],
+    );
+    expect(pool.execute).toHaveBeenCalledWith(
+      expect.stringContaining('UPDATE employee_penalty_carryover'),
+      [10],
+    );
+  });
+
   it('factura solo el delta incremental, congela salario y no regenera obligaciones anuladas', async () => {
     const existing = [
       { id: 300, order_id: 901, reference_key: 'post_3', units: 0, period_end: '2026-11-15 00:00:00', status: 'void', weekly_salary: 100, weekly_salary_snapshot: 100, accrued_units_total: 0, billed_units_total: 0 },
@@ -217,8 +246,8 @@ describe('sincronización de penalizaciones', () => {
         { id: 9, name: 'Carla', pbx_extension: '501', pbx_extensions: null, role: 'admin' },
       ]],
       [/FROM users WHERE deleted_at IS NULL/, [
-        { id: 7, name: 'Ana', weekly_salary: 120 },
-        { id: 8, name: 'Beto', weekly_salary: 75 },
+        { id: 7, name: 'Ana', role: 'asesor', weekly_salary: 120 },
+        { id: 8, name: 'Beto', role: 'asesor', weekly_salary: 75 },
       ]],
       [/FROM app_settings/, SETTINGS_ON],
       [/FROM followup_evidence/, []],
@@ -257,7 +286,7 @@ describe('sincronización de penalizaciones', () => {
 describe('instantánea del usuario', () => {
   const handlers: Array<[RegExp, Record<string, unknown>[]]> = [
     [/FROM app_settings/, SETTINGS_ON],
-    [/FROM users WHERE id=\?/, [{ id: 7, weekly_salary: 75 }]],
+    [/FROM users WHERE id=\?/, [{ id: 7, role: 'operator', weekly_salary: 75 }]],
     [/FROM order_penalties p/, [
       { source: 'post_delivery', units: 2, percent: 3, amount: 2.25, period_end: '2026-11-22 00:00:00', cutoff_at: NOW, status: 'pending', order_id: 901, order_code: 'ORD-901', first_name: 'Ana', last_name: 'Pérez', delivered_at: '2026-11-01T16:00:00Z', workflow_data: null },
       { source: 'ready_piece', units: 1, percent: 1.5, amount: 1.13, period_end: '2026-11-22 00:00:00', cutoff_at: NOW, status: 'liquidated', order_id: 910, order_code: 'ORD-910', first_name: 'Beto', yard_piece_ready_at: '2026-11-16T16:00:00Z' },
@@ -300,10 +329,32 @@ describe('instantánea del usuario', () => {
     });
   });
 
+  it('deja en cero las amonestaciones de un puesto que no es asesor', async () => {
+    const adminHandlers: Array<[RegExp, Record<string, unknown>[]]> = [
+      [/FROM app_settings/, SETTINGS_ON],
+      [/FROM users WHERE id=\?/, [{ id: 10, role: 'admin', weekly_salary: 150 }]],
+      [/FROM order_penalties p/, [
+        {
+          source: 'post_delivery', units: 2, percent: 1.67, amount: 2.5,
+          period_end: '2026-11-22 00:00:00', status: 'pending', order_id: 901, order_code: 'ORD-901',
+        },
+      ]],
+      [/GROUP BY period_end, status/, [
+        { period_end: '2026-11-15 00:00:00', units: 2, amount: 2.5, status: 'liquidated' },
+      ]],
+    ];
+    const pool = createPool(sql => queryFor(adminHandlers, sql));
+    const snapshot = await getUserPenaltySnapshot(pool.pool, 10, NOW);
+
+    expect(snapshot.open).toMatchObject({ units: 0, percent: 0, amount: 0 });
+    expect(snapshot.details).toEqual([]);
+    expect(snapshot.history).toEqual([]);
+  });
+
   it('correctly maps appealed penalties and excludes them from open balance', async () => {
     const appealHandlers: Array<[RegExp, Record<string, unknown>[]]> = [
       [/FROM app_settings/, SETTINGS_ON],
-      [/FROM users\b/, [{ id: 7, weekly_salary: '100.00' }]],
+      [/FROM users\b/, [{ id: 7, role: 'operator', weekly_salary: '100.00' }]],
       [/FROM order_penalties p/, [
         {
           id: 1,
