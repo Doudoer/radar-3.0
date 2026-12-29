@@ -63,6 +63,11 @@ const ORDER_HISTORY_META: Record<
     tone: 'bg-amber-500/15 border-amber-500/30 text-amber-400',
     actorPrefix: 'Marcado por',
   },
+  yard_ready: {
+    icon: 'check_circle',
+    tone: 'bg-emerald-500/15 border-emerald-500/30 text-emerald-500',
+    actorPrefix: 'Marcada por',
+  },
   yard_ready_admin: {
     icon: 'verified',
     tone: 'bg-cyan-500/15 border-cyan-500/30 text-cyan-400',
@@ -2319,6 +2324,33 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
                                 <p className="text-xs text-[var(--text-secondary)] mt-1 leading-relaxed break-words">
                                   {event.detail}
                                 </p>
+                              )}
+                              {Array.isArray(event.photos) && event.photos.length > 0 && (
+                                <div className="mt-2.5 space-y-1.5">
+                                  <span className="text-[10.5px] font-mono font-bold text-[var(--text-secondary)] uppercase tracking-wider flex items-center gap-1.5">
+                                    <span aria-hidden="true" className="material-symbols-outlined text-[15px] text-emerald-500">photo_camera</span>
+                                    Fotos de evidencia ({event.photos.length})
+                                  </span>
+                                  <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
+                                    {event.photos.map((photo, photoIndex) => (
+                                      <a
+                                        key={`${event.id}-${photo}-${photoIndex}`}
+                                        href={photo}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        title={`Ampliar foto ${photoIndex + 1}`}
+                                        className="relative block aspect-square rounded-xl overflow-hidden border border-emerald-500/25 bg-black/30"
+                                      >
+                                        <img
+                                          src={photo}
+                                          alt={`Foto de evidencia ${photoIndex + 1}`}
+                                          className="w-full h-full object-cover"
+                                          loading="lazy"
+                                        />
+                                      </a>
+                                    ))}
+                                  </div>
+                                </div>
                               )}
                               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1.5 text-[11.5px] text-[var(--text-secondary)]">
                                 {event.actorName && (

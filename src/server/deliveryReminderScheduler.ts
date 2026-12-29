@@ -1,3 +1,4 @@
+import path from 'node:path';
 import type { Pool, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import type { WasenderClient } from '../integrations/wasender/client';
 import {
@@ -5,7 +6,9 @@ import {
   resolveRecipientsForEvent,
 } from '../integrations/wasender/notificationService';
 import { formatEntregaProgramadaMessage } from '../integrations/wasender/notificationTemplates';
+import { buildPatioMediaUrl } from './publicMedia';
 import { runScheduledJob } from './scheduledJobs';
+import { parseYardReadyPhotoList } from '../utils/yardReadyPhotos';
 import {
   businessDate,
   businessTime,
@@ -89,6 +92,10 @@ interface ReminderOrderRow extends RowDataPacket {
   appointment_date?: string | null;
   appointment_time?: string | null;
   product_type?: string | null;
+  product_specs?: string | null;
+  vin_nr?: string | null;
+  yard_ready_photos?: unknown;
+  claim_ready_photos?: unknown;
   year?: string | number | null;
   brand?: string | null;
   model?: string | null;
@@ -184,6 +191,7 @@ const buildReminderMessage = (
   time: string | null,
   correction = false,
   pendingConfirmation = false,
+  photoCount = 0,
 ) => formatEntregaProgramadaMessage({
   orderCode: String(row.order_code || `ORD-${row.id}`),
   customerName: customerNameFromRow(row),
@@ -191,6 +199,9 @@ const buildReminderMessage = (
   vehicleYear: row.year ?? '',
   vehicleMake: row.brand || '',
   vehicleModel: row.model || '',
+  vin: row.vin_nr || '',
+  productSpecs: row.product_specs || '',
+  photoCount,
   modality: modalityFromRow(row),
   date,
   time,
@@ -199,12 +210,42 @@ const buildReminderMessage = (
   pendingConfirmation,
 });
 
+const resolveReminderBaseUrl = (): string => {
+  const configured = String(process.env.APP_URL || '').trim().replace(/\/+$/, '');
+  if (configured) return configured;
+  const port = process.env.PORT || process.env.API_PORT || '3000';
+  return `http://127.0.0.1:${port}`;
+};
+
+const buildReminderPhotoUrls = (row: ReminderOrderRow): string[] => {
+  const yardPhotos = parseYardReadyPhotoList(row.yard_ready_photos);
+  const photos = yardPhotos.length > 0 ? yardPhotos : parseYardReadyPhotoList(row.claim_ready_photos);
+  if (photos.length === 0) return [];
+
+  const baseUrl = resolveReminderBaseUrl();
+  const urls: string[] = [];
+  const seen = new Set<string>();
+  for (const photo of photos) {
+    const filename = path.basename(photo);
+    if (seen.has(filename)) continue;
+    const mediaUrl = buildPatioMediaUrl(baseUrl, filename);
+    if (!mediaUrl) continue;
+    seen.add(filename);
+    urls.push(mediaUrl);
+  }
+  if (urls.length === 0) {
+    console.warn('[Delivery Reminders] No se pudieron firmar las fotos de yarda. Revisa JWT_SECRET.');
+  }
+  return urls;
+};
+
 const REMINDER_ORDER_SELECT = `
   SELECT o.id, o.order_code, o.status, o.shipping_toggle,
          DATE_FORMAT(o.scheduled_pickup_date, '%Y-%m-%d') AS appointment_date,
          DATE_FORMAT(o.scheduled_pickup_time, '%H:%i') AS appointment_time,
          o.scheduled_pickup_date, o.scheduled_pickup_time,
-         o.product_type, o.year, o.brand, o.model,
+         o.product_type, o.product_specs, o.vin_nr, o.yard_ready_photos, o.claim_ready_photos,
+         o.year, o.brand, o.model,
          o.appointment_status, o.appointment_reminder_status, o.user_id,
          COALESCE(
            NULLIF(o.contact_name, ''),
@@ -295,7 +336,8 @@ export async function processDeliveryReminders(
         continue;
       }
       const appointmentTime = toTimeText(row.appointment_time ?? row.scheduled_pickup_time);
-      const messageText = buildReminderMessage(row, appointmentDate, appointmentTime);
+      const photoMediaUrls = buildReminderPhotoUrls(row);
+      const messageText = buildReminderMessage(row, appointmentDate, appointmentTime, false, false, photoMediaUrls.length);
       const dedupeKey = reminderDedupeKey(orderId, appointmentDate);
 
       const resolution = await resolveRecipientsForEvent(pool, DELIVERY_REMINDER_CHANNEL);
@@ -311,7 +353,15 @@ export async function processDeliveryReminders(
         const [queued] = await pool.execute<ResultSetHeader>(
           `INSERT IGNORE INTO notification_outbox (payload, status, attempts, dedupe_key)
            VALUES (?, 'pending', 0, ?)`,
-          [JSON.stringify({ kind: 'event', eventKey: DELIVERY_REMINDER_CHANNEL, messageText, context: {} }), dedupeKey],
+          [
+            JSON.stringify({
+              kind: 'event',
+              eventKey: DELIVERY_REMINDER_CHANNEL,
+              messageText,
+              context: photoMediaUrls.length > 0 ? { photoMediaUrls } : {},
+            }),
+            dedupeKey,
+          ],
         );
         if (!queued.affectedRows) {
           const message = 'El aviso de esta orden y fecha ya fue encolado o enviado.';
@@ -369,7 +419,11 @@ export async function processDeliveryReminders(
         wasenderClient as WasenderClient,
         DELIVERY_REMINDER_CHANNEL,
         messageText,
-        { creatorUserId: row.user_id ? Number(row.user_id) : undefined, outboxEventId: markerId },
+        {
+          creatorUserId: row.user_id ? Number(row.user_id) : undefined,
+          outboxEventId: markerId,
+          ...(photoMediaUrls.length > 0 ? { photoMediaUrls } : {}),
+        },
       );
 
       if (!result.dispatchedCount && result.totalResolved === 0) {
@@ -393,7 +447,7 @@ export async function processDeliveryReminders(
           recipients: result.totalResolved,
           dispatched: result.dispatchedCount,
         });
-        console.log(`[Delivery Reminders] Aviso enviado order=${orderCode} destinatarios=${result.dispatchedCount}`);
+        console.log(`[Delivery Reminders] Aviso enviado order=${orderCode} destinatarios=${result.dispatchedCount}${result.photosQueued ? ` fotosEncoladas=${result.photosQueued}` : ''}`);
         continue;
       }
 

@@ -6,6 +6,7 @@ import {
   reminderDedupeKey,
   startDeliveryReminderScheduler,
 } from '../src/server/deliveryReminderScheduler';
+import { verifyPatioMediaToken } from '../src/server/publicMedia';
 
 const TODAY = '2026-06-15';
 const AT_0800_ET = new Date('2026-06-15T12:00:00Z');
@@ -24,6 +25,10 @@ const reminderRow = (overrides: Record<string, unknown> = {}) => ({
   scheduled_pickup_date: TODAY,
   scheduled_pickup_time: '10:30:00',
   product_type: 'Transmission',
+  product_specs: 'AT, 4x2, 2.0L',
+  vin_nr: '1HGCM82633A004352',
+  yard_ready_photos: null,
+  claim_ready_photos: null,
   year: 2016,
   brand: 'NISSAN',
   model: 'Sentra',
@@ -109,9 +114,28 @@ const createWasender = (impl?: (payload: any) => Promise<any>) => ({
   sendText: vi.fn(impl ?? (async (payload: any) => ({ success: true, data: { id: 'msg-1', to: payload.to } }))),
 } as any);
 
+const PHOTO_SECRET = 'unit-test-secret-for-reminder-photos-0123456789';
+const originalJwtSecret = process.env.JWT_SECRET;
+const originalAppUrl = process.env.APP_URL;
+
+const parsePhotoInserts = (executes: ExecuteCall[]) => executes
+  .filter((call) => {
+    if (!call.sql.includes('INSERT IGNORE INTO notification_outbox')) return false;
+    try {
+      return JSON.parse(call.params[0])?.mediaType === 'image';
+    } catch {
+      return false;
+    }
+  })
+  .map((call) => ({ body: JSON.parse(call.params[0]), dedupeKey: call.params[1] }));
+
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  if (originalJwtSecret === undefined) delete process.env.JWT_SECRET;
+  else process.env.JWT_SECRET = originalJwtSecret;
+  if (originalAppUrl === undefined) delete process.env.APP_URL;
+  else process.env.APP_URL = originalAppUrl;
 });
 
 describe('delivery reminder scheduler core', () => {
@@ -144,14 +168,101 @@ describe('delivery reminder scheduler core', () => {
     expect(payload.text).toContain('Radar · Recogida programada hoy');
     expect(payload.text).toContain('Orden: ORD-10');
     expect(payload.text).toContain('Juan Perez');
+    expect(payload.text).toContain('VIN: 1HGCM82633A004352');
+    expect(payload.text).toContain('Descripción: AT, 4x2, 2.0L');
+    expect(payload.text).not.toContain('📷');
     expect(payload.text).toContain('10:30 a. m.');
     expect(payload.text).toContain('Favio Andrade');
+    expect(parsePhotoInserts(executes)).toHaveLength(0);
 
     const markerInsert = executes.find((call) => call.sql.includes('INSERT IGNORE INTO notification_outbox') && call.params[1] === reminderDedupeKey(10, TODAY));
     expect(markerInsert).toBeTruthy();
     expect(JSON.parse(markerInsert!.params[0]).kind).toBe('delivery_reminder_marker');
     expect(executes.some((call) => call.sql.includes("appointment_reminder_status='sent'") && call.params[0] === 10)).toBe(true);
     expect(executes.some((call) => call.sql.includes('UPDATE notification_outbox SET status=?') && call.params[0] === 'sent')).toBe(true);
+  });
+
+  it('queues signed Yard photos after the reminder text without sending them inline', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    process.env.JWT_SECRET = PHOTO_SECRET;
+    process.env.APP_URL = 'https://radar.test/';
+    const photos = ['/uploads/ready-1.jpg', '/uploads/ready-2.png'];
+    const { pool, executes } = createPool({
+      orders: [reminderRow({ yard_ready_photos: JSON.stringify(photos) })],
+    });
+    const wasender = createWasender();
+    const summary = await processDeliveryReminders(pool, wasender, { now: AT_0800_ET });
+
+    expect(summary).toMatchObject({ processed: 1, sent: 1, skipped: 0, failed: 0 });
+    expect(wasender.sendText).toHaveBeenCalledTimes(1);
+    const payload = wasender.sendText.mock.calls[0][0];
+    expect(payload.text).toContain('VIN: 1HGCM82633A004352');
+    expect(payload.text).toContain('Descripción: AT, 4x2, 2.0L');
+    expect(payload.text).toContain('📷 2 fotos de la pieza a continuación');
+
+    const photoInserts = parsePhotoInserts(executes);
+    expect(photoInserts).toHaveLength(2);
+    photoInserts.forEach((insert, index) => {
+      expect(insert.body).toMatchObject({ to: '+19105550001', text: '', mediaType: 'image' });
+      expect(insert.body.mediaUrl).toMatch(/^https:\/\/radar\.test\/media\/patio\//);
+      expect(verifyPatioMediaToken(insert.body.mediaUrl.split('/media/patio/')[1])).toBe(photos[index].replace('/uploads/', ''));
+      expect(insert.dedupeKey).toBe(`500:ENTREGA_PROGRAMADA:+19105550001:photo:${index + 1}`);
+    });
+    expect(executes.some((call) => call.sql.includes("VALUES (?,'pending',0,?)") && JSON.parse(call.params[0]).mediaType === 'image')).toBe(true);
+  });
+
+  it('uses claim replacement Yard photos when the order has no regular ready photos', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    process.env.JWT_SECRET = PHOTO_SECRET;
+    process.env.APP_URL = 'https://radar.test';
+    const { pool, executes } = createPool({
+      orders: [reminderRow({ claim_ready_photos: JSON.stringify(['/uploads/claim-1.webp']) })],
+    });
+    const wasender = createWasender();
+    const summary = await processDeliveryReminders(pool, wasender, { now: AT_0800_ET });
+
+    expect(summary).toMatchObject({ processed: 1, sent: 1, skipped: 0, failed: 0 });
+    expect(wasender.sendText.mock.calls[0][0].text).toContain('📷 1 foto de la pieza a continuación');
+    const photoInserts = parsePhotoInserts(executes);
+    expect(photoInserts).toHaveLength(1);
+    expect(verifyPatioMediaToken(photoInserts[0].body.mediaUrl.split('/media/patio/')[1])).toBe('claim-1.webp');
+  });
+
+  it('sends the reminder without photos when signing them is unavailable', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    delete process.env.JWT_SECRET;
+    process.env.APP_URL = 'https://radar.test';
+    const { pool, executes } = createPool({
+      orders: [reminderRow({ yard_ready_photos: JSON.stringify(['/uploads/ready-1.jpg']) })],
+    });
+    const wasender = createWasender();
+    const summary = await processDeliveryReminders(pool, wasender, { now: AT_0800_ET });
+
+    expect(summary).toMatchObject({ processed: 1, sent: 1, skipped: 0, failed: 0 });
+    const payload = wasender.sendText.mock.calls[0][0];
+    expect(payload.text).toContain('Radar · Recogida programada hoy');
+    expect(payload.text).not.toContain('📷');
+    expect(parsePhotoInserts(executes)).toHaveLength(0);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('JWT_SECRET'));
+  });
+
+  it('queues signed Yard photo URLs in the outbox event when dispatch is false', async () => {
+    process.env.JWT_SECRET = PHOTO_SECRET;
+    process.env.APP_URL = 'https://radar.test';
+    const { pool, executes } = createPool({
+      orders: [reminderRow({ yard_ready_photos: JSON.stringify(['/uploads/ready-1.jpg']) })],
+    });
+    const wasender = createWasender();
+    const summary = await processDeliveryReminders(pool, wasender, { now: AT_0800_ET, dispatch: false });
+
+    expect(summary).toMatchObject({ processed: 1, sent: 0, skipped: 0, failed: 0, queued: 1 });
+    expect(wasender.sendText).not.toHaveBeenCalled();
+    const queued = executes.find((call) => call.sql.includes('INSERT IGNORE INTO notification_outbox') && call.params[1] === reminderDedupeKey(10, TODAY));
+    const payload = JSON.parse(queued!.params[0]);
+    expect(payload.messageText).toContain('📷 1 foto de la pieza a continuación');
+    expect(payload.context.photoMediaUrls).toHaveLength(1);
+    expect(payload.context.photoMediaUrls[0]).toMatch(/^https:\/\/radar\.test\/media\/patio\//);
   });
 
   it('marks the order skipped when Wasender is not configured, without crashing', async () => {

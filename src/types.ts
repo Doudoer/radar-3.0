@@ -246,6 +246,7 @@ export type OrderHistoryEventType =
   | 'claim_requested'
   | 'refund_completed'
   | 'yard_unavailable'
+  | 'yard_ready'
   | 'yard_ready_admin';
 
 export interface OrderHistoryEvent {
@@ -259,6 +260,7 @@ export interface OrderHistoryEvent {
   reference?: string;
   amount?: number;
   paymentMethod?: string;
+  photos?: string[];
 }
 
 export interface OrderHistoryResponse {

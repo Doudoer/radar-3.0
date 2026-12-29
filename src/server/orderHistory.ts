@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Pool, PoolConnection, RowDataPacket } from 'mysql2/promise';
 import { requireRole, type Claims } from './auth';
 import { sendJson } from './http';
+import { parseYardReadyPhotoList } from '../utils/yardReadyPhotos';
 import type { OrderHistoryEvent, OrderHistoryResponse } from '../types';
 
 export type QueryExecutor = Pick<Pool, 'query'> | Pick<PoolConnection, 'query'>;
@@ -77,7 +78,7 @@ export const loadOrderHistory = async (
   orderId: number,
 ): Promise<OrderHistoryResponse | null> => {
   const [orderRows] = await executor.query<RowDataPacket[]>(
-    'SELECT id, workflow_data FROM orders WHERE id = ? AND deleted_at IS NULL LIMIT 1',
+    'SELECT id, workflow_data, yard_piece_ready, yard_piece_ready_at, yard_piece_ready_by, yard_ready_photos FROM orders WHERE id = ? AND deleted_at IS NULL LIMIT 1',
     [orderId],
   );
   const orderRow = orderRows[0];
@@ -98,7 +99,7 @@ export const loadOrderHistory = async (
      FROM audit_logs a
      LEFT JOIN users u ON u.id = a.user_id
      WHERE a.resource_type = 'order' AND a.resource_id = ?
-       AND a.action IN ('ORDER_CANCELLED_ADMIN', 'YARD_PIECE_UNAVAILABLE', 'YARD_PIECE_READY_OWNER_AUTHORIZED')
+       AND a.action IN ('ORDER_CANCELLED_ADMIN', 'YARD_PIECE_UNAVAILABLE', 'YARD_PIECE_READY', 'YARD_PIECE_READY_OWNER_AUTHORIZED')
      ORDER BY a.created_at DESC, a.id DESC`,
     [String(orderId)],
   );
@@ -190,22 +191,121 @@ export const loadOrderHistory = async (
     }
   }
 
-  for (const row of auditRows.filter((audit) => audit.action === 'YARD_PIECE_READY_OWNER_AUTHORIZED')) {
-    const occurredAt = normalizeHistoryDate(row.created_at);
-    if (!occurredAt) continue;
-    const details = parseJsonObject(row.details);
-    const ownerName = asOptionalString(details.ownerName) || 'José Rodríguez';
-    const photosCount = asFiniteNumber(details.photosCount) || 0;
+  const orderReadyAt = normalizeHistoryDate(orderRow.yard_piece_ready_at);
+  const orderReadyPhotos = parseYardReadyPhotoList(orderRow.yard_ready_photos);
+  const isCurrentReadyMoment = (occurredAt?: string): boolean =>
+    Boolean(orderRow.yard_piece_ready)
+    && Boolean(orderReadyAt)
+    && Boolean(occurredAt)
+    && Math.abs(Date.parse(orderReadyAt as string) - Date.parse(occurredAt as string)) <= 5000;
+
+  const readyEntries = auditRows
+    .filter((audit) => audit.action === 'YARD_PIECE_READY')
+    .map((row) => {
+      const details = parseJsonObject(row.details);
+      return {
+        row,
+        details,
+        occurredAt: normalizeHistoryDate(row.created_at),
+        photos: parseYardReadyPhotoList(details.photos),
+      };
+    })
+    .filter((entry): entry is typeof entry & { occurredAt: string } => Boolean(entry.occurredAt));
+
+  const ownerAuthorizedEntries = auditRows
+    .filter((audit) => audit.action === 'YARD_PIECE_READY_OWNER_AUTHORIZED')
+    .map((row) => {
+      const details = parseJsonObject(row.details);
+      return {
+        row,
+        details,
+        occurredAt: normalizeHistoryDate(row.created_at),
+        auditPhotos: parseYardReadyPhotoList(details.photos),
+        matchedReadyPhotos: [] as string[],
+      };
+    })
+    .filter((entry): entry is typeof entry & { occurredAt: string } => Boolean(entry.occurredAt));
+
+  // The owner-authorized admin flow writes both audits; keep a single history
+  // entry (the admin one) but reuse the paired photos from the normal audit.
+  const pairedReadyIds = new Set<number>();
+  for (const ownerEntry of ownerAuthorizedEntries) {
+    let bestReady: (typeof readyEntries)[number] | undefined;
+    let bestDiff = Number.POSITIVE_INFINITY;
+    for (const readyEntry of readyEntries) {
+      if (pairedReadyIds.has(Number(readyEntry.row.id))) continue;
+      const diff = Math.abs(Date.parse(readyEntry.occurredAt) - Date.parse(ownerEntry.occurredAt));
+      if (diff > 10000 || diff >= bestDiff) continue;
+      if ((asOptionalString(readyEntry.row.actor_name) || '') !== (asOptionalString(ownerEntry.row.actor_name) || '')) continue;
+      bestDiff = diff;
+      bestReady = readyEntry;
+    }
+    if (bestReady) {
+      pairedReadyIds.add(Number(bestReady.row.id));
+      ownerEntry.matchedReadyPhotos = bestReady.photos;
+    }
+  }
+
+  for (const entry of readyEntries) {
+    if (pairedReadyIds.has(Number(entry.row.id))) continue;
+    const photos = entry.photos.length > 0
+      ? entry.photos
+      : (isCurrentReadyMoment(entry.occurredAt) ? orderReadyPhotos : []);
+    const resolvedUnavailable = entry.details.resolvedUnavailable === true || entry.details.resolvedAuction === true;
     events.push({
-      id: `yard-ready-admin:audit:${row.id}`,
+      id: `yard-ready:audit:${entry.row.id}`,
+      type: 'yard_ready',
+      title: 'Pieza marcada lista en yarda',
+      occurredAt: entry.occurredAt,
+      actorName: asOptionalString(entry.row.actor_name),
+      detail: resolvedUnavailable
+        ? 'Se localizó la pieza y se desactivó la búsqueda en subasta.'
+        : photos.length > 0
+          ? `Se adjuntaron ${photos.length} ${photos.length === 1 ? 'foto' : 'fotos'} de evidencia.`
+          : undefined,
+      ...(photos.length > 0 ? { photos } : {}),
+    });
+  }
+
+  for (const entry of ownerAuthorizedEntries) {
+    const photos = entry.auditPhotos.length > 0
+      ? entry.auditPhotos
+      : entry.matchedReadyPhotos.length > 0
+        ? entry.matchedReadyPhotos
+        : isCurrentReadyMoment(entry.occurredAt)
+          ? orderReadyPhotos
+          : [];
+    const ownerName = asOptionalString(entry.details.ownerName) || 'José Rodríguez';
+    const photosCount = asFiniteNumber(entry.details.photosCount) ?? photos.length;
+    events.push({
+      id: `yard-ready-admin:audit:${entry.row.id}`,
       type: 'yard_ready_admin',
       title: 'Pieza marcada lista en yarda por administración',
-      occurredAt,
-      actorName: asOptionalString(row.actor_name),
+      occurredAt: entry.occurredAt,
+      actorName: asOptionalString(entry.row.actor_name),
       reason: `Confirmación del dueño: ${ownerName} notificó que la pieza está lista.`,
       detail: photosCount > 0
         ? `Se adjuntaron ${photosCount} ${photosCount === 1 ? 'foto' : 'fotos'} de evidencia.`
         : 'Sin fotos de evidencia; autorización registrada por notificación del dueño.',
+      ...(photos.length > 0 ? { photos } : {}),
+    });
+  }
+
+  const readyAuditCoversCurrent = [...readyEntries, ...ownerAuthorizedEntries].some((entry) =>
+    Boolean(orderReadyAt) && Math.abs(Date.parse(entry.occurredAt) - Date.parse(orderReadyAt as string)) <= 5000,
+  );
+  if (Boolean(orderRow.yard_piece_ready) && orderReadyAt && !readyAuditCoversCurrent) {
+    const actorId = asFiniteNumber(orderRow.yard_piece_ready_by);
+    events.push({
+      id: 'yard-ready',
+      type: 'yard_ready',
+      title: 'Pieza marcada lista en yarda',
+      occurredAt: orderReadyAt,
+      actorName: actorId && actorId > 0 ? `Usuario #${actorId}` : undefined,
+      detail: orderReadyPhotos.length > 0
+        ? `Se adjuntaron ${orderReadyPhotos.length} ${orderReadyPhotos.length === 1 ? 'foto' : 'fotos'} de evidencia.`
+        : undefined,
+      ...(orderReadyPhotos.length > 0 ? { photos: orderReadyPhotos } : {}),
     });
   }
 

@@ -284,6 +284,9 @@ describe('Wasender WhatsApp Notification Routing Rules', () => {
       vehicleYear: 2016,
       vehicleMake: 'NISSAN',
       vehicleModel: 'Sentra',
+      vin: '1HGCM82633A004352',
+      productSpecs: 'AT, 4x2, 2.0L',
+      photoCount: 3,
       modality: 'retiro_tienda',
       date: '2026-06-15',
       time: '10:30',
@@ -293,10 +296,13 @@ describe('Wasender WhatsApp Notification Routing Rules', () => {
     expect(retiro).toContain('Orden: ORD-1234');
     expect(retiro).toContain('Cliente: Nombre del cliente');
     expect(retiro).toContain('Transmission · 2016 NISSAN Sentra');
+    expect(retiro).toContain('VIN: 1HGCM82633A004352');
+    expect(retiro).toContain('Descripción: AT, 4x2, 2.0L');
     expect(retiro).toContain('Modalidad: Recogida en yarda');
     expect(retiro).toContain('10:30 a. m.');
     expect(retiro).toContain('Carolina del Norte');
     expect(retiro).toContain('Asesor: Favio Andrade');
+    expect(retiro).toContain('📷 3 fotos de la pieza a continuación');
     expect(retiro).toContain('El cliente de esta orden irá a recoger la pieza hoy.');
 
     const envio = formatEntregaProgramadaMessage({
@@ -312,6 +318,9 @@ describe('Wasender WhatsApp Notification Routing Rules', () => {
     expect(envio).toContain('Modalidad: Envío / delivery');
     expect(envio).toContain('2:00 p. m.');
     expect(envio).toContain('La entrega de esta orden está programada para hoy.');
+    expect(envio).not.toContain('VIN:');
+    expect(envio).not.toContain('Descripción:');
+    expect(envio).not.toContain('📷');
 
     const correccion = formatEntregaProgramadaMessage({
       orderCode: 'ORD-5678',

@@ -774,6 +774,7 @@ export async function dispatchSystemNotification(
     mediaUrl?: string;
     mediaType?: 'image' | 'file';
     mediaFilename?: string;
+    photoMediaUrls?: string[];
     outboxEventId?: number;
   } = {}
 ): Promise<{
@@ -782,6 +783,7 @@ export async function dispatchSystemNotification(
   channelName: string;
   totalResolved: number;
   dispatchedCount: number;
+  photosQueued: number;
   recipients: ResolvedRecipient[];
   skippedReason?: string;
   deliveryResults: Array<{
@@ -795,7 +797,7 @@ export async function dispatchSystemNotification(
   }>;
 }> {
   if (!wasender.configured) {
-    return { ok:false, channelKey:eventKey, channelName:eventKey, totalResolved:0, dispatchedCount:0, recipients:[], skippedReason:'Integración deshabilitada o sin credencial', deliveryResults:[] };
+    return { ok:false, channelKey:eventKey, channelName:eventKey, totalResolved:0, dispatchedCount:0, photosQueued:0, recipients:[], skippedReason:'Integración deshabilitada o sin credencial', deliveryResults:[] };
   }
   const resolution = await resolveRecipientsForEvent(pool, eventKey, context);
 
@@ -807,6 +809,7 @@ export async function dispatchSystemNotification(
       channelName: resolution.channelName,
       totalResolved: 0,
       dispatchedCount: 0,
+      photosQueued: 0,
       recipients: [],
       skippedReason: resolution.skippedReason || 'No se encontraron destinatarios válidos',
       deliveryResults: [],
@@ -868,12 +871,38 @@ export async function dispatchSystemNotification(
     }
   }
 
+  let photosQueued = 0;
+  const photoMediaUrls = Array.isArray(context.photoMediaUrls)
+    ? [...new Set(context.photoMediaUrls.map((url) => (typeof url === 'string' ? url.trim() : '')).filter(Boolean))]
+    : [];
+  if (photoMediaUrls.length > 0) {
+    for (const recipient of resolution.recipients) {
+      for (let index = 0; index < photoMediaUrls.length; index++) {
+        const photoDelivery: DeliveryPayload = {
+          to: recipient.phone,
+          text: '',
+          mediaUrl: photoMediaUrls[index],
+          mediaType: 'image',
+        };
+        const dedupeKey = context.outboxEventId
+          ? `${context.outboxEventId}:${eventKey}:${recipient.phone}:photo:${index + 1}`
+          : null;
+        const [photoRow] = await pool.execute<ResultSetHeader>(
+          "INSERT IGNORE INTO notification_outbox (payload,status,attempts,dedupe_key) VALUES (?,'pending',0,?)",
+          [JSON.stringify(photoDelivery), dedupeKey],
+        );
+        if (photoRow.affectedRows) photosQueued++;
+      }
+    }
+  }
+
   return {
     ok: dispatchedCount > 0,
     channelKey: eventKey,
     channelName: resolution.channelName,
     totalResolved: resolution.recipients.length,
     dispatchedCount,
+    photosQueued,
     recipients: resolution.recipients,
     deliveryResults,
   };

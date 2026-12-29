@@ -260,6 +260,125 @@ describe('loadOrderHistory', () => {
     expect(String(query.mock.calls[2]?.[0])).toContain('YARD_PIECE_READY_OWNER_AUTHORIZED');
   });
 
+  it('records a normal yard-ready event with its date/time and operator photos', async () => {
+    const photos = ['/uploads/yard-ready-1.jpg', '/uploads/yard-ready-2.jpg'];
+    const { executor, query } = makeExecutor([
+      [{
+        id: 703,
+        workflow_data: '{}',
+        yard_piece_ready: 1,
+        yard_piece_ready_at: '2026-12-22 14:30:00',
+        yard_piece_ready_by: null,
+        yard_ready_photos: JSON.stringify(photos),
+      }],
+      [],
+      [{
+        id: 51,
+        action: 'YARD_PIECE_READY',
+        details: JSON.stringify({
+          orderCode: 'ORD-2026-9001',
+          resolvedUnavailable: false,
+          resolvedAuction: false,
+          photosCount: photos.length,
+          photos,
+        }),
+        created_at: '2026-12-22 14:30:00',
+        user_id: null,
+        actor_name: 'Personal de Patio',
+      }],
+      [],
+      [],
+    ]);
+
+    const history = await loadOrderHistory(executor, 703);
+    expect(history!.events).toEqual([{
+      id: 'yard-ready:audit:51',
+      type: 'yard_ready',
+      title: 'Pieza marcada lista en yarda',
+      occurredAt: '2026-12-22T14:30:00.000Z',
+      actorName: 'Personal de Patio',
+      detail: 'Se adjuntaron 2 fotos de evidencia.',
+      photos,
+    }]);
+    expect(String(query.mock.calls[2]?.[0])).toContain("'YARD_PIECE_READY'");
+  });
+
+  it('keeps a single admin yard-ready event and attaches photos from the paired normal audit', async () => {
+    const photos = ['/uploads/yard-admin-1.jpg', '/uploads/yard-admin-2.jpg', '/uploads/yard-admin-3.jpg'];
+    const { executor } = makeExecutor([
+      [{
+        id: 704,
+        workflow_data: '{}',
+        yard_piece_ready: 1,
+        yard_piece_ready_at: '2026-12-22 15:00:00',
+        yard_piece_ready_by: 1,
+        yard_ready_photos: JSON.stringify(photos),
+      }],
+      [],
+      [
+        {
+          id: 62,
+          action: 'YARD_PIECE_READY_OWNER_AUTHORIZED',
+          details: JSON.stringify({ ownerName: 'José Rodríguez', ownerNotificationConfirmed: true, photosCount: photos.length }),
+          created_at: '2026-12-22 15:00:00',
+          user_id: 1,
+          actor_name: 'Douglas Villalobos',
+        },
+        {
+          id: 61,
+          action: 'YARD_PIECE_READY',
+          details: JSON.stringify({ orderCode: 'ORD-2026-9002', photosCount: photos.length, photos }),
+          created_at: '2026-12-22 15:00:00',
+          user_id: 1,
+          actor_name: 'Douglas Villalobos',
+        },
+      ],
+      [],
+      [],
+    ]);
+
+    const history = await loadOrderHistory(executor, 704);
+    expect(history!.events).toHaveLength(1);
+    expect(history!.events[0]).toMatchObject({
+      id: 'yard-ready-admin:audit:62',
+      type: 'yard_ready_admin',
+      occurredAt: '2026-12-22T15:00:00.000Z',
+      actorName: 'Douglas Villalobos',
+      detail: 'Se adjuntaron 3 fotos de evidencia.',
+      photos,
+    });
+    expect(history!.events.some((event) => event.type === 'yard_ready')).toBe(false);
+  });
+
+  it('falls back to the order ready timestamp and photos when the audit log is missing', async () => {
+    const photos = ['/uploads/legacy-ready-1.jpg', '/uploads/legacy-ready-2.jpg', '/uploads/legacy-ready-3.jpg'];
+    const { executor } = makeExecutor([
+      [{
+        id: 705,
+        workflow_data: '{}',
+        yard_piece_ready: 1,
+        yard_piece_ready_at: '2026-12-20 09:15:00',
+        yard_piece_ready_by: 7,
+        yard_ready_photos: JSON.stringify(photos),
+      }],
+      [],
+      [],
+      [],
+      [],
+    ]);
+
+    const history = await loadOrderHistory(executor, 705);
+    expect(history!.events).toEqual([{
+      id: 'yard-ready',
+      type: 'yard_ready',
+      title: 'Pieza marcada lista en yarda',
+      occurredAt: '2026-12-20T09:15:00.000Z',
+      actorName: 'Usuario #7',
+      detail: 'Se adjuntaron 3 fotos de evidencia.',
+      photos,
+    }]);
+  });
+
   it('returns null when the order does not exist', async () => {
     const { executor, query } = makeExecutor([[]]);
     expect(await loadOrderHistory(executor, 9999)).toBeNull();

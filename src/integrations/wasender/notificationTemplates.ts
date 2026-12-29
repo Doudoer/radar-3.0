@@ -368,6 +368,9 @@ export interface EntregaProgramadaTemplateData {
   vehicleYear?: string | number | null;
   vehicleMake?: string | null;
   vehicleModel?: string | null;
+  vin?: string | null;
+  productSpecs?: string | null;
+  photoCount?: number | null;
   modality: 'retiro_tienda' | 'envio_domicilio' | string;
   date?: string | null;
   time?: string | null;
@@ -386,6 +389,9 @@ export function formatEntregaProgramadaMessage(data: EntregaProgramadaTemplateDa
   const modalityLabel = isDelivery ? 'Envío / delivery' : 'Recogida en yarda';
   const vehicle = [data.vehicleYear, data.vehicleMake, data.vehicleModel].filter(Boolean).join(' ');
   const piece = [data.mainPart || 'Pieza', vehicle].filter(Boolean).join(' · ');
+  const vin = String(data.vin || '').trim();
+  const productSpecs = String(data.productSpecs || '').trim();
+  const photoCount = Math.max(0, Math.floor(Number(data.photoCount) || 0));
   const timeText = formatTimeEt(data.time);
   const dateText = formatDateEt(data.date);
   const advisor = data.advisorName || 'Sin asignar';
@@ -405,8 +411,10 @@ export function formatEntregaProgramadaMessage(data: EntregaProgramadaTemplateDa
     `Orden: ${cleanOrderCode}`,
     `Cliente: ${data.customerName || 'Cliente'}`,
     `Pieza: ${piece || 'Pieza'}`,
-    `Modalidad: ${modalityLabel}`,
   ];
+  if (vin) lines.push(`VIN: ${vin}`);
+  if (productSpecs) lines.push(`Descripción: ${productSpecs}`);
+  lines.push(`Modalidad: ${modalityLabel}`);
   if (dateText) lines.push(`Fecha: ${dateText} (Carolina del Norte)`);
   if (timeText) {
     lines.push(`Hora estimada: ${timeText} (Carolina del Norte)`);
@@ -414,6 +422,9 @@ export function formatEntregaProgramadaMessage(data: EntregaProgramadaTemplateDa
     lines.push('Hora estimada: por confirmar (Carolina del Norte)');
   }
   lines.push(`Asesor: ${advisor}`);
+  if (photoCount > 0) {
+    lines.push(`📷 ${photoCount} ${photoCount === 1 ? 'foto' : 'fotos'} de la pieza a continuación`);
+  }
 
   if (pendingConfirmation) {
     lines.push('La cita quedó en espera de confirmación de fecha y hora.');
