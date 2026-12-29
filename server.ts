@@ -23,6 +23,7 @@ import { warrantyTermsSchema } from './src/utils/aftersales';
 import { workflowRequired } from './src/utils/orderWorkflow';
 import { INVENTORY_READ_ROLES, inventoryForRole, mapInventoryPartRow } from './src/server/inventory';
 import { canReadOrderUpload, canUploadYardPhotos } from './src/server/uploadAccess';
+import { resolveClaimStorageUserId } from './src/server/actor';
 import { matchOrderInventory } from './src/utils/inventoryMatching';
 import { filterInventory, inventoryCsv } from './src/utils/inventoryExport';
 import { financeVaultExpiry, lockFinanceVault, revokeFinanceVaults, unlockFinanceVault } from './src/server/financeVault';
@@ -7076,6 +7077,7 @@ const server = createServer(async (request, response) => {
 
       const safeBaseName = path.basename(data.filename).replace(/[^a-zA-Z0-9._-]/g, '_');
       const uniqueName = `${Date.now()}-${crypto.randomBytes(16).toString('hex')}-${safeBaseName.slice(-180)}`;
+      const uploaderUserId = resolveClaimStorageUserId(authenticatedClaims);
 
       const r2Config = await readR2Settings(pool);
       if (isR2Ready(r2Config)) {
@@ -7102,7 +7104,7 @@ const server = createServer(async (request, response) => {
           try {
             await pool.execute(
               'INSERT INTO uploaded_files (filename,original_name,content_type,size_bytes,user_id,order_id,storage_provider,storage_key) VALUES (?,?,?,?,?,?,?,?)',
-              [uniqueName, data.filename, data.contentType, buffer.length, authenticatedClaims?.sub, data.orderId || null, 'r2', storageKey],
+              [uniqueName, data.filename, data.contentType, buffer.length, uploaderUserId, data.orderId || null, 'r2', storageKey],
             );
           } catch (error) {
             await deleteR2Object(r2Config, storageKey).catch(() => {});
@@ -7133,7 +7135,7 @@ const server = createServer(async (request, response) => {
       try {
         await pool.execute(
           'INSERT INTO uploaded_files (filename,original_name,content_type,size_bytes,user_id,order_id) VALUES (?,?,?,?,?,?)',
-          [uniqueName, data.filename, data.contentType, buffer.length, authenticatedClaims?.sub, data.orderId || null],
+          [uniqueName, data.filename, data.contentType, buffer.length, uploaderUserId, data.orderId || null],
         );
       } catch (error) {
         await fs.unlink(targetPath);

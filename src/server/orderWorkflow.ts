@@ -8,6 +8,7 @@ import type { Claims } from './auth';
 import type { OrderStatus } from '../types';
 import { ORDER_STATUS_LABELS } from '../utils/orderStatusRules';
 import { requireRole, roleIs } from './auth';
+import { resolveClaimActorId, resolveClaimActorName, resolveClaimStorageUserId, resolveYardOperatorName } from './actor';
 import { readBody, sendJson } from './http';
 import { fail, beginIdempotentRequest, finishIdempotentRequest } from './business';
 import { statusFromDatabase, statusToDatabase, toMysqlDateTime, warrantyFromRow } from './orders';
@@ -708,6 +709,10 @@ export async function handleWorkflowRequest(
     if (ownerNotifiedReady && !roleIs(claims, 'admin')) {
       fail(403, 'Solo el super administrador puede omitir las fotos con autorización del dueño.');
     }
+    const actorId = resolveClaimActorId(claims);
+    const actorStorageId = resolveClaimStorageUserId(claims);
+    const actorName = resolveClaimActorName(claims);
+    const yardOperatorName = resolveYardOperatorName(claims);
 
     const connection = await database.getConnection();
     try {
@@ -736,7 +741,7 @@ export async function handleWorkflowRequest(
         fail(409, 'La orden cambió. Actualiza los datos antes de confirmar la pieza.');
       }
       if (idempotencyKey) {
-        const replayId = await beginIdempotentRequest(connection, 'yard-ready', idempotencyKey, Number(claims.sub), { orderId: Number(orderId), version });
+        const replayId = await beginIdempotentRequest(connection, 'yard-ready', idempotencyKey, actorStorageId, { orderId: Number(orderId), version });
         if (replayId) {
           await connection.commit();
           sendJson(response, 200, {
@@ -784,32 +789,32 @@ export async function handleWorkflowRequest(
       if (wasUnavailable) {
         workflowData.yardPieceUnavailable = false;
         workflowData.yardPieceUnavailableResolvedAt = new Date().toISOString();
-        workflowData.yardPieceUnavailableResolvedBy = Number(claims.sub);
+        workflowData.yardPieceUnavailableResolvedBy = actorId;
       } else if (wasAuctionActive) {
         workflowData.auctionSearchResolvedAt = new Date().toISOString();
-        workflowData.auctionSearchResolvedBy = Number(claims.sub);
+        workflowData.auctionSearchResolvedBy = actorId;
       }
 
       if (wasAuctionActive) {
         await connection.execute(
           'UPDATE orders SET yard_piece_ready=1,yard_piece_ready_at=CURRENT_TIMESTAMP,yard_piece_ready_by=?,yard_piece_ready_ack_at=NULL,yard_piece_ready_ack_by=NULL,yard_ready_photos=?,auction_search_active=0,workflow_data=?,version=version+1 WHERE id=?',
-          [Number(claims.sub), JSON.stringify(photos), JSON.stringify(workflowData), orderId]
+          [actorId, JSON.stringify(photos), JSON.stringify(workflowData), orderId]
         );
         await connection.execute(
           'INSERT INTO status_orders (order_id,status,description,user_id) VALUES (?,?,?,?)',
-          [orderId, orderRow.status || 'Pagado', '✅ Pieza localizada en patio. Se desactivó la búsqueda en subasta.', Number(claims.sub)]
+          [orderId, orderRow.status || 'Pagado', '✅ Pieza localizada en patio. Se desactivó la búsqueda en subasta.', actorId]
         );
       } else {
         await connection.execute('UPDATE orders SET yard_piece_ready=1,yard_piece_ready_at=CURRENT_TIMESTAMP,yard_piece_ready_by=?,yard_piece_ready_ack_at=NULL,yard_piece_ready_ack_by=NULL,yard_ready_photos=?,version=version+1 WHERE id=?',
-          [Number(claims.sub), JSON.stringify(photos), orderId]);
+          [actorId, JSON.stringify(photos), orderId]);
       }
       await connection.execute("INSERT INTO audit_logs (user_id,username,action,resource_type,resource_id,details) VALUES (?,?,'YARD_PIECE_READY','order',?,?)",
-        [Number(claims.sub), String(claims.sub), String(orderId), JSON.stringify({ orderCode: orderRow.order_code, resolvedUnavailable: wasUnavailable, resolvedAuction: wasAuctionActive, photosCount: photos.length, photos })]);
+        [actorId, actorName, String(orderId), JSON.stringify({ orderCode: orderRow.order_code, resolvedUnavailable: wasUnavailable, resolvedAuction: wasAuctionActive, photosCount: photos.length, photos })]);
       if (ownerNotifiedReady) {
         await connection.execute("INSERT INTO audit_logs (user_id,username,action,resource_type,resource_id,details) VALUES (?,?,'YARD_PIECE_READY_OWNER_AUTHORIZED','order',?,?)",
           [
-            Number(claims.sub),
-            String(claims.sub),
+            actorId,
+            actorName,
             String(orderId),
             JSON.stringify({
               orderCode: orderRow.order_code,
@@ -836,7 +841,8 @@ export async function handleWorkflowRequest(
           vehicle,
           part: String(orderRow.product_type || 'Refacción'),
           stockNumber: orderRow.stock_nr ? String(orderRow.stock_nr) : null,
-          operatorId: Number(claims.sub),
+          operatorId: actorStorageId,
+          operatorName: yardOperatorName,
           advisorId: Number(orderRow.user_id) || null,
           photos,
           ownerAuthorized: ownerNotifiedReady,
@@ -908,15 +914,17 @@ export async function handleWorkflowRequest(
       }
 
       const ackAt = new Date().toISOString();
+      const actorId = resolveClaimActorId(claims);
+      const actorName = resolveClaimActorName(claims);
       await connection.execute(
         'UPDATE orders SET yard_piece_ready_ack_at=?,yard_piece_ready_ack_by=? WHERE id=?',
-        [ackAt.slice(0, 19).replace('T', ' '), Number(claims.sub), orderId]
+        [ackAt.slice(0, 19).replace('T', ' '), actorId, orderId]
       );
       await connection.execute(
         "INSERT INTO audit_logs (user_id,username,action,resource_type,resource_id,details) VALUES (?,?,'YARD_PIECE_READY_ACKNOWLEDGED','order',?,?)",
         [
-          Number(claims.sub),
-          String(claims.sub),
+          actorId,
+          actorName,
           String(orderId),
           JSON.stringify({ orderCode: orderRow.order_code, yardPieceReadyAckAt: ackAt }),
         ]
@@ -1054,6 +1062,10 @@ export async function handleWorkflowRequest(
     if (!Number.isInteger(version) || version < 1) fail(400, 'Actualiza la orden antes de reportar la pieza.');
     const idempotencyKey = typeof parsed.idempotencyKey === 'string' ? parsed.idempotencyKey.trim() : '';
     if (idempotencyKey.length > 100) fail(400, 'Clave de idempotencia inválida.');
+    const actorId = resolveClaimActorId(claims);
+    const actorStorageId = resolveClaimStorageUserId(claims);
+    const actorName = resolveClaimActorName(claims);
+    const yardOperatorName = resolveYardOperatorName(claims);
 
     const connection = await database.getConnection();
     try {
@@ -1094,7 +1106,7 @@ export async function handleWorkflowRequest(
         fail(409, 'La orden cambió. Actualiza los datos antes de reportar la pieza.');
       }
       if (idempotencyKey) {
-        const replayId = await beginIdempotentRequest(connection, 'yard-unavailable', idempotencyKey, Number(claims.sub), { orderId: Number(orderId), version });
+        const replayId = await beginIdempotentRequest(connection, 'yard-unavailable', idempotencyKey, actorStorageId, { orderId: Number(orderId), version });
         if (replayId) {
           await connection.commit();
           sendJson(response, 200, { ok: true, auctionActive: true, yardPieceUnavailable: true, alreadyUnavailable: true, reason });
@@ -1105,7 +1117,7 @@ export async function handleWorkflowRequest(
       const nowIso = new Date().toISOString();
       workflowData.yardPieceUnavailable = true;
       workflowData.yardPieceUnavailableAt = nowIso;
-      workflowData.yardPieceUnavailableBy = Number(claims.sub);
+      workflowData.yardPieceUnavailableBy = actorId;
       workflowData.yardPieceUnavailableReason = reason;
       workflowData.yardPieceUnavailableConsultedJoseRodriguez = true;
       workflowData.yardPieceUnavailableSearchedAndNotFound = true;
@@ -1123,7 +1135,7 @@ export async function handleWorkflowRequest(
           orderId,
           orderRow.status || 'Pagado',
           `⚠️ Pieza NO disponible en patio reportada por Yarda. Búsqueda en subasta activada. Se requiere contactar al cliente para extensión de tiempo o definir cancelación/reembolso. Confirmó consulta a José Rodríguez y búsqueda en patio sin resultado. Motivo: ${reason}`,
-          Number(claims.sub)
+          actorId
         ]
       );
 
@@ -1131,8 +1143,8 @@ export async function handleWorkflowRequest(
       await connection.execute(
         "INSERT INTO audit_logs (user_id,username,action,resource_type,resource_id,details) VALUES (?,?,'YARD_PIECE_UNAVAILABLE','order',?,?)",
         [
-          Number(claims.sub),
-          String(claims.sub),
+          actorId,
+          actorName,
           String(orderId),
           JSON.stringify({
             orderCode: orderRow.order_code,
@@ -1157,7 +1169,8 @@ export async function handleWorkflowRequest(
         vehicle,
         part: orderRow.product_type ? String(orderRow.product_type) : null,
         reason,
-        operatorId: Number(claims.sub),
+        operatorId: actorStorageId,
+        operatorName: yardOperatorName,
       });
       let notifiedRecipients = 0;
       let adminTextsQueued = 0;
@@ -1170,7 +1183,8 @@ export async function handleWorkflowRequest(
           vehicle,
           part: orderRow.product_type ? String(orderRow.product_type) : null,
           reason,
-          operatorId: Number(claims.sub),
+          operatorId: actorStorageId,
+          operatorName: yardOperatorName,
         });
         alertMsg = dispatch.message;
         notifiedRecipients = dispatch.notifiedRecipients;
@@ -1238,6 +1252,10 @@ export async function handleWorkflowRequest(
     if (!Number.isInteger(version) || version < 1) fail(400, 'Actualiza la orden antes de notificar la pieza de cambio.');
     const idempotencyKey = typeof parsed.idempotencyKey === 'string' ? parsed.idempotencyKey.trim() : '';
     if (idempotencyKey.length > 100) fail(400, 'Clave de idempotencia inválida.');
+    const actorId = resolveClaimActorId(claims);
+    const actorStorageId = resolveClaimStorageUserId(claims);
+    const actorName = resolveClaimActorName(claims);
+    const yardOperatorName = resolveYardOperatorName(claims);
 
     const connection = await database.getConnection();
     try {
@@ -1278,7 +1296,7 @@ export async function handleWorkflowRequest(
         fail(409, 'La orden cambió. Actualiza los datos antes de notificar la pieza.');
       }
       if (idempotencyKey) {
-        const replayId = await beginIdempotentRequest(connection, 'claim-ready', idempotencyKey, Number(claims.sub), { orderId: Number(orderId), version });
+        const replayId = await beginIdempotentRequest(connection, 'claim-ready', idempotencyKey, actorStorageId, { orderId: Number(orderId), version });
         if (replayId) {
           await connection.commit();
           sendJson(response, 200, {
@@ -1301,7 +1319,7 @@ export async function handleWorkflowRequest(
       const nowIso = new Date().toISOString();
       workflowData.claimPieceReady = true;
       workflowData.claimPieceReadyAt = nowIso;
-      workflowData.claimPieceReadyBy = Number(claims.sub);
+      workflowData.claimPieceReadyBy = actorId;
 
       await connection.execute(
         'UPDATE orders SET workflow_data=?, claim_ready_photos=?, version=version+1 WHERE id=?',
@@ -1313,14 +1331,14 @@ export async function handleWorkflowRequest(
           orderId,
           orderRow.status,
           '🔔 Pieza de cambio lista en patio. Asesores y administradores notificados para coordinar el cambio.',
-          Number(claims.sub)
+          actorId
         ]
       );
       await connection.execute(
         "INSERT INTO audit_logs (user_id,username,action,resource_type,resource_id,details) VALUES (?,?,'CLAIM_REPLACEMENT_READY','order',?,?)",
         [
-          Number(claims.sub),
-          String(claims.sub),
+          actorId,
+          actorName,
           String(orderId),
           JSON.stringify({ orderCode: orderRow.order_code, claimPieceReadyAt: nowIso, photosCount: photos.length, photos })
         ]
@@ -1350,7 +1368,8 @@ export async function handleWorkflowRequest(
           part: String(orderRow.product_type || 'Refacción'),
           stockNumber: orderRow.stock_nr ? String(orderRow.stock_nr) : null,
           claimReason: orderRow.claim_reason ? String(orderRow.claim_reason) : null,
-          operatorId: Number(claims.sub),
+          operatorId: actorStorageId,
+          operatorName: yardOperatorName,
           advisorId: Number(orderRow.user_id) || null,
           claimAssigneeId: claimAssigneeId || null,
           photos,

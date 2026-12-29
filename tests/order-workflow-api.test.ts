@@ -1,5 +1,6 @@
 import { IncomingMessage, ServerResponse } from 'node:http';
 import { Socket } from 'node:net';
+import crypto from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import mysql, { type Pool, type PoolConnection, type RowDataPacket } from 'mysql2/promise';
 import { enforceWorkflowUpdate, handleWorkflowRequest, recordWorkflowReopening, workflowActionSchema, workflowOrderFromRow } from '../src/server/orderWorkflow';
@@ -1365,5 +1366,139 @@ describe('patio resend (Yard safety button)', () => {
     expect(res.statusCode).toBe(403);
     expect(connection.beginTransaction).not.toHaveBeenCalled();
     expect(connection.execute).not.toHaveBeenCalled();
+  });
+
+  describe('shared yard session actor normalization', () => {
+    const globalClaims = { sub: 'yard-global', role: 'vendedor_yarda', scope: 'yard_global' };
+    const canonicalHash = (payload: unknown) => crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+    const globalUploadedPhotos = uploadedReadyPhotos.map(photo => ({ ...photo, user_id: 0 }));
+    const assertNoNaN = (connection: ReturnType<typeof setup>['connection']) => {
+      const args = connection.execute.mock.calls.flatMap(call => (call[1] as unknown[]) || []);
+      expect(args.some(value => typeof value === 'number' && Number.isNaN(value))).toBe(false);
+    };
+
+    it('confirms yard-ready photos uploaded by the global session', async () => {
+      const payload = { orderId: 901, version: 1 };
+      const hash = canonicalHash(payload);
+      const { database, connection } = setup();
+      connection.query.mockReset()
+        .mockResolvedValueOnce([[{
+          id: 901, version: 1, order_code: 'ORD-2026-8232', status: 'Pagado', yard_piece_ready: 0,
+          user_id: 12, product_type: 'Engine', stock_nr: '24MOO2', year: 2014, brand: 'Ford', model: 'Explorer',
+          customer_name: 'Cliente Prueba',
+        }] as RowDataPacket[], []])
+        .mockResolvedValueOnce([[{ user_id: 0, request_hash: hash, resource_id: null }] as RowDataPacket[], []])
+        .mockResolvedValueOnce([globalUploadedPhotos as RowDataPacket[], []])
+        .mockResolvedValueOnce([[{ phone: '+15550001', is_admin: 1 }] as RowDataPacket[], []]);
+
+      const { req, res, end } = request('POST', { version: 1, photos: readyPhotos, idempotencyKey: 'global-ready-1' });
+      await handleWorkflowRequest(req, res, '/api/orders/901/yard-ready', globalClaims, database, vi.fn());
+
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(String(end.mock.calls[0][0]))).toMatchObject({ yardPieceReady: true, photosQueued: 3 });
+      const idempotency = connection.execute.mock.calls.find(call => String(call[0]).includes('INSERT IGNORE INTO api_idempotency'));
+      expect(idempotency?.[1]).toEqual(['yard-ready', 'global-ready-1', 0, hash]);
+      const readyUpdate = connection.execute.mock.calls.find(call => String(call[0]).includes('SET yard_piece_ready=1'));
+      expect(readyUpdate?.[1]?.[0]).toBeNull();
+      const audit = connection.execute.mock.calls.find(call => String(call[0]).includes("'YARD_PIECE_READY'"));
+      expect(audit?.[1]?.[0]).toBeNull();
+      expect(audit?.[1]?.[1]).toBe('Personal de Patio');
+      const outbox = connection.execute.mock.calls.find(call => String(call[0]).includes('notification_outbox'));
+      expect(JSON.parse(String(outbox?.[1]?.[0])).text).toContain('Confirmada por: Personal de Patio');
+      expect(connection.query.mock.calls.some(call => String(call[0]).includes('SELECT name FROM users'))).toBe(false);
+      assertNoNaN(connection);
+      expect(connection.commit).toHaveBeenCalledOnce();
+    });
+
+    it('reports a yard piece unavailable from the global session', async () => {
+      const payload = { orderId: 901, version: 1 };
+      const hash = canonicalHash(payload);
+      const { database, connection } = setup();
+      connection.query.mockReset()
+        .mockResolvedValueOnce([[{
+          id: 901, version: 1, order_code: 'ORD-901', status: 'Pagado', user_id: 12, workflow_data: null,
+          product_type: 'Engine', year: 2014, brand: 'Ford', model: 'Explorer', customer_name: 'Cliente Prueba',
+        }] as RowDataPacket[], []])
+        .mockResolvedValueOnce([[{ user_id: 0, request_hash: hash, resource_id: null }] as RowDataPacket[], []])
+        .mockResolvedValueOnce([[{ phone: '04141234567' }] as RowDataPacket[], []]);
+
+      const { req, res, end } = request('POST', {
+        version: 1,
+        reason: 'No encontrada en patio',
+        consultedJoseRodriguez: true,
+        searchedAndNotFound: true,
+        idempotencyKey: 'global-unavailable-1',
+      });
+      await handleWorkflowRequest(req, res, '/api/orders/901/yard-unavailable', globalClaims, database, vi.fn());
+
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(String(end.mock.calls[0][0]))).toMatchObject({ yardPieceUnavailable: true, notifiedRecipients: 1 });
+      const idempotency = connection.execute.mock.calls.find(call => String(call[0]).includes('INSERT IGNORE INTO api_idempotency'));
+      expect(idempotency?.[1]).toEqual(['yard-unavailable', 'global-unavailable-1', 0, hash]);
+      const updateCall = connection.execute.mock.calls.find(call => String(call[0]).includes('auction_search_active=1'));
+      expect(JSON.parse(String(updateCall?.[1]?.[0]))).toMatchObject({ yardPieceUnavailableBy: null });
+      const audit = connection.execute.mock.calls.find(call => String(call[0]).includes("'YARD_PIECE_UNAVAILABLE'"));
+      expect(audit?.[1]?.[0]).toBeNull();
+      expect(audit?.[1]?.[1]).toBe('Personal de Patio');
+      const directAdmin = connection.execute.mock.calls.find(call =>
+        String(call[0]).includes('notification_outbox') && String(call[1]?.[0] ?? '').includes('+584141234567')
+      );
+      expect(JSON.parse(String(directAdmin?.[1]?.[0])).text).toContain('Reportada por: Personal de Patio');
+      expect(connection.query.mock.calls.some(call => String(call[0]).includes('SELECT name FROM users WHERE id = ?'))).toBe(false);
+      assertNoNaN(connection);
+      expect(connection.commit).toHaveBeenCalledOnce();
+    });
+
+    it('notifies a claim replacement ready from the global session', async () => {
+      const payload = { orderId: 901, version: 1 };
+      const hash = canonicalHash(payload);
+      const { database, connection } = setup();
+      connection.query.mockReset()
+        .mockResolvedValueOnce([[{
+          id: 901, version: 1, order_code: 'ORD-901', status: 'Reclamo', user_id: 9, customer_id: 3,
+          product_type: 'Motor', stock_nr: '24MOO2', brand: 'Ford', model: 'Explorer', year: 2014,
+          claim_reason: 'Consumo de aceite', workflow_data: JSON.stringify({}),
+        }] as RowDataPacket[], []])
+        .mockResolvedValueOnce([[{ user_id: 0, request_hash: hash, resource_id: null }] as RowDataPacket[], []])
+        .mockResolvedValueOnce([globalUploadedPhotos as RowDataPacket[], []])
+        .mockResolvedValueOnce([[{ first_name: 'Ana', last_name: 'Torres' }] as RowDataPacket[], []])
+        .mockResolvedValueOnce([[{ assigned_user_id: 6 }] as RowDataPacket[], []])
+        .mockResolvedValueOnce([[{ name: 'Admin Uno', phone: '584100000001', is_admin: 1 }] as RowDataPacket[], []]);
+
+      const { req, res, end } = request('POST', { version: 1, photos: readyPhotos, idempotencyKey: 'global-claim-1' });
+      await handleWorkflowRequest(req, res, '/api/orders/901/claim-ready', globalClaims, database, vi.fn());
+
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(String(end.mock.calls[0][0]))).toMatchObject({ claimPieceReady: true, photosQueued: 3 });
+      const idempotency = connection.execute.mock.calls.find(call => String(call[0]).includes('INSERT IGNORE INTO api_idempotency'));
+      expect(idempotency?.[1]).toEqual(['claim-ready', 'global-claim-1', 0, hash]);
+      const updateCall = connection.execute.mock.calls.find(call => String(call[0]).includes('SET workflow_data=?, claim_ready_photos=?'));
+      expect(JSON.parse(String(updateCall?.[1]?.[0]))).toMatchObject({ claimPieceReady: true, claimPieceReadyBy: null });
+      const audit = connection.execute.mock.calls.find(call => String(call[0]).includes("'CLAIM_REPLACEMENT_READY'"));
+      expect(audit?.[1]?.[0]).toBeNull();
+      expect(audit?.[1]?.[1]).toBe('Personal de Patio');
+      const outbox = connection.execute.mock.calls.find(call => String(call[0]).includes('notification_outbox'));
+      expect(JSON.parse(String(outbox?.[1]?.[0])).text).toContain('Confirmada por: Personal de Patio');
+      expect(connection.query.mock.calls.some(call => String(call[0]).includes('SELECT name FROM users'))).toBe(false);
+      assertNoNaN(connection);
+      expect(connection.commit).toHaveBeenCalledOnce();
+    });
+
+    it('still rejects photos uploaded by a different numeric user', async () => {
+      const payload = { orderId: 901, version: 1 };
+      const { database, connection } = setup();
+      connection.query.mockReset()
+        .mockResolvedValueOnce([[{
+          id: 901, version: 1, order_code: 'ORD-901', status: 'Pagado', yard_piece_ready: 0,
+          user_id: 12, product_type: 'Engine', year: 2014, brand: 'Ford', model: 'Explorer', customer_name: 'Cliente Prueba',
+        }] as RowDataPacket[], []])
+        .mockResolvedValueOnce([[{ user_id: 0, request_hash: canonicalHash(payload), resource_id: null }] as RowDataPacket[], []])
+        .mockResolvedValueOnce([uploadedReadyPhotos as RowDataPacket[], []]);
+
+      const { req, res } = request('POST', { version: 1, photos: readyPhotos, idempotencyKey: 'global-ready-forged' });
+      await expect(handleWorkflowRequest(req, res, '/api/orders/901/yard-ready', globalClaims, database, vi.fn()))
+        .rejects.toMatchObject({ statusCode: 409 });
+      expect(connection.execute.mock.calls.some(call => String(call[0]).includes('SET yard_piece_ready=1'))).toBe(false);
+    });
   });
 });
